@@ -1424,18 +1424,30 @@ fn concept_def_shown(stdout: &[u8], def: &ConceptDef) -> anyhow::Result<bool> {
     let pointer_prefix = format!("def {path}:{}-{}: ", def.first_line, def.end_line);
     let word = LineQuery::whole_word(&def.name)?;
     let stdout = std::str::from_utf8(stdout).context("concept stdout is not UTF-8")?;
+    let mut in_called = false;
     Ok(stdout.lines().any(|line| {
+        // The separate called block has its own suffix, not an inline reason.
+        if !line.starts_with("def ") {
+            in_called = line.starts_with("called: ");
+        }
         if let Some(suffix) = line
             .strip_prefix(&pointer_prefix)
             .and_then(|pointer| pointer.strip_prefix(&def.name))
         {
-            return suffix.is_empty()
-                || suffix
-                    .strip_prefix(", called from ")
-                    .and_then(|caller| caller.rsplit_once(':'))
-                    .is_some_and(|(path, line)| {
-                        !path.is_empty() && line.parse::<u32>().is_ok_and(|line| line > 0)
-                    });
+            let doc_suffix = suffix.strip_suffix(" [doc limited]").unwrap_or(suffix);
+            return doc_suffix.is_empty()
+                || doc_suffix.strip_prefix(", doc: ").is_some_and(|words| {
+                    words.split(", ").all(|word| {
+                        !word.is_empty() && !word.chars().any(|c| c.is_whitespace() || c == ',')
+                    })
+                })
+                || (in_called
+                    && suffix
+                        .strip_prefix(", called from ")
+                        .and_then(|caller| caller.rsplit_once(':'))
+                        .is_some_and(|(path, line)| {
+                            !path.is_empty() && line.parse::<u32>().is_ok_and(|line| line > 0)
+                        }));
         }
         line.strip_prefix(&line_prefix)
             .is_some_and(|text| word.matches_line(concept_snippet(text)))

@@ -1714,6 +1714,91 @@ fn the_word_view_keeps_the_best_declaration_over_earlier_stronger_lines() {
 }
 
 #[test]
+fn the_word_view_shows_the_best_markdown_heading_without_pinning_its_line() {
+    let tree = Tree::new();
+    tree.write("a.md", "fetch data lock\n".repeat(4));
+    tree.write(
+        "b.md",
+        "fetch data lock\n\nfetch data lock\n\n# fetch data lock\n",
+    );
+    let query = words(&["fetch", "data", "lock"]);
+    let out = scan(&tree, &query, Limits::default(), 0);
+    let markdown = file(&out, "b.md");
+    let best = markdown.best_declaration.as_ref().expect("best heading");
+    assert_eq!(best.site.name, "fetch data lock");
+    assert_eq!(markdown.rank_name_words, 0);
+    assert!(best.doc_words.is_empty());
+    assert_eq!(
+        markdown.records.iter().map(|r| r.line).collect::<Vec<_>>(),
+        [1, 3]
+    );
+
+    let output = render(
+        &Report {
+            query: &QueryInfo {
+                text: "fetch data lock".to_owned(),
+                words: query.words,
+                mode: MatchMode::Words,
+                ignore_case: false,
+            },
+            scan: &out,
+            layout: Layout::default(),
+            duration_ms: 0,
+        },
+        Format::Json,
+    );
+    let value: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(value["files"][0]["path"], "a.md");
+    assert_eq!(value["files"][1]["path"], "b.md");
+}
+
+#[test]
+fn a_markdown_section_cut_counts_the_file_but_keeps_its_labels() {
+    let tree = Tree::new();
+    let headings = "# Part\n".repeat(10_000);
+    tree.write("a.md", format!("{headings}\nfetch data\n"));
+    tree.write("b.md", format!("{headings}# Extra\n\nfetch data\n"));
+
+    for query in [pattern("fetch", true), words(&["fetch", "data"])] {
+        let out = scan(&tree, &query, Limits::default(), 0);
+        assert_eq!(out.parse.markdown_sections_not_shown, 1);
+        assert_eq!(out.parse.unlabelled_files, 0);
+        assert_eq!(
+            file(&out, "a.md").records[0].holder.as_ref().unwrap().name,
+            "Part"
+        );
+        let hit = &file(&out, "b.md").records[0];
+        assert_eq!(hit.role, Role::Text);
+        assert!(hit.holder.is_none());
+    }
+}
+
+#[test]
+fn the_word_view_budget_keeps_a_two_word_code_body_beside_a_three_word_heading() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn fetch_data() {}\n");
+    tree.write("guide.md", "# fetch data lock\n\nMarkdown body.\n");
+    let query = words(&["fetch", "data", "lock"]);
+    let config = ScanConfig {
+        definition_mode: DefinitionMode::Budgeted,
+        ..config(&tree.root, &query, Limits::default(), 0)
+    };
+    let out = count(&config, list_universe(&tree.root).unwrap())
+        .unwrap()
+        .label();
+    let store = &out.budget_definitions;
+    assert_eq!(store.weaker_sites, 0);
+    assert_eq!(store.sites.len(), 1);
+    assert_eq!(store.sites[0].name, "fetch_data");
+    assert!(store.sites[0].body.is_ok());
+    let heading = file(&out, "guide.md")
+        .best_declaration
+        .as_ref()
+        .expect("best heading beside the body");
+    assert_eq!(heading.site.name, "fetch data lock");
+}
+
+#[test]
 fn the_word_view_needs_a_verified_code_parse_for_its_best_declaration() {
     let tree = Tree::new();
     let source = "fn fetch_data() {}\n";
@@ -1723,7 +1808,10 @@ fn the_word_view_needs_a_verified_code_parse_for_its_best_declaration() {
 
     let out = scan(&tree, &query, Limits::default(), 0);
     let best = file(&out, "a.rs").best_declaration.as_ref().unwrap();
-    assert_eq!((best.site.name.as_str(), best.def_words), ("fetch_data", 2));
+    assert_eq!(
+        (best.site.name.as_str(), file(&out, "a.rs").rank_name_words),
+        ("fetch_data", 2)
+    );
     assert!(file(&out, "b.txt").best_declaration.is_none());
 
     let limits = Limits {
@@ -2052,6 +2140,67 @@ fn budgeted_scan(tree: &Tree, query: &ScanQuery, limits: Limits) -> ScanOutput {
     count_definition(tree, &config).label()
 }
 
+fn word_tail_tree() -> Tree {
+    let tree = Tree::new();
+    for i in 0..5 {
+        tree.write(
+            &format!("alpha_head_{i}.rs"),
+            "// alpha beta\n// alpha beta\n// alpha beta\nfn alpha_beta() {}\n",
+        );
+    }
+    tree.write("alpha_sparse.rs", "fn alpha_beta() {}\n");
+    tree.write("dense.rs", "// alpha beta\nfn alpha_beta() {}\n");
+    tree
+}
+
+#[test]
+fn the_word_tail_lists_the_dense_file_first_but_parses_the_sparse_file() {
+    let tree = word_tail_tree();
+    let query = words(&["alpha", "beta"]);
+    let limits = Limits {
+        parse_files: 6,
+        ..Limits::default()
+    };
+    let out = budgeted_scan(&tree, &query, limits);
+
+    assert_eq!(out.budget_definitions.sites.len(), 6);
+    assert_eq!(file(&out, "alpha_sparse.rs").unlabelled, None);
+    assert_eq!(file(&out, "dense.rs").unlabelled, Some(Unlabelled::Budget));
+    let rendered = render(
+        &Report {
+            query: &QueryInfo {
+                text: "alpha beta".into(),
+                words: query.words.clone(),
+                mode: MatchMode::Words,
+                ignore_case: false,
+            },
+            scan: &out,
+            layout: Layout::default(),
+            duration_ms: 0,
+        },
+        Format::Json,
+    );
+    let value: serde_json::Value = serde_json::from_str(&rendered.stdout).unwrap();
+    assert_eq!(value["files"][5]["path"], "dense.rs");
+    assert_eq!(value["files"][6]["path"], "alpha_sparse.rs");
+}
+
+#[test]
+fn budgeted_name_sites_keep_the_base_order_once_both_files_are_parsed() {
+    let tree = word_tail_tree();
+    let limits = Limits {
+        parse_files: 7,
+        ..Limits::default()
+    };
+    let out = budgeted_scan(&tree, &words(&["alpha", "beta"]), limits);
+
+    let tail: Vec<_> = out.budget_definitions.sites[5..]
+        .iter()
+        .map(|site| site.path.as_path())
+        .collect();
+    assert_eq!(tail, [Path::new("alpha_sparse.rs"), Path::new("dense.rs")]);
+}
+
 #[test]
 fn budgeted_sites_find_the_highest_score_before_either_site_cap() {
     let tree = Tree::new();
@@ -2082,9 +2231,9 @@ fn budgeted_sites_find_the_highest_score_before_either_site_cap() {
         (&*site.name, site.first_line, site.word_count),
         ("pack_item_now_e", 3, 3)
     );
-    assert_eq!(out.budget_definitions.weaker_sites, 4);
-    assert_eq!(out.budget_definitions.file_site_cap, 1);
-    assert_eq!(out.budget_definitions.global_site_cap, 0);
+    assert_eq!(out.budget_definitions.weaker_sites, 0);
+    assert_eq!(out.budget_definitions.file_site_cap, 4);
+    assert_eq!(out.budget_definitions.global_site_cap, 1);
 }
 
 #[test]
@@ -2362,4 +2511,87 @@ fn budgeted_sites_use_verified_text_and_count_changed_and_unparsed_files_apart()
     assert_eq!(site.body.as_ref().unwrap().as_str(), original);
     assert_eq!(out.parse.by_reason[&Unlabelled::Changed], 1);
     assert_eq!(out.parse.by_reason[&Unlabelled::Budget], 1);
+}
+
+#[test]
+fn comment_selection_budget_names_only_the_best_pairs_over_all_files() {
+    let tree = Tree::new();
+    tree.write("a.rs", "// pack item now soon\nfn a() {}\n");
+    tree.write("b.rs", "// now soon pack\nfn pack_item() {}\n");
+    tree.write("c.rs", "// pack item soon\nfn now_first() {}\n");
+    tree.write("d.rs", "// now soon\nfn pack_item_next() {}\n");
+    let query = words(&["Soon", "now", "pack", "item", "soon"]);
+    let out = budgeted_scan(&tree, &query, Limits::default());
+    let info = QueryInfo {
+        text: "Soon now pack item soon".into(),
+        words: query.words,
+        mode: MatchMode::Words,
+        ignore_case: false,
+    };
+    let report = Report {
+        query: &info,
+        scan: &out,
+        layout: Layout {
+            def: true,
+            ..Layout::default()
+        },
+        duration_ms: 0,
+    };
+    let text = super::super::budget::render(&report, 800, || true, str::len).stdout;
+
+    assert_eq!(out.budget_definitions.weaker_sites, 2);
+    assert!(
+        text.starts_with(concat!(
+            "bodies: 2 of 2; 2 weaker\n",
+            "  b.rs:2-2 pack_item, doc: Soon, now\n",
+            "  d.rs:2-2 pack_item_next, doc: Soon, now\n",
+            "def b.rs:2-2: doc: Soon, now\n",
+            "fn pack_item() {}\n",
+            "def d.rs:2-2: doc: Soon, now\n",
+            "fn pack_item_next() {}\n",
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn comment_selection_keeps_rank_evidence_from_other_names_only() {
+    let tree = Tree::new();
+    tree.write("a.rs", "// pack item now\nfn a() {}\n\nfn pack_item() {}\n");
+    tree.write("b.rs", "// pack item now\nfn b() {}\n");
+    let out = scan(
+        &tree,
+        &words(&["pack", "item", "now"]),
+        Limits::default(),
+        0,
+    );
+    for (path, name, count) in [("a.rs", "a", 2), ("b.rs", "b", 0)] {
+        let best = file(&out, path).best_declaration.as_ref().unwrap();
+        assert_eq!(
+            (&*best.site.name, file(&out, path).rank_name_words),
+            (name, count)
+        );
+    }
+}
+
+#[test]
+fn first_word_page_keeps_its_lines_before_lower_ranked_files() {
+    let tree = Tree::new();
+    for i in 0..20 {
+        tree.write(&format!("src/{i:02}.rs"), "// alpha beta\n// alpha beta\n");
+    }
+    tree.write("tests/dense.rs", "// alpha beta\n".repeat(7));
+    let limits = Limits {
+        max_stored_lines: 20,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &words(&["alpha", "beta"]), limits, 0);
+    assert_eq!(file(&out, "tests/dense.rs").records.len(), 2);
+    assert_eq!(
+        out.files
+            .iter()
+            .map(|file| file.records.len())
+            .sum::<usize>(),
+        20
+    );
 }

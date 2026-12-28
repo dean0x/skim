@@ -80,6 +80,27 @@ fn a_search_budget_can_print_two_bodies_and_keep_call_marks() {
 }
 
 #[test]
+fn a_c_family_doc_comment_points_to_the_function_and_prints_its_body() {
+    let repo = SearchRepo::new();
+    for (path, value) in [("finder.c", "0"), ("finder.cpp", "nullptr")] {
+        repo.write(
+            path,
+            format!("// fetch data\nstruct Entry *finder(int id) {{\n    return {value};\n}}\n"),
+        );
+        let plain = repo.search(&["fetch data", "-g", path]);
+        let body = repo.search(&["fetch data", "-g", path, "--def", "--tokens", "500"]);
+        assert!(
+            plain
+                .stdout
+                .contains(&format!("def {path}:2-4: finder, doc: fetch, data")),
+            "{}",
+            plain.stdout
+        );
+        assert!(body.stdout.contains(&format!("def {path}:2-4: doc: fetch, data\nstruct Entry *finder(int id) {{\n    return {value};\n}}")), "{}", body.stdout);
+    }
+}
+
+#[test]
 fn a_search_budget_with_no_qualifying_body_keeps_the_usual_view() {
     let repo = SearchRepo::new();
     repo.write("a.rs", "fn lamp() {} // north\n");
@@ -272,7 +293,9 @@ fn bodies_past_the_count_limit_are_named_with_a_remedy_that_helps() {
     );
     assert_eq!(
         run.stderr,
-        format!("skim search: {marker}; first body left out: a.rs:21-21 alpha_beta_21\n")
+        format!(
+            "skim search: {marker}; bodies left out: a.rs:21-21 alpha_beta_21; a.rs:22-22 alpha_beta_22; a.rs:23-23 alpha_beta_23; +2 more\n"
+        )
     );
 }
 
@@ -602,6 +625,254 @@ fn markdown_search_output_matches_the_golden_file() {
 }
 
 #[test]
+fn markdown_search_names_the_innermost_section_for_full_and_partial_hits() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "nested.md",
+        "target before\n\n# Outer\n\n## target heading\n\ntarget inside\n\ntargetable\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["target", "--all", "--full"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        "nested.md:1: target before",
+        "nested.md:5: ## target heading",
+        "nested.md:7: [target heading] target inside",
+        "nested.md:9: [target heading] targetable",
+    ] {
+        assert!(run.lines().contains(&line), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn markdown_search_restores_the_outer_heading_after_a_quote_or_list_item() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "quote.md",
+        "# Outer\n\n> # Quoted\n>\n> needle inside\n\nneedle after\n",
+    );
+    repo.write(
+        "list.md",
+        "# Outer\n\n- # Listed\n\n  needle inside\n\n- needle next item\n\nneedle after\n",
+    );
+    repo.write("top.md", "> # Quoted\n>\n> needle inside\n\nneedle after\n");
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--all", "--full"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        "quote.md:5: [Quoted] > needle inside",
+        "quote.md:7: [Outer] needle after",
+        "list.md:5: [Listed] needle inside",
+        "list.md:7: [Outer] - needle next item",
+        "list.md:9: [Outer] needle after",
+        "top.md:3: [Quoted] > needle inside",
+        "top.md:5: needle after",
+    ] {
+        assert!(
+            run.lines().contains(&line),
+            "missing {line:?}: {}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
+fn markdown_search_keeps_brackets_in_version_and_link_headings() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "CHANGELOG.md",
+        "# [1.2.0] - 2026-01-01\n\n- The retry delay is longer.\n",
+    );
+    repo.write(
+        "guide.md",
+        "# [Retry guide](guide.md)\n\nThe retry delay is longer.\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["retry delay"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        "CHANGELOG.md:3: [[1.2.0] - 2026-01-01] - The retry delay is longer.",
+        "guide.md:3: [[Retry guide](guide.md)] The retry delay is longer.",
+    ] {
+        assert!(
+            run.lines().contains(&line),
+            "missing {line:?}: {}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
+fn markdown_search_escapes_unbalanced_brackets_and_the_doc_limit_label() {
+    let repo = SearchRepo::new();
+    repo.write("unpaired.md", "# Part] one [two\n\nneedle\n");
+    repo.write("marker.md", "# Guide [Retry] [doc limited]\n\nneedle\n");
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--all", "--full"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        r"unpaired.md:3: [Part\x5D one \x5Btwo] needle",
+        r"marker.md:3: [Guide \x5BRetry\x5D \x5Bdoc limited\x5D] needle",
+    ] {
+        assert!(
+            run.lines().contains(&line),
+            "missing {line:?}: {}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
+fn markdown_search_escapes_heading_delimiters_only_in_text_labels() {
+    let repo = SearchRepo::new();
+    let name = "def names: Review [Retry], doc: Delay\u{2028}A\u{2029}B";
+    repo.write(
+        "guide.md",
+        format!("# {name}\n\nRetry delay once.\nRetry delay twice.\n"),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["retry delay"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let escaped = r"\x64ef names: Review [Retry], doc\x3A Delay\u{2028}A\u{2029}B";
+    assert!(
+        run.lines()
+            .contains(&format!("def guide.md:1-4: {escaped}").as_str()),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.lines()
+            .contains(&format!("guide.md:3: [{escaped}] Retry delay once.").as_str()),
+        "{}",
+        run.stdout
+    );
+
+    let json = json_of(&repo.search(&["retry delay", "--json"]));
+    assert_eq!(json["files"][0]["definition"]["name"], name);
+    assert_eq!(json["files"][0]["occurrences"][0]["holder"], name);
+}
+
+#[test]
+fn markdown_heading_inline_hits_omit_their_prefix_but_code_keeps_its_prefix() {
+    let repo = SearchRepo::new();
+    let heading = "> # `spanhit` <!-- htmlhit --> [linkhit](desthit) partialhits";
+    repo.write("guide.md", format!("{heading}\n"));
+    repo.write("main.rs", "fn outer() { let _ = \"spanhit\"; }\n");
+    repo.track_all();
+
+    let expected = format!("guide.md:1: {heading}");
+    for query in ["spanhit", "htmlhit", "linkhit", "desthit", "partialhit"] {
+        let run = repo.search(&[query, "--all", "--full"]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.lines().contains(&expected.as_str()), "{}", run.stdout);
+        if query == "spanhit" {
+            assert!(
+                run.lines()
+                    .contains(&"main.rs:1: [outer] fn outer() { let _ = \"spanhit\"; }")
+            );
+        }
+    }
+}
+
+#[test]
+fn markdown_search_json_keeps_the_holder_on_body_and_heading_lines() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "guide.md",
+        include_bytes!("fixtures/markdown_section/guide.md"),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["Setup", "--all", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let json = json_of(&run);
+    assert_eq!(json["definitions"]["count"], 0);
+    let occurrences = json["files"][0]["occurrences"].as_array().unwrap();
+    let [atx, body, setext] = occurrences.as_slice() else {
+        panic!("expected two headings and a body line: {json}");
+    };
+    for (hit, line, range) in [(atx, 1, [1, 8]), (body, 3, [1, 8]), (setext, 9, [9, 12])] {
+        assert_eq!(hit["line"], line);
+        assert_eq!(hit["role"], "text");
+        assert_eq!(hit["holder"], "Setup");
+        assert_eq!(hit["holder_range"], serde_json::json!(range));
+    }
+}
+
+#[test]
+fn markdown_sections_are_not_definition_bodies() {
+    let repo = SearchRepo::new();
+    repo.write("guide.md", "# Setup\n\nSetup and test\n\nSetupTools\n");
+    repo.track_all();
+
+    let unique = repo.search(&["-w", "Setup", "--all", "--def"]);
+    assert_eq!(unique.code, 0, "{}", unique.stderr);
+    assert!(unique.stderr.contains("0 definitions (needs exactly 1)"));
+    assert!(
+        unique
+            .lines()
+            .contains(&"guide.md:3: [Setup] Setup and test")
+    );
+    assert!(!unique.stdout.contains("SetupTools"));
+
+    let budget = repo.search(&["-w", "Setup", "--def", "--tokens", "5000"]);
+    assert_eq!(budget.code, 0, "{}", budget.stderr);
+    assert!(budget.stderr.contains("no qualifying definition"));
+    assert!(budget.lines().contains(&"def: none in labelled files"));
+}
+
+#[test]
+fn a_markdown_heading_does_not_add_a_definition_of_the_same_name() {
+    let repo = SearchRepo::new();
+    repo.write("guide.md", "# Setup\n\n## Setup guide\n\nOnly Markdown.\n");
+    repo.write("main.rs", "fn Setup() {\n    ready();\n}\n");
+    repo.track_all();
+
+    for args in [&["Setup", "--def"][..], &["-w", "Setup", "--def"]] {
+        let run = repo.search(args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stderr.is_empty(), "{}", run.stderr);
+        assert!(
+            run.stdout
+                .contains("def main.rs:1-3:\nfn Setup() {\n    ready();\n}\n")
+        );
+        assert!(!run.stdout.contains("Only Markdown."));
+    }
+    for args in [&["Setup"][..], &["-w", "Setup"]] {
+        let run = repo.search(args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let definitions: Vec<_> = run
+            .stdout
+            .lines()
+            .filter(|line| line.starts_with("def "))
+            .collect();
+        assert_eq!(definitions, ["def main.rs:1-3: fn Setup() {"], "{args:?}");
+    }
+    let word = json_of(&repo.search(&["Setup guide", "--json"]));
+    assert_eq!(word["files"][0]["definition"]["name"], "Setup guide");
+}
+
+#[test]
+fn a_three_word_heading_does_not_make_a_two_word_code_body_weaker() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn fetch_data() {}\n");
+    repo.write("guide.md", "# fetch data lock\n\nOnly Markdown.\n");
+    repo.track_all();
+
+    let run = repo.search(&["fetch data lock", "--def", "--tokens", "1000"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("def a.rs:1-1:\nfn fetch_data() {}\n"));
+    assert!(!run.stdout.contains("Only Markdown.") && !run.stdout.contains("weaker"));
+    let word = json_of(&repo.search(&["fetch data lock", "--json"]));
+    assert_eq!(word["files"][0]["definition"]["name"], "fetch data lock");
+}
+
+#[test]
 fn a_bare_identifier_gives_the_definition_the_calls_and_counts_that_add_up() {
     let repo = launch_repo();
     let run = repo.search(&["launch_worker"]);
@@ -702,7 +973,7 @@ fn all_lists_every_section_and_a_regex_implies_it() {
          src/commands/worker.rs:3: [top] // launch_worker starts one pane\n\
          text: 3 lines in 3 files\n\
          .env:1: SECRET=launch_worker\n\
-         docs/design.md:3: launch_worker starts one pane\n\
+         docs/design.md:3: [Design] launch_worker starts one pane\n\
          notes.txt:1: launch_worker=1\n\
          partial: 1 line in 1 file\n\
          src/workers/launch.rs:7: pub fn launch_worker_pool() {}\n\
@@ -1954,6 +2225,48 @@ fn each_definition_site_resolves_through_symbol_to_the_same_line_range() {
 // ============================================================================
 
 #[test]
+fn word_pages_are_slices_of_the_same_ranked_list_in_text_and_json() {
+    let repo = SearchRepo::new();
+    let expected = [
+        "a.rs",
+        "b.rs",
+        "c.rs",
+        "d.rs",
+        "e.rs",
+        "dense.md",
+        "middle.md",
+        "weak.rs",
+    ];
+    for (path, count) in expected.into_iter().zip([8, 7, 6, 5, 4, 3, 2, 1]) {
+        repo.write(path, "// fetch data\n".repeat(count));
+    }
+    repo.track_all();
+
+    for (flags, start, end) in [
+        (&[][..], 0, 8),
+        (&["--limit", "3"][..], 0, 3),
+        (&["--limit", "7"][..], 0, 7),
+        (&["--offset", "5"][..], 5, 8),
+    ] {
+        let mut args = vec!["fetch data"];
+        args.extend_from_slice(flags);
+        let text = repo.search(&args);
+        assert_eq!(text.code, 0, "{}", text.stderr);
+        assert_eq!(word_headers(&text.stdout), expected[start..end]);
+
+        args.push("--json");
+        let json = json_of(&repo.search(&args));
+        let files = json["files"].as_array().unwrap();
+        assert_eq!(files.len(), end - start);
+        assert_eq!(json["has_more"], end < expected.len());
+        for (i, file) in files.iter().enumerate() {
+            assert_eq!(file["path"], expected[start + i]);
+            assert_eq!(file["rank"], start + i + 1);
+        }
+    }
+}
+
+#[test]
 fn a_word_query_shows_the_best_declaration_before_earlier_comments() {
     let repo = SearchRepo::new();
     repo.write(
@@ -1966,6 +2279,7 @@ fn a_word_query_shows_the_best_declaration_before_earlier_comments() {
     let run = repo.search(&["fetch data"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(word_headers(&run.stdout), ["src/a.rs", "src/b.rs"]);
+    assert!(!run.stdout.contains("\ndef src/a.rs:"), "{}", run.stdout);
     let lines: Vec<_> = run
         .lines()
         .into_iter()
@@ -1985,6 +2299,118 @@ fn a_word_query_shows_the_best_declaration_before_earlier_comments() {
 }
 
 #[test]
+fn a_word_query_explains_a_comment_match_even_with_a_listed_name_line() {
+    let repo = SearchRepo::new();
+    repo.write("src/a.rs", "// fetch data\nfn fetch() {}\n");
+    repo.track_all();
+
+    let run = repo.search(&["fetch data"]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("\ndef src/a.rs:2-2: fetch, doc: data\nsrc/a.rs:1: [top] // fetch data\nsrc/a.rs:2: [fetch] fn fetch() {}\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn word_query_reports_comment_and_docstring_limits_with_the_definition() {
+    let cases = [
+        (
+            "src/a.rs",
+            format!("// fetch data\n{}fn run() {{}}\n", "// text\n".repeat(40)),
+        ),
+        (
+            "src/a.py",
+            format!(
+                "def run():\n    \"\"\"fetch data {}locksmith\"\"\"\n",
+                " ".repeat(4_081)
+            ),
+        ),
+    ];
+    for (path, source) in cases {
+        let repo = SearchRepo::new();
+        repo.write(path, source);
+        repo.track_all();
+        let run = repo.search(&["fetch data lock"]);
+        assert!(
+            run.stdout.contains("doc: fetch, data [doc limited]"),
+            "{}",
+            run.stdout
+        );
+        assert!(!run.stderr.contains("doc limited"), "{}", run.stderr);
+        let json = json_of(&repo.search(&["fetch data lock", "--json"]));
+        let definition = &json["files"][0]["definition"];
+        assert_eq!(definition["doc_limited"], true);
+        assert_eq!(
+            definition["doc_words"],
+            serde_json::json!(["fetch", "data"])
+        );
+    }
+}
+
+#[test]
+fn budgeted_definition_reports_a_limited_comment_even_with_a_name_match() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/a.rs",
+        format!("{}fn fetch_data() {{}}\n", "// text\n".repeat(41)),
+    );
+    repo.track_all();
+    let plain = repo.search(&["fetch data"]);
+    assert!(
+        plain.stdout.contains("fetch_data [doc limited]"),
+        "{}",
+        plain.stdout
+    );
+    let body = repo.search(&["fetch data", "--def", "--tokens", "800"]);
+    assert!(
+        body.stdout
+            .contains("def src/a.rs:42-42: [doc limited]\nfn fetch_data() {}"),
+        "{}",
+        body.stdout
+    );
+}
+
+#[test]
+fn word_query_uses_unfiltered_name_words_to_rank_files() {
+    let repo = SearchRepo::new();
+    let text = "// from the fetch data\n\n";
+    repo.write("src/a.rs", format!("{text}// from_the\n"));
+    repo.write("src/b.rs", format!("{text}fn from_the() {{}}\n"));
+    repo.track_all();
+    let run = repo.search(&["from the fetch data", "--json"]);
+    let value = json_of(&run);
+    assert_eq!(value["files"][0]["path"], "src/b.rs");
+    assert_eq!(value["files"][1]["path"], "src/a.rs");
+    assert_eq!(
+        value["files"][0]["word_counts"],
+        value["files"][1]["word_counts"]
+    );
+    assert!(
+        value["files"][0].get("definition").is_none(),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn word_query_json_lists_only_comment_words_in_query_order() {
+    let repo = SearchRepo::new();
+    repo.write("src/a.rs", "// Phone Number fetch phone\nfn fetch() {}\n");
+    repo.track_all();
+
+    let value = json_of(&repo.search(&["Number Phone fetch phone", "--json"]));
+
+    assert_eq!(
+        value["files"][0]["definition"],
+        serde_json::json!({"name":"fetch", "line":2, "first_line":2, "end_line":2, "doc_words":["Number", "Phone"]})
+    );
+}
+
+#[test]
 fn a_word_query_points_to_a_declaration_without_a_matching_name_line() {
     let repo = SearchRepo::new();
     repo.write(
@@ -1995,12 +2421,15 @@ fn a_word_query_points_to_a_declaration_without_a_matching_name_line() {
 
     let run = repo.search(&["fetch data"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(run.stdout.contains("src/a.rs  fetch=1 data=1\ndef src/a.rs:2-4: FetchData\nsrc/a.rs:1: [top] // fetch data\n"), "{}", run.stdout);
+    assert!(run.stdout.contains("src/a.rs  fetch=1 data=1\nsrc/a.rs:2: struct FetchData {\ndef src/a.rs:2-4: FetchData\nsrc/a.rs:1: [top] // fetch data\n"), "{}", run.stdout);
     assert!(
         run.stdout.contains("total: 1 line in 1 file holds a word;"),
         "{}",
         run.stdout
     );
+    let json = json_of(&repo.search(&["fetch data", "--json"]));
+    assert_eq!(json["files"][0]["name_match"]["text"], "struct FetchData {");
+    assert_eq!(json["files"][0]["occurrences"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -2703,4 +3132,313 @@ fn a_usage_error_under_json_holds_the_same_command() {
     let run = run_in_shells(command, repo.root(), repo.home());
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(json_of(&run)["query"], "ProviderDeps");
+}
+
+#[test]
+fn protected_word_view_keeps_name_and_comment_in_one_file() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/dispatch.rs",
+        "fn transport_retry() {}\n\n// transport retry jitter\nfn diagnostic() {}\n",
+    );
+    repo.track_all();
+
+    let text = repo.search(&["transport retry jitter"]);
+    assert!(
+        text.stdout
+            .contains("src/dispatch.rs:1: [transport_retry] fn transport_retry() {}"),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout
+            .contains("diagnostic, doc: transport, retry, jitter"),
+        "{}",
+        text.stdout
+    );
+    let json = json_of(&repo.search(&["transport retry jitter", "--json"]));
+    assert_eq!(json["files"][0]["occurrences"][0]["line"], 1);
+    assert_eq!(json["files"][0]["definition"]["name"], "diagnostic");
+    assert_eq!(json["files"][0]["name_match"]["name"], "transport_retry");
+}
+
+#[test]
+fn protected_word_budget_does_not_charge_the_base_name_for_a_comment_omission() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "dispatch.rs",
+        "pub fn transport_retry() {}\n\n// transport retry jitter\npub fn diagnostic() {}\n",
+    );
+    repo.track_all();
+    let text = repo.search(&["transport retry jitter", "--def", "--tokens", "60"]);
+    assert!(
+        text.stdout.contains("\npub fn transport_retry() {}\n"),
+        "{}",
+        text.stdout
+    );
+    assert!(budget_tokens(&text.stdout) <= 60);
+    assert!(
+        text.stderr.contains("dispatch.rs:4-4 diagnostic"),
+        "{}",
+        text.stderr
+    );
+    let tiny = repo.search(&["transport retry jitter", "--def", "--tokens", "1"]);
+    assert_eq!(tiny.stdout, text.stdout);
+    assert!(
+        tiny.stderr.contains("dispatch.rs:4-4 diagnostic"),
+        "{}",
+        tiny.stderr
+    );
+}
+
+#[test]
+fn protected_word_view_keeps_the_two_full_lines_before_a_partial_heading() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "guide.md",
+        "# transport retry\n\ntransport retry jitter one\ntransport retry jitter two\n",
+    );
+    repo.track_all();
+
+    let json = json_of(&repo.search(&["transport retry jitter", "--json"]));
+    assert_eq!(json["files"][0]["occurrences"][0]["line"], 3);
+    assert_eq!(json["files"][0]["occurrences"][1]["line"], 4);
+}
+
+#[test]
+fn protected_word_budget_prefers_both_source_names_before_the_comment() {
+    let repo = SearchRepo::new();
+    repo.write("src/a.rs", "// jitter\n\nfn transport_retry_first() {}\n");
+    repo.write("src/b.rs", "// jitter\n\nfn transport_retry_second() {}\n");
+    repo.write(
+        "tests/check.rs",
+        "// transport retry jitter\nfn diagnostic() {}\n",
+    );
+    repo.write(
+        "generated.rs",
+        "// @generated\n// transport retry jitter\n\nfn ignored() {}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    let bodies: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("fn "))
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            "fn transport_retry_first() {}",
+            "fn transport_retry_second() {}",
+            "fn diagnostic() {}"
+        ],
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn protected_word_budget_reports_long_definition_and_prints_a_short_one() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "dispatch.rs",
+        format!(
+            "fn transport_retry_jitter() {{\n{}}}\nfn transport_retry() {{}}\n",
+            "    // filler\n".repeat(205)
+        ),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "250"]);
+    assert!(
+        run.stdout.contains("\nfn transport_retry() {}\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stderr
+            .contains("dispatch.rs:1-207 transport_retry_jitter"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn protected_word_budget_tries_the_next_name_and_lists_omissions_at_one_token() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        format!(
+            "fn transport_retry_jitter() {{\n{}}}\n",
+            "    consume(17892, 89324, 45651);\n".repeat(100)
+        ),
+    );
+    repo.write("b.rs", "fn transport_retry() {}\n");
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "130"]);
+    assert!(
+        run.stdout.contains("\nfn transport_retry() {}\n"),
+        "{}",
+        run.stdout
+    );
+    let tiny = repo.search(&["transport retry jitter", "--def", "--tokens", "1"]);
+    assert!(
+        tiny.stderr.contains("a.rs:1-102 transport_retry_jitter"),
+        "{}",
+        tiny.stderr
+    );
+    assert!(
+        tiny.stderr.contains("b.rs:1-1 transport_retry"),
+        "{}",
+        tiny.stderr
+    );
+}
+
+#[test]
+fn protected_word_budget_keeps_the_file_list_for_a_weak_comment() {
+    let repo = SearchRepo::new();
+    repo.write("dispatch.rs", "// transport\nfn diagnostic() {}\n");
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    assert!(
+        run.stdout.contains("dispatch.rs  transport=1"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout.contains("\nfn diagnostic() {}\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn protected_word_budget_keeps_the_source_name_before_a_generated_comment() {
+    let repo = SearchRepo::new();
+    repo.write("src/dispatch.rs", "pub fn transport_retry() {}\n");
+    repo.write(
+        "generated.rs",
+        "// @generated\n// transport retry jitter\npub fn generated_helper() {}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "300"]);
+    let bodies: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("pub fn "))
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            "pub fn transport_retry() {}",
+            "pub fn generated_helper() {}"
+        ],
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn corrected_body_tiers_try_equal_names_before_a_smaller_comment() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "// jitter\n\nfn transport_retry_first() {}\n");
+    repo.write(
+        "b.rs",
+        format!(
+            "// jitter\n\nfn transport_retry_second() {{\n{}}}\n",
+            "    consume(17892, 89324, 45651);\n".repeat(12)
+        ),
+    );
+    repo.track_all();
+    let full = repo.search(&["transport retry jitter", "--def", "--tokens", "1000"]);
+    let n = (budget_tokens(&full.stdout) + 12).to_string();
+    repo.write(
+        "c.rs",
+        "// transport retry jitter\nfn diagnostic() { refresh(17892, 89324, 45651); }\n",
+    );
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", &n]);
+    assert!(
+        run.stdout.contains("\nfn transport_retry_first() {}\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("\nfn transport_retry_second() {"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stderr.contains("c.rs:2-2 diagnostic"), "{}", run.stderr);
+}
+
+#[test]
+fn corrected_body_tiers_keep_equal_comments_in_file_order() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "\n\n// transport retry jitter\nfn alpha() {}\n");
+    repo.write("b.rs", "// transport retry jitter\nfn beta() {}\n");
+    repo.track_all();
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    let lines: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("fn "))
+        .collect();
+    assert_eq!(lines, ["fn alpha() {}", "fn beta() {}"], "{}", run.stdout);
+}
+
+#[test]
+fn corrected_body_tiers_accept_two_of_three_counted_words() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "// transport retry\nfn diagnostic() {}\n");
+    repo.track_all();
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    assert!(
+        run.stdout.contains("\nfn diagnostic() {}\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn corrected_body_tiers_skip_a_comment_body_above_the_line_limit() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", format!("// transport retry jitter\nfn diagnostic() {{\n{}}}\n\n// transport retry\nfn counter() {{}}\n", "    // filler\n".repeat(205)));
+    repo.track_all();
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    assert!(run.stdout.contains("\nfn counter() {}\n"), "{}", run.stdout);
+    assert!(
+        run.stderr.contains("a.rs:2-208 diagnostic"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn corrected_body_tiers_only_print_a_whole_name_for_one_word() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "// transport\nfn helper() {}\nfn transport_retry() {}\nfn transport() {}\n",
+    );
+    repo.track_all();
+    let bare = repo.search(&["transport", "--def", "--tokens", "300"]);
+    assert!(
+        bare.stdout.contains("\nfn transport() {}\n"),
+        "{}",
+        bare.stdout
+    );
+    assert!(
+        !bare.stdout.contains("\nfn helper() {}\n")
+            && !bare.stdout.contains("\nfn transport_retry() {}\n")
+    );
+    let repeated = repo.search(&["transport Transport", "--def", "--tokens", "300"]);
+    assert!(
+        repeated.stdout.contains("a.rs  transport=3"),
+        "{}",
+        repeated.stdout
+    );
+    assert!(!repeated.stdout.contains("\nfn transport() {}\n"));
 }

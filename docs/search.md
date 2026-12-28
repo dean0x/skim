@@ -17,15 +17,88 @@ A call inside that value has the named function or class around it as its holder
 
 - **Scan engine** — `skim search NAME` reads the files at query time. There is no index, no build step, no cache and no git hook. A query uses 4 threads. It uses 2 when the machine is busy: the load average of the last minute is at or above the number of CPUs. Windows gives no load average, so a query there always uses 4. Set `RAYON_NUM_THREADS` to a number from 1 to 8 to replace this choice. Skim never uses more threads than the machine has CPUs. The answer is the same for each number. Each query lists or counts every matching line. Every bound is a named constant, and each bound that fires prints a marker with exact counts. `skim search` records no analytics row.
 - **Labelled view** — a bare identifier (`skim search launchWorker`) gives the definition first, with its line range. Each call follows, with its holder if it has one. Imports, strings, comments, text and partial matches are counted by role (`--all` lists them, `--full` prints the text of long sections). When a name has two or more definitions, a call line can show `(def N)`. N is the definition's name line. Every call match on that line must fit the one definition of the name in its own file. A plain call needs a free function and no import of that name. A `self`, `this` or `Self` call needs a method. This rule covers Rust, TypeScript, JavaScript, Python and Go only. In TypeScript, TSX and JavaScript, if the definition is a nested function or a function variable inside a block, the call must be inside that block. A direct function in TypeScript `declare global` has no such limit. Other calls stay not split. If any call line is assigned, the clash note counts assigned and other call lines, not individual calls. With none assigned, the note gives the definition count and states that no calls are split. Roles come from syntax, not from types.
-- **Word view** — a quoted argument with several words (`skim search "temporal staleness check"`) lists the files that hold all the words first. Rank order is file kind (source, test, docs, changelog, generated), then the most query words in one definition name (two or more), then a file name that holds a query word, then count. The name test ignores case and matches whole tokens in the file stem or definition name. Each file shows its best such definition first. If no listed line shows the full name, a pointer does: `def PATH:FIRST-LAST: NAME`. With `--json`, the file has the same definition in `definition`. Fields, enum variants, modules, C and C++ functions, Python variables and Go type aliases do not count. A file that skim does not parse gets no higher place. The view lists 10 files by default (`--limit N` lists more). If fewer than 3 files hold all the words, files with fewer words follow. The `called:` block also lists, by name, callable definitions that the listed source files call when the definition name holds a query word. Each definition appears once, with its source range and first caller. Skim skips definitions in listed files and function variables inside blocks. The block uses only files already parsed; it does not resolve imports or calls. Bounds give exact counts and a remedy.
+- **Word view** — a quoted argument with several words (`skim search "temporal staleness check"`) lists the files that hold all the words first. See [file order and result details](#word-view) below.
 - **Flags in the rg style** — `-i`, `-S` (smart case), `-w`, `-F`, `-E` (regex), `-g GLOB` and `-t TYPE` (repeat them; a leading `!` leaves files out), `-l` (paths), `-c` (counts per file), `-C N` (context lines), plus `--all`, `--full`, `--json`, `--limit N`, `--tokens N`, `--offset N` and `--root DIR`. Short boolean flags can join (`-iwF`). The pattern is a literal and is case sensitive by default. The flag set is closed: an unknown flag exits 2, and `skim search` starts no other program. `-l` and `-c` print in path order. `-C`, `--all` and `--full` apply to the labelled view only: the word view exits 2 with them.
 - **Universe** — every tracked text file, plus the untracked files that the ignore files allow. There is no language list and no file cap. A file that is binary, not UTF-8, above 5 MiB, unreadable, missing, a link, or outside the root is not read. It is counted with its reason in the last line of the output (`total: …; N files searched, M left out`).
 - **Limit while a query runs** — a query checks each folder before it reads the files in it. A folder that another process replaces with a link while a query runs can make the query read outside the root. `rg` and `grep` have the same limit. Do not change the work tree while a query runs.
-- **Hidden and secret-bearing files** — tracked hidden files and tracked files that may hold secrets (`.env`, key files) are searched and listed like other tracked files. `--def` can print definition text from these files. `--def --tokens N` can print whole bodies from them, also for a list of words. Use `-g '!NAME'` to leave one out. A later release can change this default to leave such files out; the rule sits in one function (`sensitive_admission`) and one constant (`SENSITIVE_PATH_POLICY`) in `crates/rskim/src/cmd/search/universe.rs`. Untracked hidden files are not searched.
+- **Hidden and secret-bearing files** — tracked hidden files and tracked files that may hold secrets (`.env`, key files) are searched and listed like other tracked files. `--def` can print definition text from these files. `--def --tokens N` can print whole bodies from them, also for a list of words. A Markdown answer can print the heading above a matching line, and a word search can print the best heading. Use `-g '!NAME'` to leave one out. A later release can change this default to leave such files out; the rule sits in one function (`sensitive_admission`) and one constant (`SENSITIVE_PATH_POLICY`) in `crates/rskim/src/cmd/search/universe.rs`. Untracked hidden files are not searched.
 - **Root** — without `--root`, the root is the repository that holds the current folder. The lookup stops at `GIT_CEILING_DIRECTORIES` and never takes the home folder or `/` as the root. It adopts a repository above the current folder only when you own its `.git` entry, as git does by default; otherwise it searches the current folder only and prints a note. When `GIT_CEILING_DIRECTORIES` has more than 64 entries, the lookup reads the first 64, does not go up, and prints a note with the number of entries dropped. Outside a repository, only the current folder is searched. A subfolder given with `--root` limits the search to that subtree; the same rules and notes apply to it, and its tracked hidden and ignored files are searched.
 - **Output and exit codes** — `--json` prints one compact object on one line (an error is `{"error":"…"}`). `--limit N` and `--offset N` page the files in rank order. Exit codes: `0` a line matched, `1` no match, `2` an error (an unknown or removed flag, a bad value, an invalid regex, a bad `--root`, a git index or repository state that cannot be read), and `141` on unix when the reader of stdout stops.
 - **Old search data** — skim 2.x built an index and installed git hooks. `skim init` and `skim init --uninstall` remove the old hook block and keep every other line of the hook files. `skim init` needs an installed agent and changes nothing without one; `skim init --uninstall` removes the block with no agent, but it removes skim completely. A hook that cannot be read gets its own note and the other hooks are still cleaned. `skim --clear-cache` removes the old index data under the cache folder, including the journal and temp files that a crash left, and prints a note with the count of every entry it leaves in place. It does not enter a folder that another user owns. `skim doctor` reports both as advisory lines, and says so when it cannot read a hook or the old index folder. A query never deletes a file.
 - **Removed flags** — each exits 2 with a message that names the replacement, and prints nothing on stdout. `--ast`: use ast-grep. `--hot`, `--cold`, `--risky` and `--blast-radius`: use `skim heatmap`. `--phrase` and `--near`: use `-F 'exact words'` or `-E`. `--lang`: use `-t TYPE`. `-j`: use `--json`. `--weights`, `--build`, `--rebuild`, `--update`, `--stats`, `--install-hooks` and `--remove-hooks` have no replacement, because there is no index.
+
+## Word view
+
+Files that hold all the words come first. If fewer than three files hold all the words, files with fewer words follow. The view lists ten files by default. Use `--limit N` to list more.
+
+For the first five files, skim sorts by the number of words matched first. It then uses these keys in order:
+
+1. File kind: source, test, docs, changelog, generated.
+2. The most query words in one definition name, if the name holds at least two.
+3. A file stem that holds a query word.
+4. Word counts, then path.
+
+From place six, skim sorts full matches by word counts. It gives a penalty to changelogs and generated files. For a tie, skim sorts by path. Partial matches keep the same sort keys as the first five files.
+
+A file that skim does not parse gets no rank benefit from definition names. Comment and heading matches count as ordinary text for file order. Skim reserves stored match lines for the first page before it gives the remaining space to other files.
+
+### Best definition in a code file
+
+Skim counts distinct query words in the definition name and the comment directly above it. A definition needs at least two of these words. For a tie, skim prefers more words in the name, then the earliest name line. The word test ignores ASCII case and matches whole tokens. Fields, enum variants, modules, Python variables and Go type aliases do not count.
+
+Skim leaves common English words such as `where`, `is`, and `the` out of definition selection and `doc:`. If fewer than two distinct words remain, skim counts all the query words. For example, `from str` still finds `from_str`. This rule does not change line matches, word counts, file order, or single-name searches.
+
+Skim uses consecutive comment lines that start before any code on the line. A blank line outside a block comment or an intervening statement ends the group. Attributes and decorators can go between the comment and the definition. In Java, Kotlin, JavaScript and TypeScript, the comment can follow the annotation or decorator. A comment in the body does not describe the declaration.
+
+A comment above `export`, a C `typedef` of a named aggregate, a C++ template or a Ruby `private def` can count. Ruby also accepts `public`, `protected` and `module_function` before `def`. An assignment such as `module.exports = function run() {}` does not count. In a JavaScript or TypeScript variable list, a comment that touches a variable takes priority over the list comment. A comment above a Go declaration group does not count for its members. A Rust inner doc comment does not count and ends the group.
+
+Skim skips a whole comment if its first text is a known linter or formatter directive. If the directive starts a block comment, skim skips every line of that block. Recognized forms cover ESLint, Prettier, Biome, TypeScript, Deno, `noqa`, and `type: ignore`. They also cover `pylint:`, `mypy:`, `pyright:`, `pytype:`, `ruff:`, `isort:`, `yapf:`, and `fmt:` on, off, or skip. Other forms include `clippy:`, `rustfmt:`, `nolint`, `NOLINT` forms, `rubocop:`, ShellCheck, and ktlint enable or disable. They also include `swiftlint:`, `swiftformat:`, `checkstyle:`, `noinspection`, ReSharper disable or restore, and `clang-format` on or off. A directive name in the middle of prose does not cause a skip.
+
+Skim also skips `//` comments whose entire text is a bare ASCII identifier followed by `();`, such as `// fetch_data();`. Other code in comments can still count. This includes calls with arguments, assignments, declarations, and blocks of disabled code. A TODO is normal text. Skim does not check whether a comment is true.
+
+In C and C++, function comments give words to the function, not to its return type. Skim reads named declarators with a compound body in the word view. This rule does not add name-only matches or change file rank. Prototypes and type names with no body get no comment evidence. C++ operators, destructors and functions with try blocks do not get function comment evidence.
+
+In Python, skim uses only the docstring for evidence apart from the name. The first statement of a function or class must be one string literal. A bytes literal, an f-string or joined strings do not qualify. Skim checks at most the first 40 lines and 4,096 bytes of a comment group or docstring. It does not count a word that the byte limit cuts.
+
+Each file keeps the line of its best name match. The name must hold at least two counted query words. The most words win, then the earliest name. If a limit clips the name, `def PATH:FIRST-LAST: NAME` identifies it. If no literal match occurs on the name line, skim also shows the source line. It does not count that line as a match.
+
+A comment or docstring can add a `def` pointer. It does not replace the best name line. The pointer lists words that only the comment supplies after `doc:`. A limit that cuts the evidence adds `[doc limited]`. JSON keeps the definition pointer in `definition`, with `doc_words` and `doc_limited` when applicable. The optional `name_match` identifies a separate name match. It also supplies `text` for a name line that is not a literal match.
+
+The `called:` block lists callable definitions that the listed source files call when the definition name holds a query word. Each definition appears once, with its source range and first caller. Skim skips definitions in listed files and function variables inside blocks. The block uses only files that skim already parsed. It links by name and does not resolve imports or calls. Bounds give exact counts and a remedy.
+
+### Markdown sections
+
+Each match under a Markdown heading has a `[NAME]` prefix for its innermost section. The heading line itself and lines before the first heading have no prefix. A heading in a block quote or list item stops at the end of that quote or item. After that, skim uses the outer section name, if there is one.
+
+In the word view, a heading name must contain at least two distinct query words as whole tokens. Skim ignores ASCII case. The heading with the most words wins. For a tie, a heading inside the current best section wins. Otherwise, the first one stays. This test uses the section ranges of `skim FILE --symbol NAME`, not the quote or list item limits for prefixes.
+
+If the selected heading name does not show in the match lines, skim prints `def PATH:FIRST-LAST: NAME`. This is a pointer to a heading, not a code definition. A heading does not take a place from the best match lines. Skim never prints a Markdown section as a body.
+
+For example, put this text in a tracked `guide.md` file:
+
+```markdown
+# Guide
+
+> # RetryDelay
+>
+> Use the retry delay for this client.
+
+The retry delay is five seconds.
+```
+
+In the result from `skim search "retry delay"`, these lines show the pointer and the two matches:
+
+```text
+def guide.md:3-7: RetryDelay
+guide.md:5: [RetryDelay] > Use the retry delay for this client.
+guide.md:7: [Guide] The retry delay is five seconds.
+```
+
+With `--json`, a file can have a `definition` with `name`, `line`, `first_line`, and `end_line`. There is no separate heading flag. Use the file extension, not the `prior` field, to tell a heading from a code definition. An occurrence in a section has `holder` and `holder_range` even on the heading line. The range uses inclusive line numbers. In the example, `definition` is `{"name":"RetryDelay","line":3,"first_line":3,"end_line":7}`. The match on line 5 has `"holder":"RetryDelay"` and `"holder_range":[3,5]`.
+
+In text labels, skim keeps balanced brackets in heading names. It checks the name after any byte cut. Skim escapes all brackets if a bracket has no pair or the name contains `[doc limited]`. Skim also escapes `doc:`, an initial `def` word, control characters, bidirectional text controls, and Unicode line separators. JSON keeps the unescaped names.
+
+Skim caps a heading name at 256 bytes before it adds a cut marker. It does not choose a name above this limit as the best heading. If a file has more than 10,000 headings or two headings on one line, skim omits its section names. Skim keeps the other labels and counts the affected files in a note.
 
 ## Definition text (`--def`)
 
@@ -54,9 +127,9 @@ Text output uses LF line ends and escapes control characters and bidirectional t
 
 `--tokens N` without `--def` sets a ceiling on the usual text result. Skim keeps whole output groups, such as a file block in the word view or a line of call numbers. It gives exact counts for the results it leaves out. If skim cuts the result of a bare identifier, regex or exact text, the `total:` line says `not all listed or counted`. It also counts the summary lines that skim cut, such as `other:` or a note. If the usual result fits, it does not change. The limit does not change the exit code.
 
-With `--def --tokens N`, skim tries whole definition bodies, best first. For a list of words, skim finds the highest count of query words in any one definition name. Only names with that count qualify, and the count must be at least two. For a bare identifier, the whole name must match the query. Skim stops at this set of definitions, even if space remains. `--limit` does not limit this set. A file with no declarations gives no body.
+With `--def --tokens N`, skim tries all equal best name matches first, in base file and source order. If none fits, skim tries the next name score. It then tries all equal best comment answers, in the same file and source order. A comment answer needs two counted words in the name and comment together. Most total words win, then most name words. A body above a limit does not set this score. If a best name match already has the best pair, skim adds no comment answer. If nothing qualifies, the file list stays. For a bare identifier, the whole name must match the query. `--limit` does not limit the body set.
 
-Before the first body, skim lists the bodies it prints and gives exact counts by reason for bodies it leaves out. One body with no omissions needs no list. Skim never cuts a body. When space permits, it names up to 20 bodies that the budget, line cap, byte cap, file cap or body limit leaves out. Use `skim FILE --symbol NAME` to read such a body. The cut marker does not add the bodies left out to the match lines. It names a larger N only if a larger N can show more. If only the site caps leave bodies out, narrow the query or use `-g GLOB`. The limits are 200 lines and 24,000 bytes per body, 24,000 body bytes per file, and 20 bodies. The byte limits apply after text escapes.
+Skim never cuts a body. The note on stderr names up to three omitted bodies by path, range and name. It gives the exact count of the rest. This note does not use the stdout budget. The `bodies:` list gives counts by reason. When space permits, it names up to 20 omitted bodies. Use `skim FILE --symbol NAME` to read an omitted body. The cut marker does not add omitted bodies to match lines. It names a larger N only if a larger N can show more. If only the site caps cut bodies, narrow the query or use `-g GLOB`. The limits are 200 lines and 24,000 bytes per body, 24,000 body bytes per file, and 20 bodies. The byte limits apply after text escapes.
 
 For a list of words, if a body prints, no usual match line prints. Skim counts the matching lines of all files outside the printed bodies. It directs you to the same search without `--def`. For a bare identifier, skim keeps the usual lines that fit after the bodies. If no body prints, skim keeps the usual output groups that fit.
 

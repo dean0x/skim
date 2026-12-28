@@ -229,10 +229,17 @@ pub(super) fn name_holds_word(name: &str, word: &str) -> bool {
     name_tokens(name).any(|token| token.eq_ignore_ascii_case(word))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static NAME_TOKEN_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Split at separators, lower-to-upper case, acronym ends and letter/digit
 /// transitions in either direction. `char_indices` keeps every slice on an
 /// original UTF-8 boundary. Each loop step consumes one character of `name`.
-fn name_tokens(name: &str) -> impl Iterator<Item = &str> {
+pub(super) fn name_tokens(name: &str) -> impl Iterator<Item = &str> {
+    #[cfg(test)]
+    NAME_TOKEN_PASSES.with(|passes| passes.set(passes.get() + 1));
     let mut chars = name.char_indices().peekable();
     let mut start = 0;
     let mut previous: Option<char> = None;

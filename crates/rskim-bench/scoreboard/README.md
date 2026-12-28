@@ -339,11 +339,15 @@ These text calls are separate from the full JSON search. These rows are RATCHET,
 | Row | Measures | Better |
 |---|---|---|
 | `concept.first_right_mrr` | the mean reciprocal rank of the first right file in the full list. A right file is in `first`, or is `def.path` if there is no `first`. A file that is not in the list gives 0. | higher |
-| `concept.def_in_answer` | the share of graded entries whose definition shows in the default text answer: its whole name on a line at the frozen place, or a pointer with the exact name, path and range | higher |
+| `concept.def_in_answer` | the share of graded entries whose definition shows in the default text answer: its whole name in the source snippet at the frozen place, or a pointer with the exact name, path and range | higher |
 | `concept.def_graded` | the number of graded entries | neutral |
 | `tokens.def_two_call_median` | the median cl100k tokens of the usual text search and the symbol read, stdout and stderr together | lower |
 | `concept.def_body_complete` | the share of budget calls whose stdout holds the complete frozen source as exact, consecutive lines | higher |
 | `tokens.def_budget_median` | the median cl100k tokens of the budget call, stdout and stderr together | lower |
+
+A pointer can have no suffix or end with `, doc: WORD, WORD`. The `doc:` list needs at least one word, with no blanks or
+commas inside a word. Either form can end with ` [doc limited]`. The `, called from PATH:LINE` suffix counts only in
+the `called:` block.
 
 The harness probes once per skim runner with `skim search NAME --tokens 1500`, without `--def`. It uses a name from a frozen definition.
 Exit 0 with nonblank stdout confirms support. Exit 2 with empty stdout and the `skim search: unknown flag "--tokens"` diagnostic shows no support.
@@ -353,6 +357,12 @@ A budget call must exit 0 and give UTF-8 on stdout. A missing or changed body is
 A nonzero exit or invalid UTF-8 on stdout is a harness error (exit 2). A signal, timeout or spawn failure also gives a harness error.
 If the symbol call fails or its output does not hold the complete frozen range, the run stops with a harness error (exit 2).
 `info.concepts` of each corpus in `report.json` has the values per entry.
+
+`bless` records both grades by question ID in each corpus's `concept_question_states` in `baseline.json`.
+A missing budget call has a `null` body grade. `report.md` lists lost, gained, added and removed IDs for each grade,
+in ID order, even when the mean stays the same. A loss or gain requires a grade on both sides.
+If the baseline has no question states, the report says so and does not infer any changes.
+These lists do not affect the gate or require `--accept-regression`.
 
 The entries `C21` and higher come from a separate writer, who did not know the rank rule.
 But the writer searched for names in the source first, so these questions are not fully blind.

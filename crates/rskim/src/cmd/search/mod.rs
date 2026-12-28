@@ -27,6 +27,7 @@
 pub(in crate::cmd) mod args;
 mod budget;
 mod classifier;
+mod doc_comment;
 mod field;
 mod fields;
 mod filter;

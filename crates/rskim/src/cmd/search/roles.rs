@@ -26,20 +26,24 @@
 //! role among its matches, in the tier order of [`Role`].
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::OnceLock;
 
 use rskim_core::{
-    AstWalkConfig, AstWalkIter, Declaration, Language, Parser, declarations, enclosing_declaration,
-    is_function_variable, scan_top_level_declarations,
+    AstWalkConfig, AstWalkIter, Declaration, Language, MarkdownSectionEnd, Parser, declarations,
+    enclosing_declaration, is_function_variable, markdown_search_sections,
+    scan_top_level_declarations,
 };
 use tree_sitter::{Node, Tree, TreeCursor};
 
+use crate::output::counted_form;
+
 use super::classifier::{classify_data_format, classify_tree};
+use super::doc_comment::{CommentMatch, CommentedFunction, word_mask, word_masks};
 use super::field::SearchField;
-use super::matcher::name_holds_word;
-use super::scan::MAX_NAME_BYTES;
+use super::scan::{MAX_NAME_BYTES, clip_line};
 
 /// How many wrapper nodes (a scoped name, a member access) are climbed from an
 /// identifier to a call node.
@@ -176,13 +180,23 @@ impl Unlabelled {
 // Labels of one file
 // ============================================================================
 
-/// The declaration a line sits in.
+/// The declaration or Markdown section a line sits in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Holder {
     pub(super) name: String,
-    /// 1-based first and last line of the declaration.
+    /// 1-based first and last line of the holder.
     pub(super) first_line: u32,
     pub(super) last_line: u32,
+}
+
+impl Holder {
+    fn with_last_row(decl: &Declaration, last_row: usize) -> Self {
+        Self {
+            name: decl.name.clone(),
+            first_line: row_to_line(decl.first_row),
+            last_line: row_to_line(last_row),
+        }
+    }
 }
 
 /// What the rules decided for one matching line.
@@ -191,7 +205,7 @@ pub(super) struct LineHit {
     pub(super) role: Role,
     /// Byte offset in the line of the match that gave the role.
     pub(super) column: usize,
-    /// The enclosing declaration, `None` at the top level.
+    /// The enclosing declaration or Markdown section, `None` at the top level.
     pub(super) holder: Option<Holder>,
     /// For a `def`: the 1-based first and last line of the declaration.
     pub(super) def_lines: Option<(u32, u32)>,
@@ -262,19 +276,309 @@ pub(super) struct WordDeclaration {
     pub(super) end_line: u32,
 }
 
-/// The best declaration in a file. Its score is at least two.
+/// The declaration or heading with the best match in a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BestDeclaration {
     pub(super) site: WordDeclaration,
-    pub(super) def_words: usize,
+    pub(super) is_heading: bool,
+    /// The winner's comment evidence that its name does not supply.
+    pub(super) doc_words: Vec<String>,
+    pub(super) doc_limited: bool,
     /// Zero-based byte offset of the name on its line.
     pub(super) name_column: usize,
 }
 
 #[derive(Default)]
-pub(super) struct BestDeclarationScan {
-    pub(super) best: Option<BestDeclaration>,
+pub(super) struct WordDefinitions<'a> {
+    source: Option<WordViewSource<'a>>,
+    pub(super) matches: Vec<WordDefinition<'a>>,
+    pub(super) distinct_words: Vec<&'a str>,
     pub(super) long_names: u64,
+    pub(super) rank_name_words: usize,
+    pub(super) counted_words: usize,
+}
+
+enum WordViewSource<'a> {
+    Code(&'a Tree),
+    Heading(&'a Declaration),
+}
+
+pub(super) struct WordDefinition<'a> {
+    pub(super) declaration: Cow<'a, Declaration>,
+    name_mask: u16,
+    comment_mask: u16,
+    pub(super) doc_limited: bool,
+}
+
+impl<'a> WordDefinition<'a> {
+    /// A whole-identifier match has one name word and no comment evidence.
+    pub(super) fn exact(declaration: &'a Declaration) -> Self {
+        Self {
+            declaration: Cow::Borrowed(declaration),
+            name_mask: 1,
+            comment_mask: 0,
+            doc_limited: false,
+        }
+    }
+
+    /// Total distinct words first, then words in the name alone.
+    pub(super) fn score(&self) -> (usize, usize) {
+        (
+            (self.name_mask | self.comment_mask).count_ones() as usize,
+            self.name_mask.count_ones() as usize,
+        )
+    }
+
+    pub(super) fn adds_comment_words(&self) -> bool {
+        self.comment_mask & !self.name_mask != 0
+    }
+
+    pub(super) fn is_name_match(&self) -> bool {
+        matches!(self.declaration, Cow::Borrowed(_)) && self.name_mask.count_ones() >= 2
+    }
+
+    /// Keep the first query spelling of each word supplied only by the comment.
+    pub(super) fn doc_words(&self, distinct_words: &[&str]) -> Vec<String> {
+        let mask = self.comment_mask & !self.name_mask;
+        if mask == 0 {
+            return Vec::new();
+        }
+        distinct_words
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| mask & (1 << index) != 0)
+            .map(|(_, &word)| word.to_owned())
+            .collect()
+    }
+}
+
+impl<'a> WordDefinitions<'a> {
+    fn collect_code_matches(
+        &mut self,
+        decls: &'a [Declaration],
+        comments: &[CommentMatch],
+        counted: u16,
+        max_name_bytes: usize,
+    ) {
+        for (index, decl) in decls.iter().enumerate() {
+            if !word_definition_kind(decl) {
+                continue;
+            }
+            if decl.name.len() > max_name_bytes {
+                self.long_names += 1;
+                continue;
+            }
+            if self.distinct_words.len() < 2 {
+                continue;
+            }
+            let name_mask = word_mask(&self.distinct_words, &decl.name);
+            let name_words = name_mask.count_ones() as usize;
+            if name_words >= 2 {
+                self.rank_name_words = self.rank_name_words.max(name_words);
+            }
+            let comment = comments.get(index).copied().unwrap_or_default();
+            let candidate = WordDefinition {
+                declaration: Cow::Borrowed(decl),
+                name_mask: name_mask & counted,
+                comment_mask: comment.mask & counted,
+                doc_limited: comment.limited,
+            };
+            if candidate.score().0 >= 2 {
+                self.matches.push(candidate);
+            }
+        }
+    }
+
+    /// C declarators supplement only the comment answer, not the file rank or name view.
+    fn add_commented_function(
+        &mut self,
+        source: &str,
+        function: CommentedFunction<'_>,
+        counted: u16,
+        max_name_bytes: usize,
+    ) {
+        let name_bytes = function.name.byte_range();
+        let Some(name) = source.get(name_bytes.clone()) else {
+            return;
+        };
+        if name.len() > max_name_bytes {
+            self.long_names += 1;
+            return;
+        }
+        let name_mask = word_mask(&self.distinct_words, name) & counted;
+        let mask = function.comment.mask & counted;
+        if (mask | name_mask).count_ones() < 2 || mask & !name_mask == 0 {
+            return;
+        }
+        let node = function.node;
+        self.matches.push(WordDefinition {
+            declaration: Cow::Owned(Declaration {
+                name: name.to_owned(),
+                kind: node.kind(),
+                name_bytes,
+                first_row: node.start_position().row,
+                last_row: node.end_position().row,
+                container: None,
+                byte_range: node.byte_range(),
+                scope: None,
+            }),
+            name_mask,
+            comment_mask: mask,
+            doc_limited: function.comment.limited,
+        });
+    }
+
+    /// Headings only supply a word-view site, not rank or body evidence.
+    fn for_headings(headings: &'a [Declaration], words: &[&str], max_name_bytes: usize) -> Self {
+        let mut best: Option<(&Declaration, u32)> = None;
+        let mut long_names = 0;
+        // A clipped heading with its byte marker still exceeds this cap.
+        let max_name_bytes = max_name_bytes.min(MAX_NAME_BYTES);
+        for heading in headings {
+            if heading.name.len() > max_name_bytes {
+                long_names += 1;
+                continue;
+            }
+            if words.len() < 2 {
+                continue;
+            }
+            let count = word_mask(words, &heading.name).count_ones();
+            if count >= 2
+                && best.is_none_or(|(current, best_count)| {
+                    count > best_count
+                        || (count == best_count
+                            && heading.byte_range.start > current.byte_range.start
+                            && heading.byte_range.end <= current.byte_range.end)
+                })
+            {
+                best = Some((heading, count));
+            }
+        }
+        Self {
+            source: best.map(|(heading, _)| WordViewSource::Heading(heading)),
+            long_names,
+            ..Self::default()
+        }
+    }
+
+    /// Byte order is name position order. Look up the point only for the winner.
+    pub(super) fn best_word_declaration(&self) -> Option<BestDeclaration> {
+        let tree = match self.source.as_ref()? {
+            WordViewSource::Code(tree) => tree,
+            WordViewSource::Heading(heading) => {
+                let name_column = heading
+                    .name_bytes
+                    .start
+                    .checked_sub(heading.byte_range.start)?;
+                let first_line = row_to_line(heading.first_row);
+                return Some(BestDeclaration {
+                    site: WordDeclaration {
+                        name: heading.name.clone(),
+                        line: first_line,
+                        first_line,
+                        end_line: row_to_line(heading.last_row),
+                    },
+                    is_heading: true,
+                    doc_words: Vec::new(),
+                    doc_limited: false,
+                    name_column,
+                });
+            }
+        };
+        let best = self.matches.iter().min_by_key(|candidate| {
+            (
+                Reverse(candidate.score()),
+                candidate.declaration.name_bytes.start,
+            )
+        })?;
+        self.code_site(tree, best, true)
+    }
+
+    /// Match names independently of comments. Supplemental C sites are comment-only.
+    pub(super) fn best_name_declaration(&self) -> Option<BestDeclaration> {
+        let WordViewSource::Code(tree) = self.source.as_ref()? else {
+            return None;
+        };
+        let best = self
+            .matches
+            .iter()
+            .filter(|site| site.is_name_match())
+            .min_by_key(|site| (Reverse(site.score().1), site.declaration.name_bytes.start))?;
+        self.code_site(tree, best, false)
+    }
+
+    fn code_site(
+        &self,
+        tree: &Tree,
+        best: &WordDefinition<'_>,
+        with_comment: bool,
+    ) -> Option<BestDeclaration> {
+        let decl = best.declaration.as_ref();
+        let point = node_at(tree, decl.name_bytes.start)?.start_position();
+        Some(BestDeclaration {
+            site: WordDeclaration {
+                name: decl.name.clone(),
+                line: row_to_line(point.row),
+                first_line: row_to_line(decl.first_row),
+                end_line: row_to_line(decl.last_row),
+            },
+            is_heading: false,
+            doc_words: if with_comment {
+                best.doc_words(&self.distinct_words)
+            } else {
+                Vec::new()
+            },
+            doc_limited: with_comment && best.doc_limited,
+            name_column: point.column,
+        })
+    }
+}
+
+fn distinct_query_words(words: &[impl AsRef<str>]) -> Vec<&str> {
+    let mut distinct: Vec<&str> = Vec::new();
+    for word in words.iter().map(AsRef::as_ref) {
+        if !distinct.iter().any(|seen| seen.eq_ignore_ascii_case(word)) {
+            distinct.push(word);
+        }
+    }
+    distinct
+}
+
+// Common words never change the line or rank inputs. If fewer than two
+// distinct words remain, use the original query for definition selection too.
+const COMMON_WORDS: &str = "a an the is are was were be been do does did can could will would should \
+    has have had how what when where which who why it its this that these those and or but if so \
+    of in on at by for from to with into as i me my we our you your they their there here";
+
+fn definition_words(words: &[&str]) -> u16 {
+    let mut counted: u16 = 0;
+    for (index, word) in words.iter().enumerate() {
+        if !COMMON_WORDS
+            .split_ascii_whitespace()
+            .any(|common| common.eq_ignore_ascii_case(word))
+        {
+            counted |= 1 << index;
+        }
+    }
+    if counted.count_ones() < 2 {
+        u16::MAX
+    } else {
+        counted
+    }
+}
+
+fn word_definition_kind(decl: &Declaration) -> bool {
+    // Do not promote fields, variants or module names above other matching lines.
+    !matches!(
+        decl.kind,
+        "field_declaration"
+            | "enum_variant"
+            | "mod_item"
+            | "module"
+            | "module_declaration"
+            | "namespace_definition"
+            | "namespace_declaration"
+    )
 }
 
 /// Kept name evidence and exact counts at the cuts.
@@ -401,8 +705,11 @@ pub(in crate::cmd) struct Labels {
 enum Parts {
     /// No grammar: every hit is `text`.
     Text,
-    /// Markdown and the data formats: the classifier fields only.
-    Fields(Vec<(Range<usize>, SearchField)>),
+    /// Markdown and data formats have no code declarations.
+    Fields {
+        fields: Vec<(Range<usize>, SearchField)>,
+        sections: Option<MarkdownSections>,
+    },
     /// A code file for graph: no search name index or classifier fields.
     Graph {
         lang: Language,
@@ -424,6 +731,68 @@ enum Parts {
     },
 }
 
+enum MarkdownSections {
+    Indexed {
+        headings: Vec<Declaration>,
+        holder_ends: Option<Vec<MarkdownSectionEnd>>,
+        holders: OnceLock<HolderIndex>,
+    },
+    /// An incomplete walk or shared heading row makes all ranges unreliable.
+    NotShown,
+}
+
+impl MarkdownSections {
+    /// Keep the selection ranges and bound the names that hits clone.
+    fn new(tree: &Tree, source: &str) -> Self {
+        let (scan, holder_ends) = markdown_search_sections(tree, source);
+        let mut headings = scan.decls;
+        // The core derives starts and ends from LF rows. A bare CR can put
+        // two headings on one row and give the first one an incorrect end.
+        if scan.truncated
+            || headings
+                .windows(2)
+                .any(|pair| pair[0].byte_range.start >= pair[1].byte_range.start)
+        {
+            return Self::NotShown;
+        }
+        for heading in &mut headings {
+            if heading.name.len() > MAX_NAME_BYTES {
+                let (prefix, hidden) = clip_line(&heading.name, MAX_NAME_BYTES);
+                let unit = counted_form(hidden == 1, "byte", "bytes");
+                // Keep the name raw for JSON; text views escape it on output.
+                heading.name = format!("{prefix}…[+{hidden} {unit}]");
+            }
+        }
+        Self::Indexed {
+            headings,
+            holder_ends,
+            holders: OnceLock::new(),
+        }
+    }
+
+    fn holder(&self, byte: usize) -> Option<Holder> {
+        let Self::Indexed {
+            headings,
+            holder_ends,
+            holders,
+        } = self
+        else {
+            return None;
+        };
+        let index = holders
+            .get_or_init(|| match holder_ends {
+                Some(ends) => HolderIndex::with_ends(headings, |i, _| ends[i].end_byte),
+                None => HolderIndex::new(headings),
+            })
+            .at(byte)?;
+        let heading = &headings[index];
+        let last_row = holder_ends
+            .as_ref()
+            .map_or(heading.last_row, |ends| ends[index].last_row);
+        Some(Holder::with_last_row(heading, last_row))
+    }
+}
+
 #[derive(Default)]
 struct HolderIndex {
     /// At each start byte, the index in `decls` of the active holder, if any.
@@ -435,6 +804,10 @@ impl HolderIndex {
     /// holder goes on and off the stack once. The last declaration wins at
     /// equal starts, even if its range equals that of another holder.
     fn new(decls: &[Declaration]) -> Self {
+        Self::with_ends(decls, |_, decl| decl.byte_range.end)
+    }
+
+    fn with_ends(decls: &[Declaration], end_at: impl Fn(usize, &Declaration) -> usize) -> Self {
         let mut index = Self::default();
         let mut open = Vec::new();
         #[cfg(test)]
@@ -448,14 +821,15 @@ impl HolderIndex {
                 let (builds, visits, steps) = work.get();
                 work.set((builds, visits + 1, steps));
             });
-            let range = &decl.byte_range;
-            if range.is_empty() || !decl.holds_bytes() {
+            let start = decl.byte_range.start;
+            let end = end_at(i, decl);
+            if start >= end || !decl.holds_bytes() {
                 continue;
             }
-            index.close_through(&mut open, range.start);
-            debug_assert!(open.last().is_none_or(|&(end, _)| range.end <= end));
-            open.push((range.end, i));
-            index.set_at(range.start, Some(i));
+            index.close_through(&mut open, start);
+            debug_assert!(open.last().is_none_or(|&(outer_end, _)| end <= outer_end));
+            open.push((end, i));
+            index.set_at(start, Some(i));
         }
         index.close_through(&mut open, usize::MAX);
         index
@@ -598,6 +972,17 @@ impl Labels {
         Labels { parts: Parts::Text }
     }
 
+    /// A Markdown section cut leaves the other labels intact.
+    pub(super) fn markdown_sections_not_shown(&self) -> bool {
+        matches!(
+            self.parts,
+            Parts::Fields {
+                sections: Some(MarkdownSections::NotShown),
+                ..
+            }
+        )
+    }
+
     /// Parse and classify `source`.
     ///
     /// `ext` selects the grammar variant (`tsx`).
@@ -614,7 +999,10 @@ impl Labels {
     pub(super) fn new(source: &str, lang: Language, ext: &str) -> Result<Self, Unlabelled> {
         if let Some(fields) = classify_data_format(source, lang) {
             return Ok(Labels {
-                parts: Parts::Fields(fields),
+                parts: Parts::Fields {
+                    fields,
+                    sections: None,
+                },
             });
         }
         let mut parser =
@@ -631,7 +1019,10 @@ impl Labels {
                 })
                 .collect();
             return Ok(Labels {
-                parts: Parts::Fields(fields),
+                parts: Parts::Fields {
+                    fields,
+                    sections: Some(MarkdownSections::new(&tree, source)),
+                },
             });
         }
         // The declaration walk is bounded by node and depth caps; a file past
@@ -726,92 +1117,67 @@ impl Labels {
     ) -> impl Iterator<Item = &Declaration> {
         let decls = match &self.parts {
             Parts::Code { decls, .. } => decls.as_slice(),
-            Parts::Text | Parts::Fields(_) | Parts::Graph { .. } => &[],
+            Parts::Text | Parts::Fields { .. } | Parts::Graph { .. } => &[],
         };
         decls.iter().filter(move |decl| is_name(&decl.name))
     }
 
-    /// Scores for all eligible names. `None` is a name above the byte cap.
-    pub(super) fn word_declaration_matches<'a>(
+    /// Score code once for the word view and bodies. Headings serve only the word view.
+    pub(super) fn word_definitions<'a>(
         &'a self,
+        source: &str,
         words: &'a [impl AsRef<str>],
         max_name_bytes: usize,
-    ) -> impl Iterator<Item = Option<(&'a Declaration, usize)>> {
-        let mut distinct: Vec<&str> = Vec::new();
-        for word in words.iter().map(AsRef::as_ref) {
-            if !distinct.iter().any(|seen| seen.eq_ignore_ascii_case(word)) {
-                distinct.push(word);
-            }
-        }
-
-        self.matching_declarations(|_| true)
-            .filter_map(move |decl| {
-                // Use the same declaration list as the roles, but do not promote
-                // fields, variants or module names above other matching lines.
-                if matches!(
-                    decl.kind,
-                    "field_declaration"
-                        | "enum_variant"
-                        | "mod_item"
-                        | "module"
-                        | "module_declaration"
-                        | "namespace_definition"
-                        | "namespace_declaration"
-                ) {
-                    return None;
-                }
-                if decl.name.len() > max_name_bytes {
-                    return Some(None);
-                }
-                let count = distinct
-                    .iter()
-                    .filter(|word| name_holds_word(&decl.name, word))
-                    .count();
-                (count >= 2).then_some(Some((decl, count)))
-            })
-    }
-
-    /// Score the complete declaration list from the search parse. Use the
-    /// name token's line, not the start of the declaration, to break ties.
-    pub(super) fn best_word_declaration(
-        &self,
-        words: &[impl AsRef<str>],
-        max_name_bytes: usize,
-    ) -> BestDeclarationScan {
-        let Parts::Code { tree, .. } = &self.parts else {
-            return BestDeclarationScan::default();
+    ) -> WordDefinitions<'a> {
+        let Parts::Code {
+            tree,
+            lang,
+            decls,
+            fields,
+            ..
+        } = &self.parts
+        else {
+            return match &self.parts {
+                Parts::Fields {
+                    sections: Some(MarkdownSections::Indexed { headings, .. }),
+                    ..
+                } => WordDefinitions::for_headings(
+                    headings,
+                    &distinct_query_words(words),
+                    max_name_bytes,
+                ),
+                _ => WordDefinitions::default(),
+            };
         };
-        let mut best: Option<(&Declaration, usize, tree_sitter::Point)> = None;
-        let mut long_names = 0;
-        for item in self.word_declaration_matches(words, max_name_bytes) {
-            let Some((decl, count)) = item else {
-                long_names += 1;
-                continue;
-            };
-            if best.is_some_and(|(_, score, _)| score > count) {
-                continue;
-            }
-            let Some(node) = node_at(tree, decl.name_bytes.start) else {
-                continue;
-            };
-            let point = node.start_position();
-            if best.is_none_or(|(_, score, earlier)| count > score || point < earlier) {
-                best = Some((decl, count, point));
+        let mut result = WordDefinitions {
+            source: Some(WordViewSource::Code(tree)),
+            distinct_words: distinct_query_words(words),
+            ..WordDefinitions::default()
+        };
+        let eligible =
+            |decl: &Declaration| word_definition_kind(decl) && decl.name.len() <= max_name_bytes;
+        // The classifier can rule out a walk but cannot locate a distinct comment opener.
+        let evidence_field = if *lang == Language::Python {
+            SearchField::StringLiteral
+        } else {
+            SearchField::Comment
+        };
+        let evidence = (result.distinct_words.len() >= 2
+            && (matches!(lang, Language::C | Language::Cpp) || decls.iter().any(eligible))
+            && fields.iter().any(|(_, field)| *field == evidence_field))
+        .then(|| word_masks(tree, source, *lang, decls, &result.distinct_words, eligible));
+        let comments = evidence
+            .as_ref()
+            .map_or(&[][..], |evidence| evidence.matches.as_slice());
+        let counted = definition_words(&result.distinct_words);
+        result.counted_words = (counted.count_ones() as usize).min(result.distinct_words.len());
+        result.collect_code_matches(decls, comments, counted, max_name_bytes);
+        if let Some(evidence) = evidence {
+            for function in evidence.c_functions {
+                result.add_commented_function(source, function, counted, max_name_bytes);
             }
         }
-        BestDeclarationScan {
-            best: best.map(|(decl, def_words, point)| BestDeclaration {
-                site: WordDeclaration {
-                    name: decl.name.clone(),
-                    line: row_to_line(point.row),
-                    first_line: row_to_line(decl.first_row),
-                    end_line: row_to_line(decl.last_row),
-                },
-                def_words,
-                name_column: point.column,
-            }),
-            long_names,
-        }
+        result
     }
 
     /// Read callable declarations that can hold bytes from the complete scan.
@@ -927,7 +1293,7 @@ impl Labels {
     pub(super) fn role(&self, range: &Range<usize>) -> Role {
         match &self.parts {
             Parts::Text | Parts::Graph { .. } => Role::Text,
-            Parts::Fields(fields) => match field_at(fields, range.start) {
+            Parts::Fields { fields, .. } => match field_at(fields, range.start) {
                 SearchField::Comment => Role::Comment,
                 SearchField::StringLiteral => Role::StringLit,
                 _ => Role::Text,
@@ -962,18 +1328,30 @@ impl Labels {
         }
     }
 
-    /// The innermost function or container that holds `byte`.
+    fn is_markdown(&self) -> bool {
+        matches!(
+            self.parts,
+            Parts::Fields {
+                sections: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// The innermost declaration or Markdown section that holds `byte`.
     pub(super) fn holder(&self, byte: usize) -> Option<Holder> {
-        let Parts::Code { decls, holders, .. } = &self.parts else {
-            return None;
-        };
-        let index = holders.get_or_init(|| HolderIndex::new(decls)).at(byte)?;
-        let decl = &decls[index];
-        Some(Holder {
-            name: decl.name.clone(),
-            first_line: row_to_line(decl.first_row),
-            last_line: row_to_line(decl.last_row),
-        })
+        match &self.parts {
+            Parts::Code { decls, holders, .. } => {
+                let index = holders.get_or_init(|| HolderIndex::new(decls)).at(byte)?;
+                let decl = &decls[index];
+                Some(Holder::with_last_row(decl, decl.last_row))
+            }
+            Parts::Fields {
+                sections: Some(sections),
+                ..
+            } => sections.holder(byte),
+            _ => None,
+        }
     }
 
     /// Look up the declaration whose name is exactly `range`. Use the same
@@ -1804,7 +2182,7 @@ impl Labelling {
         let (role, range) = best?;
         let absolute = line_start + range.start..line_start + range.end;
         let (holder, def) = match self {
-            Labelling::Labelled(labels) if role != Role::Partial => (
+            Labelling::Labelled(labels) if role != Role::Partial || labels.is_markdown() => (
                 labels.holder(absolute.start),
                 (role == Role::Def)
                     .then(|| labels.definition_at(&absolute))

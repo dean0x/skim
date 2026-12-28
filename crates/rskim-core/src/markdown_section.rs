@@ -2,6 +2,7 @@
 
 use crate::transform::{compute_line_starts, minimal::MAX_AST_DEPTH};
 use crate::{DeclScan, Declaration, Result, SkimError};
+use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
 
 const MAX_MARKDOWN_HEADERS: usize = 10_000;
@@ -12,6 +13,20 @@ pub(crate) struct Heading<'a> {
     level: u32,
     pub(crate) start_row: usize,
     start_byte: usize,
+    scope: Option<HeadingScope>,
+}
+
+#[derive(Clone, Copy)]
+struct HeadingScope {
+    id: usize,
+    end_row: usize,
+}
+
+/// End of a Markdown search holder. The byte bound is exclusive.
+#[derive(Clone, Copy)]
+pub struct MarkdownSectionEnd {
+    pub end_byte: usize,
+    pub last_row: usize,
 }
 
 pub(crate) struct HeadingWalk<'a> {
@@ -26,6 +41,16 @@ pub(crate) fn collect_markdown_headings<'a>(
     tree: &Tree,
     min_level: u32,
     max_level: u32,
+) -> HeadingWalk<'a> {
+    collect_headings(source, tree, min_level, max_level, false)
+}
+
+fn collect_headings<'a>(
+    source: &'a str,
+    tree: &Tree,
+    min_level: u32,
+    max_level: u32,
+    search_holders: bool,
 ) -> HeadingWalk<'a> {
     let mut headings = Vec::new();
     let mut stop = None;
@@ -54,7 +79,12 @@ pub(crate) fn collect_markdown_headings<'a>(
         }
 
         match read_heading(node, source, min_level, max_level) {
-            Ok(Some(heading)) => headings.push(heading),
+            Ok(Some(mut heading)) => {
+                if search_holders {
+                    heading.scope = heading_scope(node, depth, source.len());
+                }
+                headings.push(heading);
+            }
             Ok(None) => {}
             Err(error) => {
                 stop = Some(error);
@@ -132,7 +162,24 @@ fn read_heading<'a>(
         level,
         start_row: node.start_position().row,
         start_byte: node.start_byte(),
+        scope: None,
     }))
+}
+
+fn heading_scope(mut node: Node<'_>, depth: usize, source_len: usize) -> Option<HeadingScope> {
+    for _ in 0..depth {
+        node = node.parent()?;
+        if matches!(node.kind(), "block_quote" | "list_item") {
+            // The end can include a prefix on the next row. Only at EOF
+            // can the last content row end without a newline.
+            let end = node.end_position();
+            return Some(HeadingScope {
+                id: node.id(),
+                end_row: end.row + usize::from(node.end_byte() == source_len && end.column != 0),
+            });
+        }
+    }
+    None
 }
 
 /// Find Markdown sections in a tree parsed from `source` with [`crate::Parser`].
@@ -151,47 +198,82 @@ fn read_heading<'a>(
 /// about headings in the rest of the file.
 #[must_use]
 pub fn markdown_sections(tree: &Tree, source: &str) -> DeclScan {
-    let HeadingWalk { headings, stop } = collect_markdown_headings(source, tree, 1, 6);
-    let mut decls = Vec::with_capacity(headings.len());
-    if !headings.is_empty() {
-        let line_starts = compute_line_starts(source.as_bytes());
-        // A final newline ends the last line. It does not start another line.
-        let last_row = line_starts.len() - 1 - usize::from(source.ends_with('\n'));
-        // Keep the nearest following row at each of the six heading levels.
-        let mut next_rows = [last_row + 1; 6];
-        for heading in headings.into_iter().rev() {
-            let level = (heading.level - 1) as usize;
-            let first_row = heading.start_row;
-            let next_row = next_rows[..=level]
-                .iter()
-                .copied()
-                .min()
-                .unwrap_or(last_row + 1);
-            // Tree-sitter counts LF rows. Bare CR can put two headings on one row.
-            let end_row = next_row.max(first_row + 1);
-            next_rows[level] = first_row;
-            let Some(&start_byte) = line_starts.get(first_row) else {
-                continue;
-            };
-            let end_byte = line_starts.get(end_row).copied().unwrap_or(source.len());
-            let (name, name_bytes) = heading_name(&heading);
-            decls.push(Declaration {
-                name,
-                name_bytes,
-                kind: heading.kind,
-                first_row,
-                last_row: end_row - 1,
-                container: None,
-                byte_range: start_byte..end_byte,
-                scope: None,
-            });
-        }
-        decls.reverse();
-    }
-    DeclScan {
-        decls,
+    section_ranges(tree, source, false).0
+}
+
+/// Keep the same section ranges for heading selection. If a heading is in
+/// a quote or list item, also return container-local ends for search holders.
+#[must_use]
+pub fn markdown_search_sections(
+    tree: &Tree,
+    source: &str,
+) -> (DeclScan, Option<Vec<MarkdownSectionEnd>>) {
+    section_ranges(tree, source, true)
+}
+
+fn section_ranges(
+    tree: &Tree,
+    source: &str,
+    search_holders: bool,
+) -> (DeclScan, Option<Vec<MarkdownSectionEnd>>) {
+    let HeadingWalk { headings, stop } = collect_headings(source, tree, 1, 6, search_holders);
+    let mut scan = DeclScan {
+        decls: Vec::with_capacity(headings.len()),
         truncated: stop.is_some(),
+    };
+    if headings.is_empty() {
+        return (scan, None);
     }
+    let line_starts = compute_line_starts(source.as_bytes());
+    let eof_row = line_starts.len() - usize::from(source.ends_with('\n'));
+    let bounds = |row| MarkdownSectionEnd {
+        end_byte: line_starts.get(row).copied().unwrap_or(source.len()),
+        last_row: row - 1,
+    };
+    let mut next_rows = [eof_row; 6];
+    let mut local_next = HashMap::new();
+    let mut holder_ends = (!scan.truncated && headings.iter().any(|h| h.scope.is_some()))
+        .then(|| Vec::with_capacity(headings.len()));
+    for heading in headings.into_iter().rev() {
+        let Some(&start_byte) = line_starts.get(heading.start_row) else {
+            continue;
+        };
+        let end = bounds(section_end_row(&heading, &mut next_rows));
+        if let Some(ends) = &mut holder_ends {
+            let scope_id = heading.scope.map(|s| s.id);
+            let rows = local_next
+                .entry(scope_id)
+                .or_insert_with(|| [heading.scope.map_or(eof_row, |s| s.end_row); 6]);
+            ends.push(bounds(section_end_row(&heading, rows)));
+        }
+        let (name, name_bytes) = heading_name(&heading);
+        scan.decls.push(Declaration {
+            name,
+            name_bytes,
+            kind: heading.kind,
+            first_row: heading.start_row,
+            last_row: end.last_row,
+            container: None,
+            byte_range: start_byte..end.end_byte,
+            scope: None,
+        });
+    }
+    scan.decls.reverse();
+    if let Some(ends) = &mut holder_ends {
+        ends.reverse();
+    }
+    (scan, holder_ends)
+}
+
+fn section_end_row(heading: &Heading<'_>, next_rows: &mut [usize; 6]) -> usize {
+    let level = (heading.level - 1) as usize;
+    let next = next_rows[..level]
+        .iter()
+        .copied()
+        .fold(next_rows[level], usize::min);
+    next_rows[level] = heading.start_row;
+    // Tree-sitter counts LF rows. Bare CR can put two headings on one row.
+    next.max(heading.start_row + 1)
 }
 
 fn heading_name(heading: &Heading<'_>) -> (String, std::ops::Range<usize>) {

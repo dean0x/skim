@@ -14,7 +14,7 @@
 //! scoreboard table (metric | bar | current | baseline | status), the gate
 //! failures, the HARD tallies and each corpus's reference rows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -159,6 +159,29 @@ pub struct CorpusInfo {
     /// no baseline holds them and no gate reads them.
     #[serde(default)]
     pub reference: BTreeMap<String, f64>,
+}
+
+/// Definition grades for one concept question. No budget call means no body grade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConceptQuestionState {
+    def_in_answer: bool,
+    def_body_complete: Option<bool>,
+}
+
+impl CorpusInfo {
+    /// Use the same set of graded questions as the concept ratchets.
+    pub(crate) fn concept_question_states(
+        &self,
+    ) -> impl Iterator<Item = (&str, ConceptQuestionState)> {
+        self.concepts.iter().filter_map(|sample| {
+            let state = ConceptQuestionState {
+                def_in_answer: sample.def_in_answer?,
+                def_body_complete: sample.def_body_complete,
+            };
+            Some((sample.id.as_str(), state))
+        })
+    }
 }
 
 /// Cross-corpus aggregates.
@@ -440,18 +463,87 @@ pub fn render_markdown(report: &Report, baseline: Option<&Baseline>) -> String {
             "Universe: oracle {} · skim {} · delta {} · coverage {:.4}\n",
             c.universe.oracle, c.universe.skim_file_count, c.universe.delta, c.coverage.ratio
         );
-        ratchet_table(
-            &mut md,
-            &c.ratchet,
-            baseline
-                .and_then(|b| b.corpora.get(&c.name))
-                .map(|b| &b.ratchet),
-        );
+        let base = baseline.and_then(|b| b.corpora.get(&c.name));
+        ratchet_table(&mut md, &c.ratchet, base.map(|b| &b.ratchet));
+        if let Some(base) = base {
+            concept_changes(&mut md, &c.info, base.concept_question_states.as_ref());
+        }
         reference_table(&mut md, &c.info.reference);
     }
 
     latency_section(&mut md, &report.latency);
     md
+}
+
+/// Keep question changes separate from the ratchet verdicts, even when a mean is unchanged.
+fn concept_changes(
+    md: &mut String,
+    info: &CorpusInfo,
+    before: Option<&BTreeMap<String, ConceptQuestionState>>,
+) {
+    let Some(before) = before else {
+        md.push_str("The baseline has no question states.\n\n");
+        return;
+    };
+    let after: BTreeMap<_, _> = info.concept_question_states().collect();
+    let ids: BTreeSet<_> = before
+        .keys()
+        .map(String::as_str)
+        .chain(after.keys().copied())
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    md.push_str("Concept question changes (INFO, never gated):\n\n");
+    type Grade = fn(&ConceptQuestionState) -> Option<bool>;
+    let metrics: [(&str, Grade); 2] = [
+        ("concept.def_in_answer", |state| Some(state.def_in_answer)),
+        ("concept.def_body_complete", |state| state.def_body_complete),
+    ];
+    for (name, grade) in metrics {
+        let (mut lost, mut gained, mut added, mut removed) = (vec![], vec![], vec![], vec![]);
+        for &id in &ids {
+            match (
+                before.get(id).and_then(grade),
+                after.get(id).and_then(grade),
+            ) {
+                (Some(true), Some(false)) => lost.push(id),
+                (Some(false), Some(true)) => gained.push(id),
+                (None, Some(_)) => added.push(id),
+                (Some(_), None) => removed.push(id),
+                _ => {}
+            }
+        }
+        let _ = writeln!(
+            md,
+            "- `{name}`: lost {}; gained {}; added {}; removed {}",
+            question_ids(&lost),
+            question_ids(&gained),
+            question_ids(&added),
+            question_ids(&removed),
+        );
+    }
+    md.push('\n');
+}
+
+/// Escape question IDs as inline Markdown text, not as links or markup.
+fn question_ids(ids: &[&str]) -> String {
+    if ids.is_empty() {
+        return "—".into();
+    }
+    let mut text = String::new();
+    for (index, id) in ids.iter().enumerate() {
+        if index > 0 {
+            text.push_str(", ");
+        }
+        for ch in id.chars() {
+            if ch.is_ascii_punctuation() && ch != '-' {
+                text.push('\\');
+            }
+            text.push(if ch.is_control() { ' ' } else { ch });
+        }
+    }
+    text
 }
 
 /// The latency table (INFO): the golden entries' calls.
@@ -626,6 +718,144 @@ mod tests {
             .find(|l| l.starts_with("| `ident.mrr` "))
             .unwrap();
         assert!(row.ends_with("| yes |"), "{row}");
+    }
+
+    fn concept_report(samples: &[(&str, Option<bool>, Option<bool>)]) -> Report {
+        let mut report = minimal_report();
+        let corpus = &mut report.corpora[0];
+        corpus.info.concepts = samples
+            .iter()
+            .map(|&(id, shown, complete)| ConceptSample {
+                id: id.into(),
+                p5: 0.0,
+                p10: 0.0,
+                p5_baseline_alpha: 0.0,
+                p10_baseline_alpha: 0.0,
+                p5_baseline_count: 0.0,
+                p10_baseline_count: 0.0,
+                text_bytes: 0,
+                first_relevant_bytes: None,
+                first_right_rank: None,
+                def_in_answer: shown,
+                def_two_call_tokens: None,
+                def_budget_tokens: None,
+                def_body_complete: complete,
+                rg_text_bytes: 0,
+                rgw_text_bytes: 0,
+            })
+            .collect();
+        for metric in ["concept.def_in_answer", "concept.def_body_complete"] {
+            corpus.ratchet.insert(metric.into(), 0.5);
+        }
+        report.aggregate.ratchet = corpus.ratchet.clone();
+        report
+    }
+
+    fn bless_concepts(report: &Report, existing: Option<&Baseline>) -> Baseline {
+        use crate::scoreboard::baseline::{BlessDecision, BlessInputs, bless};
+
+        let decision = bless(&BlessInputs {
+            report,
+            golden_on_disk: &BTreeMap::from([("skim".into(), "g".into())]),
+            existing,
+            accept_regression: None,
+        });
+        match decision {
+            BlessDecision::Blessed { baseline, .. } => Ok(baseline),
+            BlessDecision::Refused(reasons) => Err(reasons),
+        }
+        .expect("expected a blessed baseline")
+    }
+
+    #[test]
+    fn concept_states_show_both_flips_when_the_means_are_equal() {
+        let before = concept_report(&[
+            ("skim-C06", Some(true), None),
+            ("skim-C04", Some(false), None),
+            ("skim-C01", Some(true), Some(false)),
+            ("skim-C02", Some(false), Some(true)),
+        ]);
+        let baseline = bless_concepts(&before, None);
+        let after = concept_report(&[
+            ("skim-C05", Some(true), None),
+            ("skim-C02", Some(true), Some(false)),
+            ("skim-C01", Some(false), Some(true)),
+            ("skim-C03", Some(false), None),
+        ]);
+        let md = render_markdown(&after, Some(&baseline));
+
+        assert!(
+            md.contains(concat!(
+                "`concept.def_in_answer`: lost skim-C01; gained skim-C02; ",
+                "added skim-C03, skim-C05; removed skim-C04, skim-C06"
+            )),
+            "{md}"
+        );
+        assert!(
+            md.contains(
+                "`concept.def_body_complete`: lost skim-C02; gained skim-C01; added —; removed —"
+            ),
+            "{md}"
+        );
+        let gate = crate::scoreboard::gate::evaluate(&crate::scoreboard::gate::GateInputs {
+            corpora: &after.corpora,
+            aggregate: &after.aggregate.ratchet,
+            complete: after.complete,
+            baseline: Some(&baseline),
+        });
+        assert_eq!(gate.status, GateStatus::Pass);
+        assert!(
+            bless_concepts(&after, Some(&baseline))
+                .accepted_regressions
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn concept_states_are_not_inferred_from_an_old_baseline() {
+        let before = r#"{
+            "schema": 1, "golden_sha256": "set", "aggregate": {}, "accepted_regressions": [],
+            "corpora": {"skim": {"commit": "c", "golden_sha256": "g", "hard": {},
+                       "ratchet": {"concept.def_in_answer": 0.5, "concept.def_body_complete": 0.5}}}
+        }"#;
+        let baseline = Baseline::parse(before).unwrap();
+        let after = concept_report(&[("skim-C01", Some(true), Some(true))]);
+        let md = render_markdown(&after, Some(&baseline));
+
+        assert!(md.contains("The baseline has no question states."), "{md}");
+        assert!(!md.contains("skim-C01"), "{md}");
+    }
+
+    #[test]
+    fn concept_states_escape_ids_in_markdown() {
+        let report = concept_report(&[("skim-C01\n<b>[link](url)", Some(true), None)]);
+        let baseline = bless_concepts(&minimal_report(), None);
+        let md = render_markdown(&report, Some(&baseline));
+
+        assert!(md.contains(r"added skim-C01 \<b\>\[link\]\(url\)"), "{md}");
+    }
+
+    #[test]
+    fn concept_states_survive_bless_write_and_load() {
+        let report = concept_report(&[
+            ("skim-C02", Some(false), None),
+            ("skim-C01", Some(true), Some(false)),
+            ("skim-C03", None, None),
+        ]);
+        let baseline = bless_concepts(&report, None);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+        baseline.write(&path).unwrap();
+        let loaded = Baseline::load(&path).unwrap().unwrap();
+        let json: serde_json::Value = serde_json::from_str(&loaded.to_json().unwrap()).unwrap();
+
+        assert_eq!(
+            json["corpora"]["skim"]["concept_question_states"],
+            serde_json::json!({
+                "skim-C01": {"def_in_answer": true, "def_body_complete": false},
+                "skim-C02": {"def_in_answer": false, "def_body_complete": null},
+            })
+        );
     }
 
     #[test]

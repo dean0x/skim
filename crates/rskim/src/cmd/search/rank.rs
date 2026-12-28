@@ -4,13 +4,17 @@
 //!
 //! - The **labelled view** (one pattern): key (best-role tier ascending, prior
 //!   ascending, matched lines descending, path ascending).
-//! - The **word view** (several plain words): key (words matched descending,
-//!   prior ascending, best declaration word count descending, file stem holds
-//!   a query word first, sum of `ln(1 + count)` over the words descending, path
-//!   ascending). Keep words matched first: the candidate filter takes a prefix.
+//! - The **word view** (several plain words) starts with the base rank: words
+//!   matched descending, prior ascending, best declaration word count descending,
+//!   file stem holds a query word first, sum of `ln(1 + count)` over the words
+//!   descending, then path ascending. From place six, files that hold all the
+//!   words use the mean log count minus a file penalty, rounded to nine places,
+//!   then path ascending.
+//!   Keep all such files in one prefix for the candidate filter. The parse plan
+//!   always uses the base rank, without declaration evidence.
 //!
-//! One function per view computes the key and the score together, so the score
-//! never increases down the ranked list.
+//! Each rank computes the key and the score together. The score never increases
+//! down the ranked list.
 
 use std::cmp::Reverse;
 use std::path::{Component, Path};
@@ -43,8 +47,23 @@ pub(super) const MAX_WORDS: usize = 16;
 /// Matched lines above this count do not raise the score of a file.
 const SCORE_LINES_CAP: u32 = 9999;
 
-/// The word-count part of a word-view score stops at this value.
+/// Score step for each matched query word.
+const WORD_SCORE_STEP: f64 = 20_000.0;
+
+/// The log count part of a base word score stops at this value.
 const WORD_SCORE_CAP: f64 = 99.0;
+
+/// Files that keep their base rank at the head of the word view.
+pub(super) const WORD_VIEW_HEAD: usize = 5;
+
+/// Enough to put the highest tail key below the lowest full base score.
+const WORD_TAIL_SCORE_OFFSET: f64 = 100.0;
+
+/// Scale for the nine decimal places of a tail key.
+const WORD_TAIL_KEY_SCALE: f64 = 1_000_000_000.0;
+
+const CHANGELOG_TAIL_PENALTY: f64 = 0.2;
+const GENERATED_TAIL_PENALTY: f64 = 1.0;
 
 /// Markers of a generated file, lowercase, searched in the probe.
 const GENERATED_MARKERS: [&str; 4] = [
@@ -235,7 +254,7 @@ pub(super) struct WordInput<'a> {
     pub(super) prior: FilePrior,
     /// Matching lines of each word, in word order.
     pub(super) counts: &'a [u32],
-    /// Distinct query words in the best declaration name. Zero if none qualifies.
+    /// Most unfiltered query words in any eligible name. Zero if fewer than two.
     pub(super) def_words: usize,
     /// The file stem holds a query word as a whole name token.
     pub(super) name_hit: bool,
@@ -259,7 +278,7 @@ impl WordInput<'_> {
 
 type WordKey = (Reverse<usize>, u32, Reverse<usize>, Reverse<bool>);
 
-/// The key and the score of one file of the word view, from one place.
+/// The key and the score of one file in the base word rank.
 /// `score = 20000*w + 4000*(4-p) + 200*d + 100*h + min(sum, 99)`,
 /// with matched words `w`, prior `p`, declaration words `d` and name hit `h`.
 /// Only the score caps `sum`, the sum over the words of `ln(1 + count)`.
@@ -274,7 +293,7 @@ fn word_rank(input: &WordInput<'_>) -> (WordKey, f64, f64) {
     let def_words = input.def_words;
     debug_assert!(def_words == 0 || (2..=input.counts.len()).contains(&def_words));
     let sum: f64 = input.counts.iter().map(|&c| f64::from(c).ln_1p()).sum();
-    let score = 20_000.0 * words as f64
+    let score = WORD_SCORE_STEP * words as f64
         + 4_000.0 * f64::from(4 - prior)
         + 200.0 * def_words as f64
         + 100.0 * f64::from(input.name_hit)
@@ -288,7 +307,7 @@ fn word_rank(input: &WordInput<'_>) -> (WordKey, f64, f64) {
     (key, sum, score)
 }
 
-/// Rank files of the word view, best first.
+/// Return the base word rank, before any change to the tail of the word view.
 pub(super) fn rank_words(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
     let mut keyed: Vec<_> = inputs
         .iter()
@@ -304,6 +323,58 @@ pub(super) fn rank_words(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
             .then_with(|| a.2.cmp(b.2))
     });
     keyed.into_iter().map(|(_, _, _, ranked)| ranked).collect()
+}
+
+/// Rank the word view. Keep the first five files and all partial files in base
+/// order. Sort the rest of the full-match prefix by mean log count minus its
+/// file penalty, to nine decimal places. A generated changelog has the
+/// generated prior only.
+///
+/// A positive `u32` count puts the tail key between `ln(2) - 1` and `ln(2^32)`.
+/// Subtract 100 from the full base step to keep tail scores below the first
+/// five and above even the strongest partial score (`20000 * W - 601`).
+#[must_use]
+pub(super) fn rank_word_view(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
+    let mut ranked = rank_words(inputs);
+    let Some(first) = inputs.first() else {
+        return ranked;
+    };
+    let words = first.counts.len();
+    let full_files = files_with_all_words(inputs, words);
+    if full_files <= WORD_VIEW_HEAD {
+        return ranked;
+    }
+
+    let tail = &mut ranked[WORD_VIEW_HEAD..full_files];
+    let mut keyed: Vec<_> = tail
+        .iter()
+        .map(|rank| {
+            let input = &inputs[rank.index];
+            debug_assert!(words >= 2 && input.counts.len() == words);
+            debug_assert!(input.counts.iter().all(|&count| count > 0));
+            let sum: f64 = input
+                .counts
+                .iter()
+                .map(|&count| f64::from(count).ln_1p())
+                .sum();
+            let penalty = match input.prior {
+                FilePrior::Changelog => CHANGELOG_TAIL_PENALTY,
+                FilePrior::Generated => GENERATED_TAIL_PENALTY,
+                FilePrior::Source | FilePrior::Test | FilePrior::Docs => 0.0,
+            };
+            // Equal means can differ in the last bits of the sum. An integer
+            // key also makes negative and positive zero the same key.
+            let key = ((sum / words as f64 - penalty) * WORD_TAIL_KEY_SCALE).round() as i64;
+            let score = WORD_SCORE_STEP * words as f64 - WORD_TAIL_SCORE_OFFSET
+                + key as f64 / WORD_TAIL_KEY_SCALE;
+            (key, input.path, Ranked { score, ..*rank })
+        })
+        .collect();
+    keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    for (rank, (_, _, reranked)) in tail.iter_mut().zip(keyed) {
+        *rank = reranked;
+    }
+    ranked
 }
 
 /// How many files hold all `words_total` words.

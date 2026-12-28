@@ -219,6 +219,11 @@ bytes); any FAIL or XPASS; and any RATCHET regression or HARD downgrade (`pass -
 blessed corpus no longer run) without a non-blank `--accept-regression "<reason>"`. Reasons and accepted lines append
 to `accepted_regressions[]` (carried forward, never dropped); a needless `--accept-regression` is ignored with a note.
 
+Each corpus in a new baseline stores `concept_question_states` by graded question ID, with `def_in_answer` and `def_body_complete`
+(`null` if there was no budget call). `report.md` lists the lost, gained, added and removed IDs for each metric, also if the mean stays
+equal. A loss or gain needs a grade on both sides. The lists do not affect the gate or `bless`. An old baseline without states still
+loads: the report says so and infers no change.
+
 | RATCHET movement (`compare_ratchet`) | `check` | `bless` |
 |---|---|---|
 | within tolerance | ok | n/a |
@@ -386,8 +391,11 @@ The scan engine reads the files on every call, so a run has no build step, no st
   `bytes_through_def_line` runs to the `def <path>:` line (ident); `bytes_through_file_block` runs to the end of the
   first relevant file's block (concept), with inline `def` pointers in the block.
 - For concepts with `def`, the full list gives first-right rank. Use `first` if present, else `def.path`.
-  Default text stdout gives definition visibility. Require the whole name in the snippet at the frozen path and line,
-  or a pointer with the exact name, path and range. Sum cl100k tokens across stdout and stderr of both calls.
+  `concept_def_shown` requires the whole name in the source snippet at the frozen path and line, or a `def` pointer
+  with the exact name, path and range. A pointer can end with `, doc: WORD, WORD` (one or more words, no blanks or commas
+  within a word). Either form can end with ` [doc limited]`. A marker in a budget body header does not affect the exact source line
+  comparison. Accept `, called from PATH:LINE` only in its own `called:` block. Sum cl100k tokens across both
+  streams of both calls.
   The RATCHET rows are `concept.first_right_mrr`, `concept.def_in_answer`, `concept.def_graded` and
   `tokens.def_two_call_median`, plus `concept.def_body_complete` and `tokens.def_budget_median` from the budget call.
   A body is complete only if stdout holds the exact frozen lines in sequence. A rank miss contributes zero to MRR. Ungraded concepts contribute to none of these rows.

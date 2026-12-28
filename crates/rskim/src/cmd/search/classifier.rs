@@ -77,7 +77,7 @@ fn is_identifier_kind(kind: &str) -> bool {
 /// The role test `a_word_in_a_comment_or_a_string_gets_that_role_in_every_language`
 /// holds one source per comment form of each language.
 #[inline]
-fn is_comment_kind(kind: &str) -> bool {
+pub(super) fn is_comment_kind(kind: &str) -> bool {
     matches!(
         kind,
         "comment"

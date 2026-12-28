@@ -258,6 +258,7 @@ fn baseline_of(corpora: &[CorpusReport], aggregate: &[(&str, f64)]) -> Baseline 
                         golden_sha256: c.golden_sha256.clone(),
                         hard,
                         ratchet: c.ratchet.clone(),
+                        concept_question_states: None,
                     },
                 )
             })

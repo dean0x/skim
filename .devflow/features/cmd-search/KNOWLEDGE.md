@@ -21,7 +21,7 @@ referencedFiles:
   - crates/rskim/src/cmd/search/hooks.rs
   - crates/rskim/src/cmd/search/legacy_cache.rs
 created: 2026-06-21
-updated: 2026-12-25
+updated: 2026-12-28
 version: 15
 ---
 
@@ -38,8 +38,9 @@ version: 15
   in the JSON `left_out` object. No file leaves the universe silently.
 - **KB-INV-4** Every bound is a named constant. A bound that hides lines prints a note with exact counts and the remedy.
   Nothing is dropped without a count.
-- **KB-INV-5** Roles come from syntax. The `def` role reuses the `rskim-core` declaration rule (`Declaration.name_bytes`,
-  `DeclScan.truncated`). The search holder index gives the same answer as `enclosing_declaration`.
+- **KB-INV-5** Roles come from syntax. The `def` role uses the `rskim-core` declaration rule (`Declaration.name_bytes`,
+  `DeclScan.truncated`). For code, `HolderIndex` agrees with `enclosing_declaration`. Markdown uses a separate section index, never `declarations`.
+  Word-view comment evidence adds a pointer. It does not remove the best name line, and it does not change hit roles or file order.
   Search uses plain `parse` with no time bound. The parse budget counts files and bytes. A call is a hit in callee position.
   A function variable inside a block can be a definition in TypeScript, TSX and JavaScript, but never a holder.
   In the identifier view, a call can name the one definition in its file if the shape, import and block rules permit it.
@@ -68,12 +69,13 @@ version: 15
 - **KB-AP-1** Do not add a flag that starts a program or reads a file the query did not list. The closed flag set and the
   `Containment` open are the trust boundary.
 - **KB-AP-2** Do not decide a bound's behaviour in the output code, and do not infer the cause of a cut from sums. Phase A
-  of `scan` assigns the stored-line quota from the exact counts, in parse order. Phase B spends the context budget in
+  of `scan` assigns the stored-line quota from the exact counts, in parse order. If the word-view cap would cut lines, it first
+  reserves records for possible first-page files. Parse eligibility and file order do not change. Phase B spends the context budget in
   parse order, on the lines each file needs. Each cap that cuts lines is recorded where it cuts (`CapsHit` in
   `ScanOutput`; `context_hidden` for the context cap), so the result does not depend on thread scheduling and the output
   only reads the record.
-- **KB-AP-3** Do not treat a name that is missing from the declaration scan as absent when `DeclScan.truncated` is true.
-  The file gets the `walk_cap` reason under `unlabelled`.
+- **KB-AP-3** Do not treat a name that is missing from the code declaration scan as absent when `DeclScan.truncated` is true.
+  The file gets `walk_cap` under `unlabelled`. A truncated Markdown walk drops only the sections.
 - **KB-AP-4** Use `skim search: <message>` for search notices and `skim search [debug]: <message>` for search debug output. Add no sub-qualifier. Keep the shared walk-error prefix and elision marker (see The Universe and Output).
 
 - **KB-AP-5** Do not open, read or write a file in search code with `std::fs` calls of your own. Go through `safe_fs`.
@@ -92,11 +94,11 @@ index to build and nothing is cached or written. Two views answer two kinds of q
 - **Labelled view** (one pattern, for a bare identifier the default): the `def` lines first with their line range, a
   clash note when a name has two or more definitions, then the calls with the function that holds each one, then the
   other roles as counts (`--all` lists them, `--full` prints long sections whole).
-- **Word view** (a quoted argument with several words): `files: N hold all M words; K listed`, then per file one line with
-  the word counts and the best lines. The best declaration of the file (a name with two or more query words) prints first,
-  as its line or as a `def PATH:FIRST-LAST: NAME` pointer. Files that hold all words come first. If fewer than `FALLBACK_MIN_FILES` (3) files
-  hold all words, files with fewer words follow. A `called: N definitions that the listed files call hold a query word (by name)` block lists callable definitions.
-  Each definition name must hold a query word. These are name links, not resolved calls. Definitions in listed files are skipped.
+- **Word view** (a quoted argument with several words): `files: N hold all M words; K listed`, then word counts and the best
+  lines for each file. The best code declaration or Markdown heading can lead its file block as a line or a `def` pointer.
+  Files that hold all words come first. If fewer than `FALLBACK_MIN_FILES` (3) files hold all words, files with fewer words follow.
+  The `called:` block gives name links from listed source files to callable definitions in other files. Each definition name
+  must hold a query word. These links do not resolve calls.
 
 Exit codes of a query: `0` a line matched, `1` no line matched, `2` a usage or input error, `141` on unix when the reader
 of stdout closed the pipe (`pipe_closed_exit`).
@@ -115,8 +117,9 @@ of stdout closed the pipe (`pipe_closed_exit`).
 | `matcher.rs` | `Matcher`: one compiled pattern, the case rules, the whole-word rule, the regex size limits. |
 | `scan.rs` | `count` (phase A) and `label` / `into_counts` (phase B), `Limits`, `ScanOutput`. |
 | `classifier.rs`, `field.rs`, `fields/` | The syntactic field of a byte range: comment, string, code (a name or a body, kept so that the innermost range wins). The role rules read only the comment and string fields. Markdown and data formats have their own classifiers. |
-| `roles.rs` | `Role`, `Labels`, `classify_line`, `Unlabelled`: the role of each hit. |
-| `rank.rs` | `FilePrior`, `rank_labelled`, `rank_words`: the rank order of both views. |
+| `roles.rs` | `Role`, `Labels`, `classify_line`, `Unlabelled`: hit roles, holders and word-view sites. |
+| `doc_comment.rs` | `word_masks`: comment and Python docstring evidence for code sites. |
+| `rank.rs` | `FilePrior`, `rank_labelled`, `rank_words`, `rank_word_view`: file order in parse and display. |
 | `render.rs` | `render`: the text views, `-l`, `-c` and the JSON envelope. `usual_view` gives the same text as groups. Pure: it reads no file and writes no stream. |
 | `budget.rs` | `render` for `--tokens N`: selects whole groups and bodies. Pure: the counter and the readiness test are arguments. |
 | `token_parts.rs` | `TokenCount`, `PartCounter`: counts each long line once for the fill. |
@@ -276,17 +279,21 @@ Then apply the byte cap on whole lines to each view separately. In text, `escape
 bidi controls, and each line ends in LF. The byte cap counts these escaped lines and their LF ends, not the marker.
 If the first line alone exceeds the byte cap for a view, that view has no body lines.
 
-**Budgeted bodies.** `file_budget_definitions` finds the highest word count in a file, keeps only the names with that
-count, sorts them by line, and then applies `MAX_WORD_DEFS_PER_FILE`. A bare identifier needs an equal whole name.
+**Budgeted bodies.** `file_budget_definitions` keeps the eligible name sites and comment candidates in each file, up to the site limit.
+A comment body needs two counted words in name and comment together. A bare identifier needs an equal whole name.
+Sort by start line, then longest range on that line, then name position. Apply `MAX_WORD_DEFS_PER_FILE` after the sort.
 `FileBodyStore` keeps only whole escaped bodies from the verified text. A body above the two caps, or past 24,000 stored
 bytes in its file, stays as a site with a `BodyOmission`. Definitions that start on one line share the stored bytes.
-`merge_budget_definitions` finds the highest count over all files, sorts by file prior, file rank and line, and only then
-applies `MAX_WORD_DEFS`. Keep this order: a cut before the comparison lets a weaker definition replace a better one.
+`merge_budget_definitions` orders name sites by name word count. Ties go by file prior, base word rank, then site order.
+It finds the best pair of total words and name words among the printable sites. It keeps all equal comment answers, unless a best name
+match already has that pair. Apply `MAX_WORD_DEFS` last. A cut before the comparison can keep a weaker site.
 Each site that is not stored is in exactly one count: `weaker_sites`, `file_site_cap` or `global_site_cap`.
 
-**Best declaration.** For a word query, phase B stores `FileScan.best_declaration` from the verified parse, with no extra read.
-`collect_lines` keeps the record of its name line within the existing stored-line quota, if that line matches.
-A changed, unparsed or non-code file has none. The scorer skips a name above `MAX_NAME_BYTES` before the word test and counts it.
+**Best site.** For a word query, phase B calls `Labels::word_definitions` once on the verified parse.
+`best_word_declaration` supplies `FileScan.best_declaration`. `file_budget_definitions` reuses the scored code sites.
+`best_name_declaration` selects a separate name site and excludes supplemental C sites. `collect_lines` gives the best name line
+priority within its quota. It keeps an unmatched name line separately and does not change the match count. A heading takes no line slot.
+A changed or unparsed file has no best site. The scorer skips and counts names and headings above `MAX_NAME_BYTES`.
 
 Word-view name links use only files phase B already parsed. They add no file read or parse.
 `MAX_CALLED_NAMES_PER_FILE` = 32 bounds distinct called names per file; each keeps its first call line.
@@ -306,7 +313,14 @@ declaration; `call` when the identifier is in a callee position; `comment` or `s
 `import` when an ancestor is an import node; `ref` for any other code. A file with no grammar, and Markdown prose, is
 `text`. A hit with an identifier character before or after it, in an identifier query, is `partial` (decided from the
 line, no parse). `MAX_CALLEE_HOPS` bounds the call rule. The import rule uses the file's import ranges.
-Search builds the holder index once per labelled code file, at the first lookup. A binary search finds the holder for a byte.
+`Labels::holder` builds a `HolderIndex` at the first lookup in a code file or a Markdown file with valid sections.
+A binary search finds the holder for a byte. For Markdown, the holder is the innermost section at the match, even for `partial`.
+`MarkdownSections::new` takes selection ranges and optional holder ends from `rskim_core::markdown_search_sections`.
+Selection uses the same ranges as `--symbol`. Only a heading in the same container can end a holder. A heading in a block quote or list
+item ends at that container's end if no heading ends it sooner. Then the outer holder returns. With no such heading, the index uses
+the selection ranges. It drops all sections if the walk stops or
+starts do not strictly increase, as when two headings share an LF row. This does not make the file unlabelled.
+It clips long heading names with `MAX_NAME_BYTES` and a byte marker. It does not add headings to `declarations`.
 
 A Rust macro argument is a flat token tree with no call node. There `is_macro_argument_callee` labels an identifier
 `call` when the next token is a parenthesised group and the token before it is not a definition keyword (`fn`,
@@ -335,11 +349,30 @@ Separators, lower-to-upper case, acronym ends and letter/digit boundaries split 
 `called_names` collects any `is_callee` shape. `word_declarations` keeps only callable declarations that hold bytes and whose name holds a query word.
 Callable kinds include Rust functions and signatures; TS/JS functions, generators, methods and function-valued variable declarations;
 Python functions; Go functions and methods; and function or method kinds in other languages. A function variable inside a block is not a link target and uses no link quota. Fields, variants and type aliases do not count.
-These rules are for the links only. The best declaration has its own scorer, `Labels::best_word_declaration`:
-it reads the complete declaration list and counts the distinct query words (case ignored) in each name.
-Below two words, a name does not count. Most words win, then the earliest name line, then the byte column.
-It leaves out fields, enum variants, modules and namespaces, but it takes types and top-level constants.
-A kind that the shared declaration rule does not list gives no best declaration: C and C++ functions, Python variables and Go type aliases.
+**Word-view code sites.** `Labels::word_definitions` uses `WordDefinition::score`: count distinct query words in the union
+of the name and its comment evidence. Require at least two. For ties, `best_word_declaration` prefers more name words,
+then the first name by byte position. `COMMON_WORDS` removes common terms from both evidence masks and `doc_words`.
+If fewer than two distinct words remain, use all terms. `doc_words` keeps the order and spelling of the query.
+`rank_name_words` uses the unfiltered name mask. It does not depend on a selected definition. Line matches and file word counts are unchanged.
+`word_definition_kind` excludes fields, enum variants, modules and namespaces. Types and top-level constants can count.
+The core scan misses TypeScript namespace names, the tested SQL table and function forms, C and C++ functions, Python variables and Go type aliases. The word view adds a C or C++ function site only when the comment adds a query word. The site has a compound body and a name from the bounded declarator walk. The site does not change hit roles, name-only matches or file rank. A return type, prototype or other type use with no body gets no comment evidence from the enclosing function or declaration.
+
+`doc_comment::word_masks` walks the existing tree. It takes touching comment rows that start before code and end at the syntax anchor. Attributes and decorators continue a group, even on the definition row. A bounded declaration prefix scan also reads comments after annotations in Java, Kotlin, JavaScript and TypeScript. It does not read the body. A later comment on the same row gives no words but keeps the group. Blank rows outside a comment, other code and Rust inner doc comments break it.
+
+A wrapper can pass evidence to its first child at the same byte. Explicit wrappers include exports, C aggregate typedefs, C++ templates and Ruby method modifiers. A JavaScript or TypeScript variable uses the list comment only if no comment touches the variable. A Go group does not pass its outer comment to its members.
+`skip_comment` checks the first text of each comment span for a known linter or formatter directive. It skips the full span.
+It also skips a plain `//` comment that contains only a bare ASCII identifier followed by `();`. Other disabled code can count.
+`MAX_COMMENT_LINES` and `MAX_COMMENT_BYTES` bound the evidence. A byte cut drops the incomplete word.
+`word_mask` splits each kept span once and compares whole name tokens without regard to ASCII case.
+The scan carries a true `doc_limited` flag to the pointer and body header. JSON uses `definition.doc_limited`.
+
+For Python, `python_docstring` uses only a single string literal as the first statement in a function or class body.
+Only an empty prefix, `r` or `u` qualifies, in either case. Joined strings, bytes literals and f-strings do not qualify.
+
+**Word-view headings.** `WordDefinitions::for_headings` needs two distinct query words in the heading name.
+Most words win. An equally strong heading inside the current best section replaces it. Otherwise the first stays.
+This comparison uses the selection ranges, not the container limits for holders.
+A clipped heading cannot win. Headings have zero `def_words` and no `doc_words`. They supply no body or name link.
 
 The link is by name, not import or type resolution. A renamed import can be missed; a same-name definition can be unrelated.
 A file with no content match is not parsed. A file left unparsed by a bound cannot supply a definition.
@@ -401,14 +434,17 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
 ## Rank (`rank.rs`)
 
 - **Labelled view** key: best-role tier ascending, file prior ascending, matched lines descending, path ascending.
-- **Word view** key: words matched descending, file prior ascending, `def_words` descending, file-stem word match descending,
-  the sum of `ln(1 + count)` over the words descending, path ascending. `name_holds_word` tests the stem without regard to case.
-  `def_words` (`d`) is the count of query words in the name of the best declaration, or 0.
-  The score is `20000*w + 4000*(4-p) + 200*d + 100*h + min(sum,99)`; `word_rank` makes the key and score together.
-  No part can reach the step of the part above it. Keep words matched first: `candidates` takes a prefix of the list.
-  The candidate set, word counts and fallback do not change; a file-name match alone cannot admit a file.
-  Phase B parses in the same key order with `def_words` = 0, because no file is parsed yet. So the parse order does not
-  depend on the page. Non-UTF-8 stems use `to_string_lossy`.
+- **Word view** base key (`rank_words`): words matched descending, file prior ascending, `def_words` descending,
+  stem word match descending, sum of `ln(1 + count)` descending, path ascending. `name_holds_word` tests the stem without
+  regard to case. Non-UTF-8 stems use `to_string_lossy`. `def_words` (`d`) is the most distinct query words in any eligible
+  declaration name, or 0 if fewer than two. This count can come from a declaration other than the shown winner.
+  `word_rank` makes the key and the score `20000*w + 4000*(4-p) + 200*d + 100*h + min(sum,99)` together.
+  `plan_jobs` uses this base order with `def_words` = 0. The parse order does not depend on the page.
+- `rank_word_view` keeps the first `WORD_VIEW_HEAD` (5) files and all partial matches in base order. It sorts the rest of the
+  full matches by mean `ln(1 + count)` minus the file penalty, descending, then path ascending. The penalties are
+  `CHANGELOG_TAIL_PENALTY` (0.2) and `GENERATED_TAIL_PENALTY` (1.0). Other files have no penalty.
+  `WORD_TAIL_KEY_SCALE` rounds the tail key to nine decimal places before sort and score. The score is
+  `20000*w - WORD_TAIL_SCORE_OFFSET + key`. Full matches stay a prefix for `candidates`. A stem hit alone cannot admit a file.
   The default is `WORD_VIEW_DEFAULT_LIMIT` = 10 files, `WORD_VIEW_BEST_LINES` = 2 lines each.
 - `file_prior` gives the first rule that fits: generated markers (the first `GENERATED_PROBE_LINES` lines or file names),
   changelog names, docs folders and extensions, test folders or names, then source.
@@ -437,8 +473,10 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   If the body is cut, `text_lines_hidden` gives the exact omitted line count. Without `--def`, output stays byte-identical.
 - With `--tokens N`, `budget::render` first joins the full answer. If it has at most N bytes, it prints and no tokenizer
   starts. If cl100k is not ready, N is a byte limit, a body prints only as part of the full answer, and a stderr note says so.
-- `fill` tries at most `MAX_COUNTED_BODIES` = 20 stored bodies in store order. A body that does not fit is left out and the
-  next one is tried. Then it adds names of left-out bodies (at most `MAX_OMISSION_NAMES` = 20), then a prefix of the usual groups.
+- `fill` tries at most `MAX_COUNTED_BODIES` = 20 stored bodies. First it tries all equal best names in base order. If none fits, it tries the
+  next name score. Then it tries all equal best comment answers in base order. A body that does not fit is left out and the next one is tried.
+  Then it adds names of left-out bodies (at most `MAX_OMISSION_NAMES` = 20), then a prefix of the usual groups, if there is space.
+  Details of a left-out comment body can stay on stderr if they would use the space of a name body.
   A list of words with a printed body gets no usual group, only `N matching lines not shown`. N is `total_lines()` minus the
   distinct (path, line) pairs of `DefinitionSite.match_lines` in the printed bodies. The scan fills that field only for a word query and a stored body.
 - The final joined text is counted again. If it is above N, `fill` drops the last group or body, at most
@@ -449,16 +487,25 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
 - A cut labelled answer ends with `not all listed or counted (N summary lines cut)`. Only an uncut one may say `all listed or counted`.
 - `Omissions` gives each left-out body one `Reason`. `Inside` (a body in a printed body) is not a loss, so the marker does not count it.
   `N weaker` and `N unparsed files` are separate from the total. One body with nothing left out has no `bodies:` line.
-- The notice on stderr is unconditional and comes before stdout. N limits stdout only.
+- The notice on stderr is unconditional and comes before stdout. It names up to three left-out bodies with path, line range and name,
+  and gives the exact count of the rest. N limits stdout only.
 - Call assignments show only when the total definition count is at least two. Normal and `-C` call lines add `(def N)`.
   The compact layout separates assigned and other line numbers. An assigned JSON occurrence alone gets `def_line`; its role stays `call`.
   With no assignment, the clash note stays unchanged. Otherwise it adds `; call lines assigned to the one definition in their file: A; call lines not split by definition: U`.
   These are exact call-line counts, not counts of individual calls.
-- `best_word_lines` puts the name line of the best declaration first, then the other best line. The limit stays two matched lines.
-  `word_definition_is_shown` tests the full name at its byte column. If it is not visible (no stored line, or a clipped line),
-  text prints `def PATH:FIRST-LAST: NAME` just below the file header, with `quote_path` and `escape_text`.
-  A pointer is not a matched line: it does not change `line_count`, `occurrences`, the shortfall or the totals.
-- A word-view file with a best declaration has the JSON key `definition` (`name`, `line`, `first_line`, `end_line`).
+- `best_word_lines` puts the best name line first if it matches. The limit stays two matched lines. A comment or heading pointer does not replace a line.
+  `word_definition_is_shown` tests the full name at its byte column. If the name is not visible or `doc_words` is not empty,
+  text prints `def PATH:FIRST-LAST: NAME` under the file header, with `quote_path` and `escape_text`.
+  For a Markdown pointer or holder, `heading_label` also escapes `doc:`, an initial `def` word and Unicode line separators. It keeps
+  balanced brackets. It escapes all brackets if the printed name is not balanced or holds `[doc limited]`. JSON keeps the stored name.
+  `append_doc_words` adds `, doc: WORD, WORD` when needed. A pointer does not count as a match or change any totals.
+- `file_json` gives a best site as `definition` (`name`, `line`, `first_line`, `end_line`). It adds `doc_words` only when not empty.
+  A heading uses the same fields, with no heading flag, no `doc_words` and no body.
+  Optional `name_match` gives the best name site if it differs or has no literal hit. In the second case, `text` holds the clipped source line, not a new occurrence.
+  Budgeted body headers add `doc: WORD, WORD` after `def PATH:FIRST-LAST:`. `budget::identity` adds the same reason to the body lists.
+- For Markdown hits, `holder_prefix` puts `[HEADING]` before the text except on the heading's own line.
+  JSON keeps `holder` and `holder_range` on the heading line too. `markdown_sections_notice` counts files whose sections
+  are not shown. Text puts the note on stderr before stdout and outside the token budget. JSON puts it in `notices`.
 - Word-view `called_definitions` rows hold `name`, `path`, `line`, `first_line`, `end_line` and `caller: {path, line}`.
   Paths can also have `path_lossy`. Text and JSON show the same set once each, apart from definitions in listed files.
   No row joins `files[]`, and `occurrences` do not change. Names use `escape_text`, text paths use `quote_path`, and JSON paths use `insert_path`.

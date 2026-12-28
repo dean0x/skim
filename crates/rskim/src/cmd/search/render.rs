@@ -36,6 +36,7 @@
 //! which cap cut lines ([`CapsHit`]); the notes name the caps from that record
 //! and never infer a cause from the totals.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -44,7 +45,7 @@ use serde_json::{Map, Value, json};
 
 use super::rank::{
     FALLBACK_MIN_FILES, FilePrior, LabelledInput, Ranked, WORD_VIEW_BEST_LINES,
-    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_labelled, rank_words,
+    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_labelled, rank_word_view,
 };
 use super::roles::{BestDeclaration, Role, Unlabelled, WordDeclaration};
 use super::scan::{
@@ -204,6 +205,16 @@ pub(super) struct Rendered {
     pub(super) stderr: Vec<String>,
 }
 
+impl Rendered {
+    /// Keep this note before stdout and outside the token budget.
+    pub(super) fn with_markdown_sections_notice(mut self, scan: &ScanOutput) -> Self {
+        if let Some(note) = markdown_sections_notice(scan) {
+            self.stderr.insert(0, format!("skim search: {note}"));
+        }
+        self
+    }
+}
+
 /// Render `report` in `format`. A query with no match prints nothing on stdout
 /// in the text forms, a JSON envelope with `total_lines: 0` in JSON, and one
 /// line on stderr in all forms.
@@ -241,7 +252,11 @@ pub(super) fn render(report: &Report<'_>, format: Format) -> Rendered {
         }
         _ => {}
     }
-    rendered
+    if format == Format::Text {
+        rendered.with_markdown_sections_notice(report.scan)
+    } else {
+        rendered
+    }
 }
 
 /// The JSON object of an error, on one line.
@@ -428,9 +443,19 @@ fn cap_remedy(caps: &CapsHit) -> String {
     clauses.join(", ")
 }
 
-/// The notes of a result, without the `note: ` prefix: the files the parse
-/// budget left unlabelled, the lines the stored-line cap and the definition
-/// caps left out, and the context lines the context cap left out.
+fn markdown_sections_notice(scan: &ScanOutput) -> Option<String> {
+    let count = scan.parse.markdown_sections_not_shown;
+    let (subject, outcome) = match count {
+        0 => return None,
+        1 => ("file has", "its sections are not shown"),
+        _ => ("files have", "their sections are not shown"),
+    };
+    Some(format!(
+        "{count} Markdown {subject} too many headings or headings that share a line; {outcome}"
+    ))
+}
+
+/// Notes that can share the text result's budget, without the `note: ` prefix.
 fn notices(
     report: &Report<'_>,
     shortfall: Shortfall,
@@ -535,7 +560,7 @@ fn name_link_notices(report: &Report<'_>, called: &CalledDefinitions<'_>, notes:
         let dropped: u64 = scan.files.iter().map(|f| f.links.long_names).sum();
         notes.push(format!(
             "{dropped} names exceed {} bytes: call names with a query word, and declaration \
-             names with or without one. Read the files with skim FILE --mode=full.",
+             names and headings with or without one. Read the files with skim FILE --mode=full.",
             limits.max_name_bytes
         ));
     }
@@ -755,7 +780,7 @@ fn word_inputs(files: &[FileScan]) -> Vec<WordInput<'_>> {
             path: &f.path,
             prior: f.prior,
             counts: &f.word_lines,
-            def_words: f.best_declaration.as_ref().map_or(0, |best| best.def_words),
+            def_words: f.rank_name_words,
             name_hit: f.name_hit,
         })
         .collect()
@@ -777,7 +802,7 @@ fn ranked_files(report: &Report<'_>) -> Vec<Ranked> {
                 .collect();
             rank_labelled(&inputs)
         }
-        View::Words => rank_words(&word_inputs(files)),
+        View::Words => rank_word_view(&word_inputs(files)),
     }
 }
 
@@ -806,7 +831,7 @@ fn candidates<'r>(report: &Report<'_>, ranked: &'r [Ranked]) -> &'r [Ranked] {
 /// List the declaration line first when it matches. Fill the remaining slots
 /// with the lines that hold the most words, in source order as before.
 fn best_word_lines(file: &FileScan) -> Vec<&Record> {
-    let pinned = file.best_declaration.as_ref().map(|best| best.site.line);
+    let pinned = file.best_name.as_ref().map(|best| best.site.line);
     let mut lines: Vec<&Record> = file.defs.iter().chain(&file.records).collect();
     lines.sort_by_key(|r| {
         (
@@ -912,10 +937,67 @@ fn called_definitions<'a>(report: &Report<'a>, page: &[Ranked]) -> CalledDefinit
 // Text lines
 // ============================================================================
 
+const DOC_LIMIT_MARK: &str = "[doc limited]";
+
+fn heading_brackets_need_escape(text: &str) -> bool {
+    let mut depth = 0_usize;
+    for (offset, byte) in text.bytes().enumerate() {
+        match byte {
+            b'[' if text[offset..].starts_with(DOC_LIMIT_MARK) => return true,
+            b'[' => depth += 1,
+            b']' if depth == 0 => return true,
+            b']' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth != 0
+}
+
+/// Keep Markdown names in the label field, not in the surrounding frame.
+fn heading_label(name: &str) -> Cow<'_, str> {
+    let text = escape_text(name);
+    let starts_with_def = name.split_ascii_whitespace().next() == Some("def");
+    let escape_brackets = heading_brackets_need_escape(&text);
+    let mut escapes = text.char_indices().filter_map(|(byte, ch)| {
+        let escaped = match ch {
+            '[' if escape_brackets => "\\x5B",
+            ']' if escape_brackets => "\\x5D",
+            ':' if text[..byte].ends_with("doc") => "\\x3A",
+            'd' if byte == 0 && starts_with_def => "\\x64",
+            '\u{2028}' => "\\u{2028}",
+            '\u{2029}' => "\\u{2029}",
+            _ => return None,
+        };
+        Some((byte, ch.len_utf8(), escaped))
+    });
+    let Some(first) = escapes.next() else {
+        return text;
+    };
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut start = 0;
+    for (byte, len, escaped) in std::iter::once(first).chain(escapes) {
+        out.push_str(&text[start..byte]);
+        out.push_str(escaped);
+        start = byte + len;
+    }
+    out.push_str(&text[start..]);
+    Cow::Owned(out)
+}
+
 /// `[holder] ` for a line with a holder, and `[top] ` for a code line without
-/// one. Roles that never sit in a declaration get no prefix.
+/// one. A heading already names its own Markdown section.
 fn holder_prefix(record: &Record) -> String {
     match &record.holder {
+        // Only a Markdown section can hold a text or partial match.
+        Some(holder)
+            if matches!(record.role, Role::Text | Role::Partial)
+                && record.line == holder.first_line =>
+        {
+            String::new()
+        }
+        Some(holder) if matches!(record.role, Role::Text | Role::Partial) => {
+            format!("[{}] ", heading_label(&holder.name))
+        }
         Some(holder) => format!("[{}] ", escape_text(&holder.name)),
         None if matches!(
             record.role,
@@ -1462,6 +1544,41 @@ impl WordHeading {
     }
 }
 
+/// Append the reason only when a comment adds evidence. The caller supplies
+/// the separator between the existing text and the reason.
+pub(super) fn append_doc_words(out: &mut String, separator: &str, doc_words: &[String]) {
+    let Some((first, rest)) = doc_words.split_first() else {
+        return;
+    };
+    out.push_str(separator);
+    out.push_str("doc: ");
+    out.push_str(&escape_text(first));
+    for word in rest {
+        out.push_str(", ");
+        out.push_str(&escape_text(word));
+    }
+}
+
+pub(super) fn append_doc_limit(out: &mut String, limited: bool) {
+    if limited {
+        out.push(' ');
+        out.push_str(DOC_LIMIT_MARK);
+    }
+}
+
+fn word_pointer(path: &str, definition: &BestDeclaration) -> String {
+    let site = &definition.site;
+    let name = if definition.is_heading {
+        heading_label(&site.name)
+    } else {
+        escape_text(&site.name)
+    };
+    let mut line = format!("def {path}:{}-{}: {name}", site.first_line, site.end_line);
+    append_doc_words(&mut line, ", ", &definition.doc_words);
+    append_doc_limit(&mut line, definition.doc_limited);
+    line
+}
+
 fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
     let scan = report.scan;
     let words_total = report.query.words.len();
@@ -1490,18 +1607,29 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
             word_counts(&report.query.words, file)
         ));
         let best = best_word_lines(file);
+        if let Some(name) = &file.best_name {
+            if !best.iter().any(|r| word_definition_is_shown(name, r))
+                && file
+                    .best_declaration
+                    .as_ref()
+                    .is_none_or(|best| best.site != name.site)
+            {
+                out.push_line(&word_pointer(&path, name));
+            }
+            if let Some((text, cut)) = &file.unmatched_name_line {
+                out.push_line(&format!(
+                    "{path}:{}: {}",
+                    name.site.line,
+                    shown_text(text, *cut, true)
+                ));
+            }
+        }
         if let Some(definition) = &file.best_declaration
-            && best
-                .first()
-                .is_none_or(|r| !word_definition_is_shown(definition, r))
+            && (definition.doc_limited
+                || !definition.doc_words.is_empty()
+                || !best.iter().any(|r| word_definition_is_shown(definition, r)))
         {
-            let site = &definition.site;
-            out.push_line(&format!(
-                "def {path}:{}-{}: {}",
-                site.first_line,
-                site.end_line,
-                escape_text(&site.name)
-            ));
+            out.push_line(&word_pointer(&path, definition));
         }
         shortfall.add(
             u64::from(file.lines).min(WORD_VIEW_BEST_LINES as u64),
@@ -1627,6 +1755,10 @@ fn rounded(score: f64) -> f64 {
     (score * 10.0).round() / 10.0
 }
 
+fn word_site_json(site: &WordDeclaration) -> Value {
+    json!({ "name": site.name, "line": site.line, "first_line": site.first_line, "end_line": site.end_line })
+}
+
 fn file_json(
     report: &Report<'_>,
     file: &FileScan,
@@ -1653,17 +1785,32 @@ fn file_json(
     if view == View::Words {
         map.insert("word_counts".to_owned(), json!(file.word_lines));
         if let Some(best) = &file.best_declaration {
-            let site = &best.site;
-            map.insert(
-                "definition".to_owned(),
-                json!({
-                    "name": site.name,
-                    "line": site.line,
-                    "first_line": site.first_line,
-                    "end_line": site.end_line,
-                }),
-            );
+            let mut definition = word_site_json(&best.site);
+            if !best.doc_words.is_empty() {
+                definition["doc_words"] = json!(best.doc_words);
+            }
+            if best.doc_limited {
+                definition["doc_limited"] = json!(true);
+            }
+            map.insert("definition".to_owned(), definition);
         }
+    }
+    if view == View::Words
+        && let Some(name) = &file.best_name
+        && (file.unmatched_name_line.is_some()
+            || file
+                .best_declaration
+                .as_ref()
+                .is_none_or(|best| best.site != name.site))
+    {
+        let mut site = word_site_json(&name.site);
+        if let Some((text, cut)) = &file.unmatched_name_line {
+            site["text"] = json!(text);
+            if *cut > 0 {
+                site["truncated_bytes"] = json!(cut);
+            }
+        }
+        map.insert("name_match".to_owned(), site);
     }
     map.insert("line_count".to_owned(), json!(file.lines));
     map.insert("roles".to_owned(), roles_json(file));
@@ -1846,14 +1993,11 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
             "bytes_parsed": scan.cost.bytes_parsed,
         }),
     );
-    envelope.insert(
-        "notices".to_owned(),
-        json!(notices(
-            report,
-            shortfall,
-            (view == View::Words).then_some(&called)
-        )),
-    );
+    let mut notes = notices(report, shortfall, (view == View::Words).then_some(&called));
+    if let Some(note) = markdown_sections_notice(scan) {
+        notes.insert(0, note);
+    }
+    envelope.insert("notices".to_owned(), json!(notes));
     envelope.insert("duration_ms".to_owned(), json!(report.duration_ms));
 
     let mut line = Value::Object(envelope).to_string();
