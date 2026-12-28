@@ -2424,3 +2424,37 @@ fn budgeted_sites_use_verified_text_and_count_changed_and_unparsed_files_apart()
     assert_eq!(out.parse.by_reason[&Unlabelled::Changed], 1);
     assert_eq!(out.parse.by_reason[&Unlabelled::Budget], 1);
 }
+
+#[test]
+fn comment_selection_budget_compares_both_counts_over_all_files() {
+    let tree = Tree::new();
+    tree.write("a.rs", "// pack item now\nfn a() {}\n");
+    tree.write("b.rs", "// now\nfn pack_item() {}\n");
+    tree.write(
+        "c.rs",
+        "// pack item now\nfn now_first() {}\nfn now_second() {}\n",
+    );
+    let out = budgeted_scan(&tree, &words(&["pack", "item", "now"]), Limits::default());
+    let [site] = out.budget_definitions.sites.as_slice() else {
+        panic!("expected one site with the best pair");
+    };
+    assert_eq!((&*site.name, site.word_count), ("pack_item", 3));
+    assert_eq!(out.budget_definitions.weaker_sites, 2);
+}
+
+#[test]
+fn comment_selection_keeps_rank_evidence_from_other_names_only() {
+    let tree = Tree::new();
+    tree.write("a.rs", "// pack item now\nfn a() {}\n\nfn pack_item() {}\n");
+    tree.write("b.rs", "// pack item now\nfn b() {}\n");
+    let out = scan(
+        &tree,
+        &words(&["pack", "item", "now"]),
+        Limits::default(),
+        0,
+    );
+    for (path, name, count) in [("a.rs", "a", 2), ("b.rs", "b", 0)] {
+        let best = file(&out, path).best_declaration.as_ref().unwrap();
+        assert_eq!((&*best.site.name, best.def_words), (name, count));
+    }
+}

@@ -53,8 +53,8 @@ use super::rank::{
 };
 use super::roles::{
     BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts,
-    SingleDef, Unlabelled, WordDeclaration, declaration_keywords, has_declaration_keyword,
-    is_partial, scope_holds,
+    SingleDef, Unlabelled, WordDeclaration, WordDefinition, declaration_keywords,
+    has_declaration_keyword, is_partial, scope_holds,
 };
 use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, Read};
 use crate::output::escape_text;
@@ -1207,7 +1207,7 @@ fn whole_name_match(matcher: &Matcher, name: &str) -> bool {
 
 /// One file's best score and sites, including counts when the site cap is zero.
 struct FileDefinitions {
-    word_count: usize,
+    score: (usize, usize),
     weaker_sites: usize,
     site_cap: usize,
     sites: Vec<DefinitionSite>,
@@ -1218,23 +1218,24 @@ fn file_budget_definitions(
     labels: &Labels,
     path: &Path,
     config: &ScanConfig<'_>,
-    word_definitions: Vec<(&Declaration, usize)>,
+    word_definitions: Vec<WordDefinition<'_>>,
 ) -> Option<FileDefinitions> {
     let limits = config.limits;
     let mut candidates = match &config.query.plan {
         QueryPlan::Words(_) => word_definitions,
         QueryPlan::Pattern(matcher) => labels
             .matching_declarations(|name| whole_name_match(matcher, name))
-            .map(|decl| (decl, 1))
+            .map(WordDefinition::exact)
             .collect(),
     };
-    let word_count = candidates.iter().map(|&(_, count)| count).max()?;
+    let score = candidates.iter().map(WordDefinition::score).max()?;
     let all_sites = candidates.len();
-    candidates.retain(|&(_, count)| count == word_count);
+    candidates.retain(|site| site.score() == score);
     let weaker_sites = all_sites - candidates.len();
     // Put the longest range first for sites that start on the same line.
     // Each shorter view is a prefix, so the file stores those bytes only once.
-    candidates.sort_by_key(|&(decl, _)| {
+    candidates.sort_by_key(|site| {
+        let decl = site.declaration;
         (
             decl.first_row,
             Reverse(decl.last_row),
@@ -1248,7 +1249,8 @@ fn file_budget_definitions(
     let mut bodies = FileBodyStore::new(text, limits);
     let sites = candidates
         .into_iter()
-        .map(|(decl, word_count)| {
+        .map(|site| {
+            let decl = site.declaration;
             let body = bodies.keep(decl);
             let match_lines = match &config.query.plan {
                 QueryPlan::Words(words) if body.is_ok() => bodies.word_lines(decl, words),
@@ -1259,14 +1261,14 @@ fn file_budget_definitions(
                 name: decl.name.clone(),
                 first_line: decl.first_row as u32 + 1,
                 last_line: decl.last_row as u32 + 1,
-                word_count,
+                word_count: score.0,
                 body,
                 match_lines,
             }
         })
         .collect();
     Some(FileDefinitions {
-        word_count,
+        score,
         weaker_sites,
         site_cap,
         sites,
@@ -1353,12 +1355,12 @@ fn merge_budget_definitions(
     config: &ScanConfig<'_>,
 ) -> BudgetDefinitions {
     let mut store = BudgetDefinitions::default();
-    let Some(best) = definitions.iter().map(|(_, file)| file.word_count).max() else {
+    let Some(best) = definitions.iter().map(|(_, file)| file.score).max() else {
         return store;
     };
     definitions.retain(|(_, file)| {
         store.weaker_sites += file.weaker_sites;
-        if file.word_count < best {
+        if file.score < best {
             // A weak file's sites have one reason, also past its local site cap.
             store.weaker_sites += file.sites.len() + file.site_cap;
             false

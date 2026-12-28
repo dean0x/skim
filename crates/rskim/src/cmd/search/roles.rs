@@ -26,6 +26,7 @@
 //! role among its matches, in the tier order of [`Role`].
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -37,8 +38,8 @@ use rskim_core::{
 use tree_sitter::{Node, Tree, TreeCursor};
 
 use super::classifier::{classify_data_format, classify_tree};
+use super::doc_comment::{word_mask, word_masks};
 use super::field::SearchField;
-use super::matcher::name_holds_word;
 use super::scan::MAX_NAME_BYTES;
 
 /// How many wrapper nodes (a scoped name, a member access) are climbed from an
@@ -274,30 +275,50 @@ pub(super) struct BestDeclaration {
 #[derive(Default)]
 pub(super) struct WordDefinitions<'a> {
     tree: Option<&'a Tree>,
-    pub(super) matches: Vec<(&'a Declaration, usize)>,
+    pub(super) matches: Vec<WordDefinition<'a>>,
     pub(super) distinct_words: Vec<&'a str>,
     pub(super) long_names: u64,
     best_name_count: usize,
 }
 
+pub(super) struct WordDefinition<'a> {
+    pub(super) declaration: &'a Declaration,
+    name_mask: u16,
+    comment_mask: u16,
+}
+
+impl<'a> WordDefinition<'a> {
+    /// A whole-identifier match has one name word and no comment evidence.
+    pub(super) fn exact(declaration: &'a Declaration) -> Self {
+        Self {
+            declaration,
+            name_mask: 1,
+            comment_mask: 0,
+        }
+    }
+
+    /// Total distinct words first, then words in the name alone.
+    pub(super) fn score(&self) -> (usize, usize) {
+        (
+            (self.name_mask | self.comment_mask).count_ones() as usize,
+            self.name_mask.count_ones() as usize,
+        )
+    }
+}
+
 impl WordDefinitions<'_> {
-    /// Use the name token's position, not the start of the declaration, to break ties.
+    /// Byte order is name position order. Look up the point only for the winner.
     pub(super) fn best_word_declaration(&self) -> Option<BestDeclaration> {
         let tree = self.tree?;
-        let mut best: Option<(&Declaration, usize, tree_sitter::Point)> = None;
-        for &(decl, count) in &self.matches {
-            if best.is_some_and(|(_, score, _)| score > count) {
-                continue;
-            }
-            let Some(node) = node_at(tree, decl.name_bytes.start) else {
-                continue;
-            };
-            let point = node.start_position();
-            if best.is_none_or(|(_, score, earlier)| count > score || point < earlier) {
-                best = Some((decl, count, point));
-            }
-        }
-        best.map(|(decl, _, point)| BestDeclaration {
+        let best = self.matches.iter().min_by_key(|candidate| {
+            (
+                Reverse(candidate.score()),
+                candidate.declaration.name_bytes.start,
+            )
+        })?;
+        let decl = best.declaration;
+        let point = node_at(tree, decl.name_bytes.start)?.start_position();
+        Some(BestDeclaration {
             site: WordDeclaration {
                 name: decl.name.clone(),
                 line: row_to_line(point.row),
@@ -308,6 +329,20 @@ impl WordDefinitions<'_> {
             name_column: point.column,
         })
     }
+}
+
+fn word_definition_kind(decl: &Declaration) -> bool {
+    // Do not promote fields, variants or module names above other matching lines.
+    !matches!(
+        decl.kind,
+        "field_declaration"
+            | "enum_variant"
+            | "mod_item"
+            | "module"
+            | "module_declaration"
+            | "namespace_definition"
+            | "namespace_declaration"
+    )
 }
 
 /// Kept name evidence and exact counts at the cuts.
@@ -767,11 +802,18 @@ impl Labels {
     /// Score eligible names once for both the word view and budgeted bodies.
     pub(super) fn word_definitions<'a>(
         &'a self,
-        _source: &str,
+        source: &str,
         words: &'a [impl AsRef<str>],
         max_name_bytes: usize,
     ) -> WordDefinitions<'a> {
-        let Parts::Code { tree, decls, .. } = &self.parts else {
+        let Parts::Code {
+            tree,
+            lang,
+            decls,
+            fields,
+            ..
+        } = &self.parts
+        else {
             return WordDefinitions::default();
         };
         let mut result = WordDefinitions {
@@ -787,33 +829,44 @@ impl Labels {
                 result.distinct_words.push(word);
             }
         }
-        for decl in decls {
-            // Use the same declaration list as the roles, but do not promote
-            // fields, variants or module names above other matching lines.
-            if matches!(
-                decl.kind,
-                "field_declaration"
-                    | "enum_variant"
-                    | "mod_item"
-                    | "module"
-                    | "module_declaration"
-                    | "namespace_definition"
-                    | "namespace_declaration"
-            ) {
+        let eligible =
+            |decl: &Declaration| word_definition_kind(decl) && decl.name.len() <= max_name_bytes;
+        // The classifier can rule out a walk but cannot locate a distinct comment opener.
+        let evidence_field = if *lang == Language::Python {
+            SearchField::StringLiteral
+        } else {
+            SearchField::Comment
+        };
+        let comment_masks = if result.distinct_words.len() >= 2
+            && decls.iter().any(eligible)
+            && fields.iter().any(|(_, field)| *field == evidence_field)
+        {
+            word_masks(tree, source, *lang, decls, &result.distinct_words, eligible)
+        } else {
+            Vec::new()
+        };
+        for (index, decl) in decls.iter().enumerate() {
+            if !word_definition_kind(decl) {
                 continue;
             }
             if decl.name.len() > max_name_bytes {
                 result.long_names += 1;
                 continue;
             }
-            let count = result
-                .distinct_words
-                .iter()
-                .filter(|word| name_holds_word(&decl.name, word))
-                .count();
-            if count >= 2 {
-                result.best_name_count = result.best_name_count.max(count);
-                result.matches.push((decl, count));
+            if result.distinct_words.len() < 2 {
+                continue;
+            }
+            let candidate = WordDefinition {
+                declaration: decl,
+                name_mask: word_mask(&result.distinct_words, &decl.name),
+                comment_mask: comment_masks.get(index).copied().unwrap_or_default(),
+            };
+            let (d, a) = candidate.score();
+            if d >= 2 {
+                if a >= 2 {
+                    result.best_name_count = result.best_name_count.max(a);
+                }
+                result.matches.push(candidate);
             }
         }
         result

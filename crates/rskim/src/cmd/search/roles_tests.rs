@@ -3021,3 +3021,267 @@ fn a_partial_hit_in_a_parsed_file_has_no_holder() {
     assert_eq!(hit.holder, None);
     assert_eq!(hit.def_lines, None);
 }
+
+fn comment_winner(source: &str, lang: Language, ext: &str, words: &[&str]) -> Option<String> {
+    Labels::new(source, lang, ext)
+        .unwrap()
+        .word_definitions(source, words, super::MAX_NAME_BYTES)
+        .best_word_declaration()
+        .map(|best| best.site.name)
+}
+
+const DOC_QUERY: &[&str] = &["fetch", "data", "lock"];
+
+fn rust_comment_winner(source: &str) -> Option<String> {
+    comment_winner(source, Language::Rust, "rs", DOC_QUERY)
+}
+
+#[test]
+fn comment_selection_counts_the_union_and_can_win_without_name_words() {
+    let source = "fn fetch_data() {}\n// fetch FETCH data lock\nfn run() {}\n";
+    assert_eq!(rust_comment_winner(source).as_deref(), Some("run"));
+}
+
+#[test]
+fn comment_selection_prefers_more_name_words_before_name_position() {
+    let source = "// fetch data lock\nfn fetch() {}\n// lock\nfn fetch_data() {}\n";
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let scored = labels.word_definitions(source, DOC_QUERY, super::MAX_NAME_BYTES);
+    assert_eq!(scored.matches.len(), 2);
+    // The first spelling survives deduplication; name words are not doc-only.
+    let site = &scored.matches[0];
+    assert_eq!(site.comment_mask & !site.name_mask, 0b110);
+    assert_eq!(
+        scored.best_word_declaration().unwrap().site.name,
+        "fetch_data"
+    );
+}
+
+#[test]
+fn comment_selection_breaks_equal_pairs_by_name_line_and_needs_two_distinct_words() {
+    let source =
+        "// data\nfn fetch_first() {}\n// data lock\nfn second() {}\n// lock\nfn data_third() {}";
+    assert_eq!(rust_comment_winner(source).as_deref(), Some("fetch_first"));
+    let source = "// FETCH fetch\nfn fetch() {}";
+    assert_eq!(rust_comment_winner(source), None);
+}
+
+#[test]
+fn comment_selection_accepts_touching_comments_in_code_grammars() {
+    for (lang, ext, source) in [
+        (
+            Language::Rust,
+            "rs",
+            "/// fetch\n// data\n/** lock */\nfn run() {}",
+        ),
+        (
+            Language::TypeScript,
+            "ts",
+            "// fetch\n/* data lock */\nfunction run() {}",
+        ),
+        (
+            Language::Go,
+            "go",
+            "package p\n/* fetch */\n// data lock\nfunc run() {}",
+        ),
+        (
+            Language::Java,
+            "java",
+            "class C {\n// fetch\n/** data lock */\nvoid run() {}\n}",
+        ),
+    ] {
+        assert_eq!(
+            comment_winner(source, lang, ext, DOC_QUERY).as_deref(),
+            Some("run"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn comment_selection_checks_the_opener_not_the_closer_and_rejects_inner_docs() {
+    for prefix in [
+        "fn other() {} // fetch data\n",
+        "fn other() {} /* fetch\ndata */\n",
+        "// fetch data\n//! fetch\n//! data\n",
+        "// fetch data\n/*! fetch\ndata */\n",
+    ] {
+        assert_eq!(
+            rust_comment_winner(&format!("{prefix}fn run() {{}}")),
+            None,
+            "{prefix}"
+        );
+    }
+    assert_eq!(
+        rust_comment_winner("/* fetch\ndata */\nfn run() {}").as_deref(),
+        Some("run")
+    );
+}
+
+#[test]
+fn comment_selection_stops_at_a_blank_row_but_keeps_block_gaps_and_crlf() {
+    assert_eq!(rust_comment_winner("// fetch data\n \t\nfn run() {}"), None);
+    let source = "/* fetch\r\n\r\ndata */ \t\r\n/// lock \t\r\nfn run() {}";
+    assert_eq!(rust_comment_winner(source).as_deref(), Some("run"));
+}
+
+#[test]
+fn comment_selection_skips_attributes_and_decorators_but_not_statements() {
+    let source = "// fetch\n#[allow(\n  lock\n)]\n// data\n#[data]\nfn run() {}";
+    assert_eq!(rust_comment_winner(source).as_deref(), Some("run"));
+    assert_eq!(rust_comment_winner("// fetch\n#[data]\nfn run() {}"), None);
+    assert_eq!(
+        rust_comment_winner("// fetch data\n#[test]\n\nfn run() {}"),
+        None
+    );
+    assert_eq!(
+        rust_comment_winner("// fetch data lock\nfn first() {} fn fetch_data() {}").as_deref(),
+        Some("first")
+    );
+    let source = "class C {\n// fetch data\n@trace\nrun() {}\n}";
+    assert_eq!(
+        comment_winner(source, Language::TypeScript, "ts", DOC_QUERY).as_deref(),
+        Some("run")
+    );
+}
+
+#[test]
+fn comment_selection_anchors_to_syntax_wrappers() {
+    for source in [
+        "// fetch data\nexport const run = () => {};",
+        "// fetch data\nexport const\n  run = () => {};",
+        "// fetch data\nlet run = () => {};",
+    ] {
+        assert_eq!(
+            comment_winner(source, Language::TypeScript, "ts", DOC_QUERY).as_deref(),
+            Some("run"),
+            "{source}"
+        );
+    }
+    let source = "package p\n// fetch data\ntype\nRun struct{}\n";
+    assert_eq!(
+        comment_winner(source, Language::Go, "go", DOC_QUERY).as_deref(),
+        Some("Run")
+    );
+    let source = "package p\n// fetch data\nconst (\nRun = 1\n)\n";
+    assert_eq!(comment_winner(source, Language::Go, "go", DOC_QUERY), None);
+}
+
+#[test]
+fn comment_selection_accepts_only_the_first_plain_python_string() {
+    for (source, name) in [
+        (
+            "@trace\ndef run():\n    # other\n    r'fetch data'\n",
+            "run",
+        ),
+        (
+            "class Run:\n    U\"fetch data\" # after the string\n",
+            "Run",
+        ),
+    ] {
+        assert_eq!(
+            comment_winner(source, Language::Python, "py", DOC_QUERY).as_deref(),
+            Some(name)
+        );
+    }
+    for source in [
+        "# fetch data\ndef run(): pass\n",
+        "def run():\n    b'fetch data'\n",
+        "def run():\n    f'fetch data'\n",
+        "def run():\n    f'fetch {data}'\n",
+        "def run():\n    'fetch ' 'data'\n",
+        "def run():\n    pass\n    'fetch data'\n",
+    ] {
+        assert_eq!(
+            comment_winner(source, Language::Python, "py", DOC_QUERY),
+            None,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn comment_selection_ignores_lint_rows_without_ending_the_group() {
+    for order in ["eslint-disable", "@ts-ignore", "rustfmt::skip"] {
+        let source = format!(
+            "/* fetch data\n * {order} lock\n */\nfn run() {{}}\nfn fetch_data_lock() {{}}"
+        );
+        assert_eq!(
+            rust_comment_winner(&source).as_deref(),
+            Some("fetch_data_lock")
+        );
+        let source = format!("/// fetch data\n/// {order} lock\nfn run() {{}}");
+        let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+        let scored = labels.word_definitions(&source, DOC_QUERY, super::MAX_NAME_BYTES);
+        assert_eq!(scored.matches.len(), 1);
+    }
+}
+
+#[test]
+fn comment_selection_limits_lines_bytes_and_incomplete_words() {
+    let rows = "// text\n".repeat(39);
+    assert_eq!(
+        rust_comment_winner(&format!("{rows}// fetch data\n// lock\nfn run() {{}}")).as_deref(),
+        Some("run")
+    );
+    assert_eq!(
+        rust_comment_winner(&format!("{rows}// fetch\n// data\nfn run() {{}}")),
+        None
+    );
+    for (extra, tail, want) in [
+        (0, "data ", Some("run")),
+        (1, "data ", None),
+        (0, "dataset", None),
+        (1, "édata", None),
+    ] {
+        let pad = " ".repeat(4096 - "// fetch ".len() - "data".len() + extra);
+        let source = format!("// fetch {pad}{tail}\nfn run() {{}}");
+        assert_eq!(rust_comment_winner(&source).as_deref(), want);
+    }
+}
+
+#[test]
+fn comment_selection_shares_evidence_for_many_definitions_and_walks_deep_bodies() {
+    const MANY: usize = 64;
+    let work = &super::super::doc_comment::COMMENT_WORK;
+    let nodes_in = |labels: &Labels| match &labels.parts {
+        Parts::Code { tree, .. } => tree.root_node().descendant_count(),
+        _ => panic!("expected code declarations"),
+    };
+    let variables = (0..MANY)
+        .map(|i| format!("run{i} = () => 1"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!("// fetch data\nexport const {variables};");
+    let labels = Labels::new(&source, Language::TypeScript, "ts").unwrap();
+    work.with(|counter| counter.set((0, 0, 0)));
+    let scored = labels.word_definitions(&source, DOC_QUERY, super::MAX_NAME_BYTES);
+    assert_eq!(scored.matches.len(), MANY);
+    let (nodes, bytes, tests) = work.with(std::cell::Cell::get);
+    assert!((1..=nodes_in(&labels)).contains(&nodes));
+    assert!(bytes <= 2 * source.len());
+    assert_eq!(tests, (MANY + 1) * DOC_QUERY.len());
+
+    let source = format!("// fetch data\n{}fn run() {{}}", "#[data]\n".repeat(MANY));
+    work.with(|counter| counter.set((0, 0, 0)));
+    assert_eq!(rust_comment_winner(&source).as_deref(), Some("run"));
+    let (nodes, bytes, tests) = work.with(std::cell::Cell::get);
+    assert!((MANY..=source.len()).contains(&nodes));
+    assert!(bytes < 40, "attribute text must not be read for evidence");
+    assert_eq!(tests, 2 * DOC_QUERY.len());
+
+    let mut source = String::new();
+    use std::fmt::Write as _;
+    for i in 0..MANY {
+        let indent = "    ".repeat(i);
+        writeln!(source, "{indent}def run{i}():\n{indent}    'fetch data'").unwrap();
+    }
+    let labels = Labels::new(&source, Language::Python, "py").unwrap();
+    work.with(|counter| counter.set((0, 0, 0)));
+    let scored = labels.word_definitions(&source, DOC_QUERY, super::MAX_NAME_BYTES);
+    assert_eq!(scored.matches.len(), MANY);
+    let (nodes, bytes, tests) = work.with(std::cell::Cell::get);
+    assert!((MANY..=3 * nodes_in(&labels)).contains(&nodes));
+    assert!(bytes <= 4 * MANY * "fetch data".len());
+    assert_eq!(tests, 2 * MANY * DOC_QUERY.len());
+}
