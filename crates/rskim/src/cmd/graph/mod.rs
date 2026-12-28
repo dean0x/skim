@@ -257,12 +257,15 @@ fn execute(
     Ok(write_report(&report, &source, timer))
 }
 
-/// Publish notices after stdout and use the same exit codes for every payload.
+/// Publish unread-block notices before stdout. Other notices follow stdout.
 fn write_report(
     report: &render::Report<'_>,
     source: &read::GraphSource,
     timer: Option<Instant>,
 ) -> ExitCode {
+    for notice in report.pre_content_notices() {
+        let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
+    }
     let mut reader = read::UsageRead::new(|index| source.read(index));
     let mut notices = Vec::new();
     let result = write_generated_stdout(|out| {

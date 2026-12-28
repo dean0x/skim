@@ -415,6 +415,7 @@ fn a_specifier_without_a_name_refuses_the_whole_task() {
         Extract::Specifiers,
         None,
         limits,
+        &mut MacroHits::default(),
     )
     .unwrap();
     task.rows[ROW_WIDTH + 1] = 2;
@@ -427,7 +428,7 @@ fn a_specifier_without_a_name_refuses_the_whole_task() {
         family: Family::JavaScript,
     };
     let mut graph = Graph::default();
-    Merge::new(&mut graph, limits).record(job, (Ok(task), source.len()));
+    Merge::new(&mut graph, limits).record(job, (Ok(task), source.len(), MacroHits::default()));
     assert_eq!(reasons(&graph), [(0, "parse_failed")]);
     assert!(graph.files.is_empty());
     assert!(graph.imports.is_empty());
@@ -437,7 +438,16 @@ fn a_specifier_without_a_name_refuses_the_whole_task() {
 fn a_bad_row_tag_refuses_the_whole_task() {
     let source = "fn run() { target(); }";
     let spec = Extract::Calls(QueryNames::callers("target"));
-    let mut task = extract(source, Language::Rust, "rs", spec, None, limits()).unwrap();
+    let mut task = extract(
+        source,
+        Language::Rust,
+        "rs",
+        spec,
+        None,
+        limits(),
+        &mut MacroHits::default(),
+    )
+    .unwrap();
     task.rows.extend_from_slice(&[u32::MAX; ROW_WIDTH]);
     let job = Job {
         file: FileStamp {
@@ -448,7 +458,7 @@ fn a_bad_row_tag_refuses_the_whole_task() {
         family: Family::Rust,
     };
     let mut graph = Graph::default();
-    Merge::new(&mut graph, limits()).record(job, (Ok(task), source.len()));
+    Merge::new(&mut graph, limits()).record(job, (Ok(task), source.len(), MacroHits::default()));
     assert_eq!(reasons(&graph), [(0, "parse_failed")]);
     assert!(graph.files.is_empty() && graph.edges.is_empty());
 }
@@ -1055,7 +1065,7 @@ fn sequential_build(
             graph.unparsed.push((job.file, Reason::EdgeCap));
             continue;
         }
-        let (parsed, bytes) = parse_job(
+        let (parsed, bytes, _) = parse_job(
             job,
             paths[job.file.index],
             &|n| Read::Text(files[n].to_owned()),
@@ -1178,6 +1188,38 @@ fn assignment_reports_the_name_line_and_rejects_a_noncallable_collision() {
 }
 
 #[test]
+fn a_macro_call_survives_nested_items_and_the_macro_depth_cap() {
+    let graph = with_extract(
+        &[(
+            "a.rs",
+            "cfg_rt! {\n    crate::m::cfg_rt! {\n        crate::m::cfg_rt! { fn hidden() {} }\n        fn target() {}\n    }\n    fn outer_item() {}\n}\nfn caller() { target(); }\n",
+        )],
+        Extract::Calls(QueryNames::callers("target")),
+        Limits {
+            calls_per_file: 4,
+            ..limits()
+        },
+    );
+    let key = |name, namespace| Key {
+        name: Name::new(name, MAX_NAME_BYTES).unwrap(),
+        family: Family::Rust,
+        namespace,
+    };
+
+    assert_eq!(graph.definitions, 1);
+    assert_eq!(
+        graph.edges[&key("target", Namespace::Function)][0].definition,
+        Some(4)
+    );
+    let sites = &graph.edges[&key("cfg_rt", Namespace::Macro)];
+    assert_eq!(
+        sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert!(sites.iter().all(|site| site.definition.is_none()));
+}
+
+#[test]
 fn a_failed_parse_does_not_admit_edges() {
     let graph = fixture(&[("a.json", "fn f() { target(); }")], limits());
     assert!(graph.files.is_empty());
@@ -1190,6 +1232,7 @@ fn a_failed_parse_does_not_admit_edges() {
         Extract::Calls(QueryNames::callers("target")),
         None,
         limits(),
+        &mut MacroHits::default(),
     )
     .err();
     assert_eq!(error, Some(Reason::Search(Unlabelled::ParseFailed)));
