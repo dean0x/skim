@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- If skim cannot save the count of a run for `skim stats`, it now says so on stderr, with the cause and the database path.
+  Before, it said nothing. The line shows at most once a day for each database path. A usual cause is an agent sandbox with a read-only cache folder.
+
 ## [3.18.0] - 2026-12-28
 
 A `skim search` for several words now also reads the comment above a definition, and the docstring in Python.
