@@ -2745,23 +2745,28 @@ fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
         context: 0,
         definition_mode: DefinitionMode::Ordinary,
     };
-    let render_page = |limit, offset| {
-        let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())
-            .unwrap()
-            .label();
-        json_of(
-            &info,
-            &scan,
-            Layout {
-                limit,
-                offset,
-                limits: config.limits,
-                ..Layout::default()
-            },
-        )
+    let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())
+        .unwrap()
+        .label();
+    let render_page = |limit, offset, listed| {
+        let layout = Layout {
+            limit,
+            offset,
+            limits: config.limits,
+            ..Layout::default()
+        };
+        let note = format!(
+            "2 matched files have no labels (parse budget: 1 file or 32 MiB); \
+             {listed} no definition or section name"
+        );
+        let output = render_with(&info, &scan, layout, Format::Text).stdout;
+        let json = json_of(&info, &scan, layout);
+        assert!(output.contains(&format!("note: {note}\n")), "{output}");
+        assert_eq!(json["notices"], json!([note]), "{json}");
+        json
     };
 
-    let full = render_page(None, 0);
+    let full = render_page(None, 0, "2 listed files show");
     let files = full["files"].as_array().unwrap();
     assert_eq!(
         files
@@ -2775,8 +2780,17 @@ fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
     assert_eq!(files[0]["score"], 56_501.4);
     assert_eq!(files[1]["labelled"], false);
     assert_eq!(files[2]["labelled"], false);
-    for (offset, file) in files.iter().enumerate() {
-        let page = render_page(Some(1), offset);
+    render_page(Some(2), 0, "1 listed file shows");
+    for (offset, (file, listed)) in files
+        .iter()
+        .zip([
+            "0 listed files show",
+            "1 listed file shows",
+            "1 listed file shows",
+        ])
+        .enumerate()
+    {
+        let page = render_page(Some(1), offset, listed);
         assert_eq!(
             page["files"].as_array().unwrap(),
             std::slice::from_ref(file)

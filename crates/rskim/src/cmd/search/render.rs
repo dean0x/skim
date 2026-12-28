@@ -475,10 +475,11 @@ fn markdown_sections_notice<'a>(files: impl Iterator<Item = &'a Path>) -> Option
 fn notices(
     report: &Report<'_>,
     shortfall: Shortfall,
-    called: Option<&CalledDefinitions<'_>>,
+    word_page: Option<(&[Ranked], &CalledDefinitions<'_>)>,
 ) -> Vec<String> {
     let scan = report.scan;
     let limits = &report.layout.limits;
+    let called = word_page.map(|(_, called)| called);
     let mut notes = Vec::new();
     if let Some(called) = called.filter(|c| c.hidden > 0) {
         notes.push(format!(
@@ -504,9 +505,22 @@ fn notices(
         } else {
             "files have"
         };
+        let outcome = if let Some((page, _)) = word_page {
+            let listed = page
+                .iter()
+                .filter(|r| scan.files[r.index].unlabelled.is_some())
+                .count();
+            let verb = if listed == 1 {
+                "file shows"
+            } else {
+                "files show"
+            };
+            format!("{listed} listed {verb} no definition or section name")
+        } else {
+            "their lines are under \"unlabelled\"".to_owned()
+        };
         notes.push(format!(
-            "{unlabelled} matched {verb} no labels ({detail}); \
-             their lines are under \"unlabelled\""
+            "{unlabelled} matched {verb} no labels ({detail}); {outcome}"
         ));
     }
 
@@ -1776,7 +1790,8 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
         }
         out.end_group(false, std::iter::empty());
     }
-    for note in notices(report, shortfall, Some(&called)) {
+    // Keep page counts after every file group so a prefix cannot overstate them.
+    for note in notices(report, shortfall, Some((page, &called))) {
         // Display cuts keep the `not listed:` grammar in text and in JSON notes.
         if note.starts_with("not listed:") {
             out.line(&note);
@@ -2111,7 +2126,11 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
             "bytes_parsed": scan.cost.bytes_parsed,
         }),
     );
-    let mut notes = notices(report, shortfall, (view == View::Words).then_some(&called));
+    let mut notes = notices(
+        report,
+        shortfall,
+        (view == View::Words).then_some((page, &called)),
+    );
     if let Some(note) = markdown.notice(1) {
         notes.insert(0, note);
     }
