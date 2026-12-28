@@ -204,6 +204,16 @@ pub(super) struct Rendered {
     pub(super) stderr: Vec<String>,
 }
 
+impl Rendered {
+    /// Keep this note before stdout and outside the token budget.
+    pub(super) fn with_markdown_sections_notice(mut self, scan: &ScanOutput) -> Self {
+        if let Some(note) = markdown_sections_notice(scan) {
+            self.stderr.insert(0, format!("skim search: {note}"));
+        }
+        self
+    }
+}
+
 /// Render `report` in `format`. A query with no match prints nothing on stdout
 /// in the text forms, a JSON envelope with `total_lines: 0` in JSON, and one
 /// line on stderr in all forms.
@@ -241,7 +251,11 @@ pub(super) fn render(report: &Report<'_>, format: Format) -> Rendered {
         }
         _ => {}
     }
-    rendered
+    if format == Format::Text {
+        rendered.with_markdown_sections_notice(report.scan)
+    } else {
+        rendered
+    }
 }
 
 /// The JSON object of an error, on one line.
@@ -428,9 +442,19 @@ fn cap_remedy(caps: &CapsHit) -> String {
     clauses.join(", ")
 }
 
-/// The notes of a result, without the `note: ` prefix: the files the parse
-/// budget left unlabelled, the lines the stored-line cap and the definition
-/// caps left out, and the context lines the context cap left out.
+fn markdown_sections_notice(scan: &ScanOutput) -> Option<String> {
+    let count = scan.parse.markdown_sections_not_shown;
+    let (subject, outcome) = match count {
+        0 => return None,
+        1 => ("file has", "its sections are not shown"),
+        _ => ("files have", "their sections are not shown"),
+    };
+    Some(format!(
+        "{count} Markdown {subject} too many headings or headings that share a line; {outcome}"
+    ))
+}
+
+/// Notes that can share the text result's budget, without the `note: ` prefix.
 fn notices(
     report: &Report<'_>,
     shortfall: Shortfall,
@@ -1872,14 +1896,11 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
             "bytes_parsed": scan.cost.bytes_parsed,
         }),
     );
-    envelope.insert(
-        "notices".to_owned(),
-        json!(notices(
-            report,
-            shortfall,
-            (view == View::Words).then_some(&called)
-        )),
-    );
+    let mut notes = notices(report, shortfall, (view == View::Words).then_some(&called));
+    if let Some(note) = markdown_sections_notice(scan) {
+        notes.insert(0, note);
+    }
+    envelope.insert("notices".to_owned(), json!(notes));
     envelope.insert("duration_ms".to_owned(), json!(report.duration_ms));
 
     let mut line = Value::Object(envelope).to_string();

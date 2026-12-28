@@ -794,6 +794,17 @@ impl Labels {
         Labels { parts: Parts::Text }
     }
 
+    /// A Markdown section cut leaves the other labels intact.
+    pub(super) fn markdown_sections_not_shown(&self) -> bool {
+        matches!(
+            self.parts,
+            Parts::Fields {
+                sections: Some(MarkdownSections::NotShown),
+                ..
+            }
+        )
+    }
+
     /// Parse and classify `source`.
     ///
     /// `ext` selects the grammar variant (`tsx`).

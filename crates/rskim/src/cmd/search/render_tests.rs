@@ -2079,6 +2079,25 @@ fn the_name_link_caps_print_a_note_with_exact_counts_in_text_and_json() {
     }
 }
 
+#[test]
+fn one_markdown_section_cut_has_a_singular_notice_in_text_and_json() {
+    let mut scan = scan_of(vec![file(
+        "guide.md",
+        FilePrior::Docs,
+        vec![record(3, Role::Text, None, "needle")],
+    )]);
+    scan.parse.markdown_sections_not_shown = 1;
+    let query = pattern("needle");
+    let note = "1 Markdown file has too many headings or headings that share a line; its sections are not shown";
+    let output = render_with(&query, &scan, Layout::default(), Format::Text);
+    assert_eq!(output.stderr, [format!("skim search: {note}")]);
+    assert!(!output.stdout.contains(note));
+    assert_eq!(
+        json_of(&query, &scan, Layout::default())["notices"],
+        json!([note])
+    );
+}
+
 fn unlabel_called_file(scan: &mut ScanOutput, reason: Unlabelled) {
     let file = file_named_mut(scan, "c.rs");
     file.unlabelled = Some(reason);

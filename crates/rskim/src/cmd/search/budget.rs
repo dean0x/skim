@@ -529,7 +529,7 @@ pub(super) fn render(
                 .stderr
                 .push(no_body_note(report.scan.parse.unlabelled_files));
         }
-        answer
+        answer.with_markdown_sections_notice(report.scan)
     };
     if full.stdout.len() <= limit {
         return note(full);

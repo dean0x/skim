@@ -1753,6 +1753,27 @@ fn the_word_view_pins_the_best_markdown_heading_without_changing_file_order() {
 }
 
 #[test]
+fn a_markdown_section_cut_counts_the_file_but_keeps_its_labels() {
+    let tree = Tree::new();
+    let headings = "# Part\n".repeat(10_000);
+    tree.write("a.md", format!("{headings}\nfetch data\n"));
+    tree.write("b.md", format!("{headings}# Extra\n\nfetch data\n"));
+
+    for query in [pattern("fetch", true), words(&["fetch", "data"])] {
+        let out = scan(&tree, &query, Limits::default(), 0);
+        assert_eq!(out.parse.markdown_sections_not_shown, 1);
+        assert_eq!(out.parse.unlabelled_files, 0);
+        assert_eq!(
+            file(&out, "a.md").records[0].holder.as_ref().unwrap().name,
+            "Part"
+        );
+        let hit = &file(&out, "b.md").records[0];
+        assert_eq!(hit.role, Role::Text);
+        assert!(hit.holder.is_none());
+    }
+}
+
+#[test]
 fn the_word_view_budget_keeps_a_two_word_code_body_beside_a_three_word_heading() {
     let tree = Tree::new();
     tree.write("a.rs", "fn fetch_data() {}\n");

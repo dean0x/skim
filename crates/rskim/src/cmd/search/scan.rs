@@ -413,7 +413,7 @@ pub(super) struct Cost {
     pub(super) bytes_parsed: u64,
 }
 
-/// What the parse budget did.
+/// What the scan could label.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ParseStats {
     /// A matched file was left unparsed because the files or bytes budget was
@@ -422,6 +422,8 @@ pub(super) struct ParseStats {
     /// Matched files with no labels, for any reason.
     pub(super) unlabelled_files: u64,
     pub(super) by_reason: BTreeMap<Unlabelled, u64>,
+    /// Labelled Markdown files whose section ranges were discarded.
+    pub(super) markdown_sections_not_shown: u64,
 }
 
 /// The caps that cut lines from a result. The scan sets each flag where the cut
@@ -1043,6 +1045,7 @@ impl Counted<'_> {
                 parse.unlabelled_files += 1;
                 *parse.by_reason.entry(reason).or_insert(0) += 1;
             }
+            parse.markdown_sections_not_shown += u64::from(result.markdown_sections_not_shown);
             context_hidden += result.context_hidden;
             files.push(result.file);
         }
@@ -1091,6 +1094,7 @@ struct Labelled {
     file: FileScan,
     budget_definitions: Option<FileDefinitions>,
     parsed_bytes: Option<usize>,
+    markdown_sections_not_shown: bool,
     /// The caps that cut lines of this file.
     caps: CapsHit,
     /// The text of the file, held until its context lines are chosen. `None`
@@ -1143,9 +1147,9 @@ fn phase_b_file(
             (labelling, Some(text.len()))
         }
     };
-    let unlabelled = match &labelling {
-        Labelling::Unlabelled(reason) => Some(*reason),
-        Labelling::Labelled(_) => None,
+    let (unlabelled, markdown_sections_not_shown) = match &labelling {
+        Labelling::Unlabelled(reason) => (Some(*reason), false),
+        Labelling::Labelled(labels) => (None, labels.markdown_sections_not_shown()),
     };
 
     let mut file = file_scan(candidate, m, unlabelled, RoleCounts::default());
@@ -1197,6 +1201,7 @@ fn phase_b_file(
         file,
         budget_definitions,
         parsed_bytes,
+        markdown_sections_not_shown,
         caps,
         text,
         context_hidden: 0,
@@ -1550,6 +1555,7 @@ fn changed(candidate: &Candidate, m: &Matched) -> Labelled {
         file: file_scan(candidate, m, Some(Unlabelled::Changed), roles),
         budget_definitions: None,
         parsed_bytes: None,
+        markdown_sections_not_shown: false,
         caps: CapsHit::default(),
         text: None,
         context_hidden: 0,

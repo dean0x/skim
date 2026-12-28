@@ -623,6 +623,7 @@ fn markdown_search_omits_section_names_for_shared_heading_rows() {
     repo.write("valid.md", "# Control\n\nneedle\n");
     repo.write("lower-first.md", "## Lower\r# Higher\n\nneedle\n");
     repo.write("higher-first.md", "# Higher\r## Lower\n\nneedle\n");
+    repo.write("main.rs", "fn needle_guide() {}\n");
     repo.track_all();
 
     let run = repo.search(&["needle", "--all"]);
@@ -633,6 +634,23 @@ fn markdown_search_omits_section_names_for_shared_heading_rows() {
         "valid.md:3: [Control] needle",
     ] {
         assert!(run.lines().contains(&line), "{}", run.stdout);
+    }
+
+    let note = "2 Markdown files have too many headings or headings that share a line; their sections are not shown";
+    let expected = format!("skim search: {note}\n");
+    assert_eq!(run.stderr, expected);
+    let word = repo.search(&["needle guide", "--def", "--tokens", "1000"]);
+    assert_eq!(word.code, 0, "{}", word.stderr);
+    assert!(
+        word.stdout
+            .contains("def main.rs:1-1:\nfn needle_guide() {}")
+    );
+    assert_eq!(word.stderr, expected);
+    for query in ["needle", "needle guide"] {
+        let run = repo.search(&[query, "--json"]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stderr.is_empty());
+        assert_eq!(json_of(&run)["notices"], serde_json::json!([note]));
     }
 }
 
