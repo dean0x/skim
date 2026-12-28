@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::cmd::execution::{ExitSource, is_npm_header, parser_input, raw_unless_failure_is_shown};
+use crate::cmd::execution::{ExitSource, is_npm_header, parser_input, raw_unless_view_is_proven};
 use crate::output::ParseResult;
 use crate::output::canonical::ReportsFailure;
 use crate::runner::CommandOutput;
@@ -161,7 +161,7 @@ fn parse_npm_output(
         let result = match source {
             ExitSource::Stdin => result,
             ExitSource::Process(_) => {
-                raw_unless_failure_is_shown(result, source.child_failed(), || own_text.to_string())
+                raw_unless_view_is_proven(result, source.child_failed(), || own_text.to_string())
             }
         };
         result.map(|summary| summary.as_ref().to_string())

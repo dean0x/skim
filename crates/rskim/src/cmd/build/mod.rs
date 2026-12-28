@@ -18,7 +18,7 @@ use crate::cmd::OutputFormat;
 use crate::cmd::execution::{
     ExitSource, SavingsDecision, StdoutStatus, emit_raw_passthrough_split,
     emit_signal_notice_if_due, exit_code_from_status, hidden_warnings_notice, pipe_closed_exit,
-    raw_unless_failure_is_shown, savings_decision, write_line_to_stdout, write_to_stderr,
+    raw_unless_view_is_proven, savings_decision, write_line_to_stdout, write_to_stderr,
 };
 use crate::output::ParseResult;
 use crate::output::canonical::BuildResult;
@@ -298,10 +298,9 @@ pub(super) fn run_parsed_command(
         Some(plain) => Cow::Owned(plain(&output)),
         None => Cow::Borrowed(&output),
     };
-    let result =
-        raw_unless_failure_is_shown((parser.parse)(&output), source.child_failed(), || {
-            plain.stdout.clone()
-        });
+    let result = raw_unless_view_is_proven((parser.parse)(&output), source.child_failed(), || {
+        plain.stdout.clone()
+    });
 
     // Emit markers to stderr (warnings, notices)
     let _ = result.emit_markers(&mut std::io::stderr().lock());

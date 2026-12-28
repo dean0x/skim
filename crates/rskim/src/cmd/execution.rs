@@ -14,7 +14,7 @@ use crate::cmd::stream_pump::{
     PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail,
 };
 use crate::output::ParseResult;
-use crate::output::canonical::ReportsFailure;
+use crate::output::canonical::RunView;
 use crate::output::fidelity::{Completeness, RemedyCtx, remedy_for};
 use crate::runner::{CommandOutput, CommandRunner, Launch};
 
@@ -60,9 +60,9 @@ pub(crate) enum SavingsDecision {
 /// [`crate::output::fidelity::decide`] prices only the two texts that it gets. A
 /// line on stderr that only the view has is a part of the view, so the caller puts
 /// it into `compressed`: `cmd/build`, the test runners (`View` in
-/// `cmd/test/shared.rs`) and [`run_parsed_command_with_mode`] do that. The line about
-/// hidden warnings of [`run_parsed_command_with_mode`] does not count, because the raw
-/// text gets that line too.
+/// `cmd/test/shared.rs`) and [`run_parsed_command_with_mode`] do that. The stderr of the
+/// child counts for neither side, because it shows with the view and with the raw text.
+/// A view that stands for it is compared with both streams.
 ///
 /// TODO(#519 follow-on): the success line that this module writes for an empty
 /// stdout comes after the decision, so no size comparison holds it. It is only for
@@ -622,10 +622,9 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
     /// (e.g. `&[1]` for grep "no matches"). Any other non-zero exit — or a
     /// signal kill — forwards raw stdout+stderr instead of compressing. (#317)
     pub expected_exit_codes: &'a [i32],
-    /// When `true`, forward child stderr verbatim to skim's stderr on the
-    /// compressed path. Set for tools whose parsers only consume stdout, so
-    /// warnings/diagnostics on stderr are never silently dropped. (#317)
-    /// The stderr of a failed child is forwarded for every tool.
+    /// The stderr of the child shows also without this: it is left out only next to
+    /// a proven view that knows it, or if the text of the parser holds it. When
+    /// `true`, it shows in those two cases too. (#317)
     pub forward_stderr: bool,
     /// When `true`, skip the net-savings guard for this command (#317 / Cluster C).
     ///
@@ -699,14 +698,15 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
 /// The command that the user typed, as a second run for the raw text of a view.
 ///
 /// A handler can add a flag that changes the content (`gh … --json <fields>`), and then
-/// the raw text of the run is not what the typed command prints. So if the size
-/// comparison drops the view, the typed command runs and is the answer: its stdout, its
-/// stderr and its exit code, also if it fails.
+/// the raw text of the run is not what the typed command prints. So if the body is the
+/// text of the tool (the view is not proven, the parser gives a text, or the view is not
+/// smaller), the typed command runs and is the answer: its stdout, its stderr and its
+/// exit code, also if it fails.
 ///
 /// [`ParsedCommandConfig::raw_override`] has such a text before the comparison, so each
 /// call pays for a second run. For a remote API that is too much. `RawFallback` starts
-/// nothing before [`RawFallback::resolve`], and only the `Passthrough` arm of the
-/// comparison calls that.
+/// nothing before [`RawFallback::resolve`], and only a body that is the text of the tool
+/// calls that.
 ///
 /// # What the caller must ensure
 ///
@@ -861,35 +861,30 @@ pub(crate) fn emit_signal_notice_if_due(hatch_open: bool, program: &str, source:
     let _ = write_line_to_stderr(&notice);
 }
 
-/// Serve the tool's own text when the summary does not agree with the run.
+/// Serve the tool's own text unless the parser proved its view.
 ///
-/// A failed run gets its summary only if the summary shows a failure and the
-/// parser proved that no cause on stdout is missing
-/// ([`ReportsFailure::is_complete`]). Else a compile error, a crash or a coverage
-/// limit can stay hidden, or the run reads as a success (`pass: 5 fail: 0`,
-/// `OK warnings: 0 errors: 0`, `eslint OK 0 issues`).
-/// A run that passed and has a summary of a failed run is a wrong reading of the
-/// text.
+/// A view leaves out lines of the tool. It can go out only if the parser knows each
+/// of them ([`crate::output::canonical::ReportsFailure::is_complete`]). Else a
+/// compile error, a crash, a warning or a coverage limit can stay hidden, or a
+/// failed run reads as a success (`pass: 5 fail: 0`, `eslint OK 0 issues`). A
+/// failed run also needs a view that shows a failure, and a run that passed must
+/// not read as a failed one: see [`RunView::may_replace_raw`].
 ///
-/// `raw` gives the text on stdout. The stderr of a failed child is not a part of
-/// it, because the caller always shows that text on stderr.
-/// Every test, build, lint and package parser goes through this check.
-pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
+/// `raw` gives the text on stdout. The stderr of the child is not a part of it,
+/// because the caller shows that text on stderr. The shared runner calls this for
+/// each view, so a new handler gets the check without work. The runners of test,
+/// build and npm tools also call it, with their own text.
+pub(crate) fn raw_unless_view_is_proven<T: RunView>(
     result: ParseResult<T>,
     failed: bool,
     raw: impl FnOnce() -> String,
 ) -> ParseResult<T> {
-    let agrees = match &result {
-        ParseResult::Full(summary) | ParseResult::Degraded(summary, _) if failed => {
-            summary.reports_failure() && summary.is_complete()
-        }
-        ParseResult::Full(summary) | ParseResult::Degraded(summary, _) => {
-            !summary.reads_as_failed_run()
-        }
+    let proven = match &result {
+        ParseResult::Full(view) | ParseResult::Degraded(view, _) => view.may_replace_raw(failed),
         ParseResult::Passthrough(_) => !failed,
         ParseResult::RawPassthrough => true,
     };
-    if agrees {
+    if proven {
         result
     } else {
         ParseResult::Passthrough(raw())
@@ -1359,18 +1354,6 @@ pub(crate) fn hidden_warnings_notice(
     })
 }
 
-/// Write [`hidden_warnings_notice`] when it is due.
-pub(crate) fn emit_hidden_warnings_if_due(
-    program: &str,
-    format: OutputFormat,
-    stderr: &str,
-    shown: &str,
-) {
-    if let Some(notice) = hidden_warnings_notice(program, format, stderr, shown) {
-        let _ = write_line_to_stderr(&notice);
-    }
-}
-
 /// Parameters for recording token savings and emitting the analytics event.
 ///
 /// Bundles the fields that [`record_and_report`] needs, replacing the
@@ -1454,7 +1437,7 @@ pub(crate) fn run_parsed_command_with_mode<T>(
     parse: impl FnOnce(&CommandOutput) -> ParseResult<T>,
 ) -> anyhow::Result<ExitCode>
 where
-    T: AsRef<str> + serde::Serialize,
+    T: AsRef<str> + serde::Serialize + RunView,
 {
     run_parsed_command_with_exit(config, |output, source| {
         (parse(output), source.failed(|| false))
@@ -1469,7 +1452,7 @@ pub(crate) fn run_parsed_command_with_exit<T>(
     parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
 ) -> anyhow::Result<ExitCode>
 where
-    T: AsRef<str> + serde::Serialize,
+    T: AsRef<str> + serde::Serialize + RunView,
 {
     let typed = config.args;
     let parse = |output: &CommandOutput, source| {
@@ -1499,10 +1482,11 @@ type EffectOf = fn(&CommandOutput) -> Option<FlagEffect>;
 
 /// [`run_parsed_command_with_exit`] with a lazy raw fallback (PF-024).
 ///
-/// `raw_fallback` is consulted at exactly one place: the ADR-001 guard's
-/// `Passthrough` arm, where it replaces the injected command's stdout with the
-/// output of the user's literal argv.  Passing `None` reproduces
-/// `run_parsed_command_with_exit` byte for byte.
+/// `raw_fallback` is consulted at exactly one place: where the body of the answer is
+/// the text of the tool (a view that is not proven, a parser that gives its own text,
+/// or a view that is not smaller than the text). There it replaces the injected
+/// command's stdout with the output of the user's literal argv.  Passing `None`
+/// reproduces `run_parsed_command_with_exit` byte for byte.
 ///
 /// It is a parameter rather than a [`ParsedCommandConfig`] field because it is
 /// not a static declaration about a handler: it is built from the runtime argv
@@ -1523,7 +1507,7 @@ fn run_parsed_command_with_fallback<T>(
     effect_of: Option<EffectOf>,
 ) -> anyhow::Result<ExitCode>
 where
-    T: AsRef<str> + serde::Serialize,
+    T: AsRef<str> + serde::Serialize + RunView,
 {
     let ParsedCommandConfig {
         program,
@@ -1627,9 +1611,6 @@ where
         }
         None => (args, output, source),
     };
-    // No parser reads the second run, so each of its streams shows as it is.
-    let forward_stderr = forward_stderr || refused;
-
     let output = if json_added {
         without_json_reporter_notes(output)
     } else {
@@ -1672,22 +1653,9 @@ where
         return passthrough_raw(&output);
     }
 
-    // The stderr of a failed child can hold a cause, so it always shows, after
-    // the body. No parser and no size comparison decides about it.
-    let stderr_always_shows = forward_stderr;
-    let forward_stderr = forward_stderr || source.child_failed();
-
-    // Child stderr to forward verbatim on the compressed path (#317).
-    // Captured before ANSI stripping so the forwarded bytes are faithful.
-    let mut stderr_to_forward = if forward_stderr && !output.stderr.is_empty() {
-        Some(output.stderr.clone())
-    } else {
-        None
-    };
-    // Preserve the original descriptor and bytes for a run whose answer is only its
-    // stderr. Parsers may already put this text in the body.
-    let own_stderr = (!forward_stderr && !output.stderr.is_empty()).then(|| output.stderr.clone());
-    let no_stdout = output.stdout.is_empty();
+    // Child stderr, captured before ANSI stripping so the shown bytes are faithful.
+    // It shows unless the body holds it already or a proven view stands for it.
+    let child_stderr = output.stderr.clone();
 
     // ORDERING: this strip runs BEFORE parse() and SHADOWS the `output` binding.
     // RawPassthrough does NOT bypass this step — it returns a payload-less signal
@@ -1730,17 +1698,22 @@ where
     };
 
     let ((result, hides_nothing), failed) = if refused {
+        // No parser reads the second run.
         let text = ParseResult::Passthrough(output.stdout.clone());
         ((text, false), source.failed(|| false))
     } else {
         parse(&output, source)
     };
-    // The run says nothing on stdout, so its stderr is the whole answer.
-    let silent = hides_nothing && result.content().is_empty();
-    let mut stderr_only = own_stderr.filter(|_| no_stdout || silent);
-    // The stderr of a silent run, and of a second run, gets no line end that the tool did
-    // not print.
-    let mut adds_line_end = !silent;
+    // A view that the parser did not prove gives the text of the tool. A parser
+    // that gives a text already answers for it. If that text is both streams in
+    // one, each stream goes back to its own side.
+    let result = match result {
+        ParseResult::Passthrough(text) if text == combine_output(&output) => {
+            ParseResult::Passthrough(output.stdout.clone())
+        }
+        text @ ParseResult::Passthrough(_) => text,
+        view => raw_unless_view_is_proven(view, failed, || output.stdout.clone()),
+    };
 
     // INVARIANT (ADR-009 / PF-006): `RawPassthrough` serves `output.stdout` straight
     // to the reader with no parser in between, so it MUST come from a config that
@@ -1758,33 +1731,23 @@ where
          stripped bytes (tabs included).  Build this config via passthrough_config."
     );
 
-    // A parser of an infrastructure tool can put both streams in the body.
-    if !stderr_always_shows
-        && matches!(&result, ParseResult::Passthrough(body) if body.contains(&output.stderr))
-    {
-        stderr_to_forward = None;
-    }
-
     let _ = result.emit_markers(&mut io::stderr().lock());
-    // `mut`: when the guard's `Passthrough` arm serves a RE-RUN's bytes instead
-    // of this child's, the status is re-paired with the invocation whose bytes
-    // the reader actually received.  See that arm.
+    // `mut`: when a RE-RUN gives the body, the status is re-paired with the
+    // invocation whose bytes the reader gets.
     let mut code = i32::from(source.code(failed));
     let label = format_analytics_label(family, program, &args.join(" "));
     let tier_name = result.tier_name();
 
-    // The raw artifact that corresponds to the bytes actually served, when that
-    // is NOT this child's stdout.  `None` means "served `output.stdout`", so the
-    // analytics row keeps using it.  Written only by the guard's `Passthrough`
-    // arm, and only when it substitutes a pre-captured or re-run body: the row
-    // must then compare the SERVED bytes against themselves and record a
-    // truthful 0, because a `raw_tokens`/`compressed_tokens` pair taken from two
-    // different commands' outputs is not a savings ratio at all (PF-024
-    // amendment 2026-09-25, consequence (1)).
-    let mut served_raw: Option<String> = None;
-
     let hint = compressed_hint_if_due(!never_passthrough, program, code, tier_name)
         .filter(|_| !hides_nothing);
+    let view = match &result {
+        ParseResult::Full(view) | ParseResult::Degraded(view, _) => Some(view),
+        ParseResult::Passthrough(_) | ParseResult::RawPassthrough => None,
+    };
+    // Only a run that passed can go out without its stderr: the stderr of a failed
+    // child can hold a cause.
+    let stands_for_stderr =
+        output.exit_code == Some(0) && view.is_some_and(RunView::stands_for_stderr);
 
     // Net-savings guard (Cluster C / #317):
     // Serialize first without writing, so we can apply savings_decision
@@ -1792,13 +1755,83 @@ where
     //
     // Exemptions:
     // - JSON output: must never be rewritten to non-JSON.
-    // - Already-passthrough tier: compressed IS the raw body (no re-encoding);
-    //   guard would be a no-op but skipping avoids double tokenization.
-    // - RawPassthrough: payload-less variant handled separately below.
+    // - Passthrough and RawPassthrough: the body is the text of the tool already.
     //
     // "raw" baseline for this sink = post-ANSI-strip stdout (`output.stdout`).
     // This is the correct baseline because ANSI stripping is already applied
     // above; the user's terminal would see the same stripped bytes.
+    let guarded = match view {
+        Some(_) if output_format == OutputFormat::Text && !skip_net_savings_guard => {
+            Some(serialize_output(&result, output_format)?)
+        }
+        _ => None,
+    };
+    let view_is_not_smaller = guarded.as_ref().is_some_and(|text| {
+        // A1: use the user's literal command output as the guard baseline when
+        // the handler pre-captured it (`raw_override = Some`).  Without this,
+        // a handler that injects flags (e.g. `git status --porcelain=v2`) would
+        // compare compressed output against the injected command's stdout, not
+        // against what the user's literal command would have produced — so an
+        // "expansion" relative to the user's command could pass the guard while
+        // a genuine "compression" could fail it.
+        //
+        // `raw_fallback` is deliberately NOT consulted here.  Resolving it spawns
+        // the user's command (for `gh`, a second network round trip) and this
+        // guard runs on every invocation, so reading it here would reinstate the
+        // eager cost that type exists to defer.
+        let stdout = raw_override.as_deref().unwrap_or(&output.stdout);
+        // A view that stands for stderr replaces both streams.
+        let raw = if stands_for_stderr && !output.stderr.is_empty() {
+            Cow::Owned(format!("{stdout}{}", output.stderr))
+        } else {
+            Cow::Borrowed(stdout)
+        };
+        // The hint shows only next to the view, so the view pays for it.
+        let shown = match &hint {
+            Some(hint) => Cow::Owned(format!("{hint}\n{text}")),
+            None => Cow::Borrowed(text.as_str()),
+        };
+        savings_decision(&raw, &shown) == SavingsDecision::Passthrough
+    });
+    let body_is_text = view_is_not_smaller || matches!(result, ParseResult::Passthrough(_));
+
+    // The body is the text of the tool. The typed command gives it if skim added an
+    // argument. Piped text is no run, so nothing runs again for it.
+    let typed_run = match raw_fallback.filter(|_| {
+        body_is_text && raw_override.is_none() && matches!(source, ExitSource::Process(_))
+    }) {
+        None => None,
+        Some(fallback) => match fallback.resolve() {
+            Ok(run) => Some(run),
+            Err(error) if crate::runner::is_spawn_error(&error) => {
+                // The reader gets another text than the one of the typed
+                // command, so this line does not depend on the debug mode.
+                let _ = write_line_to_stderr(&format!(
+                    "[skim] {program}: the second run, of the command that you \
+                     typed, could not start ({error}). This is the output with \
+                     the arguments that skim added. Run '{program}' again for \
+                     the output of your command"
+                ));
+                None
+            }
+            Err(error) => return Err(error),
+        },
+    };
+    // Body, stderr and exit code are always those of one run.
+    if let Some(run) = &typed_run {
+        let source = ExitSource::Process(run.exit_code);
+        emit_signal_notice_if_due(false, program, source);
+        code = i32::from(source.code(false));
+    }
+
+    // The raw artifact that corresponds to the bytes actually served, when that
+    // is NOT this child's stdout.  `None` means "served `output.stdout`", so the
+    // analytics row keeps using it.  The row must compare the SERVED bytes against
+    // themselves and record a truthful 0, because a `raw_tokens`/`compressed_tokens`
+    // pair taken from two different commands' outputs is not a savings ratio at all
+    // (PF-024 amendment 2026-09-25, consequence (1)).
+    let mut served_raw: Option<String> = None;
+
     let (mut compressed, effective_tier) = if matches!(result, ParseResult::RawPassthrough) {
         // Payload-less passthrough: serve output.stdout byte-faithfully without
         // going through the parse result, which carries no payload for this
@@ -1837,142 +1870,68 @@ where
             }
             (output.stdout.clone(), tier)
         }
-    } else if output_format == OutputFormat::Text
-        && tier_name != "passthrough"
-        && !skip_net_savings_guard
-    {
-        let compressed_str = serialize_output(&result, output_format)?;
-        // A1: use the user's literal command output as the guard baseline when
-        // the handler pre-captured it (`raw_override = Some`).  Without this,
-        // a handler that injects flags (e.g. `git status --porcelain=v2`) would
-        // compare compressed output against the injected command's stdout, not
-        // against what the user's literal command would have produced — so an
-        // "expansion" relative to the user's command could pass the guard while
-        // a genuine "compression" could fail it.
-        //
-        // `raw_fallback` is deliberately NOT consulted here.  Resolving it spawns
-        // the user's command (for `gh`, a second network round trip) and this
-        // guard runs on every invocation, so reading it here would reinstate the
-        // eager cost that type exists to defer.  The consequence — the baseline
-        // is this child's stdout while the `Passthrough` arm may serve another
-        // command's — is discharged on that arm rather than swept under this one.
-        let stdout_baseline = raw_override.as_deref().unwrap_or(&output.stdout);
-        let guard_raw = if stdout_baseline.is_empty() && !forward_stderr {
-            &output.stderr
+    } else if body_is_text {
+        // The body is, in this order: the text that the handler has, the second run of
+        // the typed command, the text of the parser, the text of the run.
+        let served = raw_override
+            .as_deref()
+            .or(typed_run.as_ref().map(|run| run.stdout.as_str()))
+            .unwrap_or_else(|| match &result {
+                ParseResult::Passthrough(text) => text,
+                _ => &output.stdout,
+            })
+            .to_owned();
+        if raw_override.is_some() || typed_run.is_some() {
+            served_raw = Some(served.clone());
+        }
+        if output_format == OutputFormat::Json {
+            let envelope = ParseResult::<T>::Passthrough(served);
+            let (s, status) = render_output(&envelope, output_format, program)?;
+            if status == StdoutStatus::PipeClosed {
+                return Ok(pipe_closed_exit());
+            }
+            (s, "passthrough")
         } else {
-            stdout_baseline
-        };
-        // The hint shows only next to the view, so the view pays for it.
-        let view = match &hint {
-            Some(hint) => Cow::Owned(format!("{hint}\n{compressed_str}")),
-            None => Cow::Borrowed(&compressed_str),
-        };
-        let decision = if stderr_only.is_some() && compressed_str.trim().is_empty() {
-            SavingsDecision::Passthrough
-        } else {
-            savings_decision(guard_raw, &view)
-        };
-        match decision {
-            SavingsDecision::Keep => {
-                emit_compressed_hint(hint.as_deref());
-                if !forward_stderr {
-                    emit_hidden_warnings_if_due(
-                        program,
-                        output_format,
-                        &output.stderr,
-                        &compressed_str,
-                    );
-                }
-                if write_to_stdout(&compressed_str)? == StdoutStatus::PipeClosed {
+            // Byte for byte: a line end that the tool did not print is no part of it.
+            // The `RawPassthrough` arm above adds one, as the streamed sink does.
+            let (tier, status) = emit_raw_passthrough_exact(&served)?;
+            if status == StdoutStatus::PipeClosed {
+                return Ok(pipe_closed_exit());
+            }
+            (served, tier)
+        }
+    } else {
+        // A view, or JSON: no size guard is left to apply.
+        emit_compressed_hint(hint.as_deref());
+        match guarded {
+            Some(text) => {
+                if write_to_stdout(&text)? == StdoutStatus::PipeClosed {
                     return Ok(pipe_closed_exit());
                 }
-                (compressed_str, tier_name)
+                (text, tier_name)
             }
-            SavingsDecision::Passthrough => {
-                // The body is the text of the tool, so no hint shows next to it. The
-                // first of these three is the body: the text that the handler has, the
-                // second run of the typed command, the text of the first run.
-                let typed_run = match raw_fallback.filter(|_| raw_override.is_none()) {
-                    None => None,
-                    Some(fallback) => match fallback.resolve() {
-                        Ok(run) => Some(run),
-                        Err(error) if crate::runner::is_spawn_error(&error) => {
-                            // The reader gets another text than the one of the typed
-                            // command, so this line does not depend on the debug mode.
-                            let _ = write_line_to_stderr(&format!(
-                                "[skim] {program}: the second run, of the command that you \
-                                 typed, could not start ({error}). This is the output with \
-                                 the arguments that skim added. Run '{program}' again for \
-                                 the output of your command"
-                            ));
-                            None
-                        }
-                        Err(error) => return Err(error),
-                    },
-                };
-                // Body, stderr and exit code are always those of one run.
-                if let Some(run) = &typed_run {
-                    let source = ExitSource::Process(run.exit_code);
-                    emit_signal_notice_if_due(false, program, source);
-                    code = i32::from(source.code(false));
-                }
-                let served = raw_override
-                    .as_deref()
-                    .or(typed_run.as_ref().map(|run| run.stdout.as_str()))
-                    .unwrap_or(&output.stdout)
-                    .to_owned();
-                // The comparison measured the first run, so the row must not hold a
-                // saving against another text.
-                if raw_override.is_some() || typed_run.is_some() {
-                    served_raw = Some(served.clone());
-                }
-                match typed_run {
-                    Some(run) => {
-                        stderr_to_forward = Some(run.stderr).filter(|text| !text.is_empty());
-                        adds_line_end = false;
-                        stderr_only = None;
-                    }
-                    None if forward_stderr => {}
-                    None if served.is_empty() => stderr_to_forward = stderr_only.take(),
-                    None => {
-                        emit_hidden_warnings_if_due(
-                            program,
-                            output_format,
-                            &output.stderr,
-                            &served,
-                        );
-                    }
-                }
-                // Byte for byte: a line end that the tool did not print is no part of it.
-                // The `RawPassthrough` arm above adds one, as the streamed sink does.
-                let (tier, status) = emit_raw_passthrough_exact(&served)?;
+            None => {
+                let (s, status) = render_output(&result, output_format, program)?;
                 if status == StdoutStatus::PipeClosed {
                     return Ok(pipe_closed_exit());
                 }
-                (served, tier)
+                (s, tier_name)
             }
         }
-    } else {
-        // JSON or Passthrough(String): write normally, no guard needed.
-        emit_compressed_hint(hint.as_deref());
-        // An empty body lets the child's stderr through below, so nothing is hidden.
-        let stderr_follows = stderr_only.is_some() && result.content().trim().is_empty();
-        if !forward_stderr && !stderr_follows {
-            emit_hidden_warnings_if_due(program, output_format, &output.stderr, result.content());
-        }
-        let (s, status) = render_output(&result, output_format, program)?;
-        if status == StdoutStatus::PipeClosed {
-            return Ok(pipe_closed_exit());
-        }
-        (s, tier_name)
     };
 
-    if compressed.trim().is_empty()
-        && (effective_tier == "passthrough" || silent)
-        && stderr_to_forward.is_none()
-    {
-        stderr_to_forward = stderr_only;
+    // A parser can put both streams in its text. Then the stderr shows one time.
+    let body_holds_stderr = !forward_stderr
+        && typed_run.is_none()
+        && matches!(&result, ParseResult::Passthrough(text)
+            if *text != output.stdout && text.contains(&output.stderr));
+    let stderr_to_forward = match typed_run {
+        Some(run) => Some(run.stderr),
+        None if stands_for_stderr && !body_is_text && !forward_stderr => None,
+        None if body_holds_stderr => None,
+        None => Some(child_stderr),
     }
+    .filter(|text| !text.is_empty());
 
     // R3 — "never emptier than raw": when skim injected a format flag that
     // makes stdout empty on success (e.g. mypy --output json on a clean run),
@@ -1981,7 +1940,7 @@ where
     //
     // Synthesis fires only when all three conditions hold:
     //   1. The tool exited 0 (code == 0).
-    //   2. Nothing was written to stdout yet (compressed.trim().is_empty()).
+    //   2. Nothing was written to stdout or stderr.
     //   3. A synthesize_success_line is configured for this tool.
     //
     // `run_tool` gives no line when skim added no JSON format, so this branch is
@@ -2000,7 +1959,8 @@ where
 
     if let Some(err_text) = stderr_to_forward {
         let mut err = io::stderr().lock();
-        match write_and_flush(&mut err, &err_text, adds_line_end) {
+        // Byte for byte: no line end that the tool did not print.
+        match write_and_flush(&mut err, &err_text, false) {
             Ok(()) => {}
             Err(e) if is_broken_pipe(&e) => return Ok(pipe_closed_exit()),
             Err(e) => return Err(e.into()),
@@ -2115,7 +2075,7 @@ pub(crate) struct ToolRunConfig<'a> {
     /// Non-zero exit codes this tool's parser meaningfully compresses.
     /// See [`ParsedCommandConfig::expected_exit_codes`]. (#317)
     pub expected_exit_codes: &'a [i32],
-    /// Forward child stderr verbatim on the compressed path.
+    /// Show the stderr of the child in each case.
     /// See [`ParsedCommandConfig::forward_stderr`]. (#317)
     pub forward_stderr: bool,
     /// Skip the net-savings guard.
@@ -2191,7 +2151,7 @@ pub(crate) fn run_tool<T>(
     parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<T>,
 ) -> anyhow::Result<std::process::ExitCode>
 where
-    T: AsRef<str> + serde::Serialize,
+    T: AsRef<str> + serde::Serialize + RunView,
 {
     run_tool_inner(
         config,
@@ -2231,11 +2191,10 @@ fn should_arm_raw_fallback(
 /// [`run_tool`] for a **read-only** route whose `prepare_args` injects a
 /// content-changing flag.
 ///
-/// When the ADR-001 guard elects raw, the body is produced by re-running the
-/// user's literal argv instead of echoing the injected command's stdout
-/// (PF-024).  Nothing else changes: the extra run happens only on that branch,
-/// via [`RawFallback`], which is why this is a separate entry point rather than
-/// a `ToolRunConfig` field — the decision belongs to the *route*, not to the
+/// When the body is the text of the tool, it comes from one run of the user's
+/// literal argv instead of the injected command's stdout (PF-024).  Nothing else
+/// changes: the extra run happens only then, via [`RawFallback`], which is why
+/// this is a separate entry point rather than a `ToolRunConfig` field — the decision belongs to the *route*, not to the
 /// tool, and `gh`'s single `CONFIG` serves both read-only and non-idempotent
 /// routes.
 ///
@@ -2254,7 +2213,7 @@ pub(crate) fn run_tool_rerunnable<T>(
     parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<T>,
 ) -> anyhow::Result<std::process::ExitCode>
 where
-    T: AsRef<str> + serde::Serialize,
+    T: AsRef<str> + serde::Serialize + RunView,
 {
     run_tool_inner(
         config,
@@ -2294,7 +2253,7 @@ pub(crate) fn run_tool_inner<T>(
     route: ToolRoute,
 ) -> anyhow::Result<std::process::ExitCode>
 where
-    T: AsRef<str> + serde::Serialize,
+    T: AsRef<str> + serde::Serialize + RunView,
 {
     let rerunnable = matches!(route, ToolRoute::Rerunnable);
     let mut cmd_args = args.to_vec();
@@ -2378,7 +2337,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::canonical::BuildResult;
+    use crate::output::canonical::{BuildResult, DbResult, InfraResult, ReportsFailure};
 
     /// Concrete fn-pointer type for [`emit_json_envelope`]; named here to keep
     /// the coercion in the signature-pin test readable and to satisfy the
@@ -2656,7 +2615,7 @@ mod tests {
     }
 
     // ========================================================================
-    // raw_unless_failure_is_shown tests
+    // raw_unless_view_is_proven tests
     // ========================================================================
 
     fn build_without_errors() -> ParseResult<BuildResult> {
@@ -2673,7 +2632,7 @@ mod tests {
             ParseResult::Full(build_with_an_error(true)),
             ParseResult::Degraded(build_with_an_error(true), vec![]),
         ] {
-            let shown = raw_unless_failure_is_shown(result, true, || {
+            let shown = raw_unless_view_is_proven(result, true, || {
                 unreachable!("the summary holds each cause")
             });
             assert!(!shown.is_passthrough());
@@ -2688,7 +2647,7 @@ mod tests {
             ParseResult::Degraded(build_with_an_error(false), vec![]),
             ParseResult::Passthrough("the text that the parser chose".into()),
         ] {
-            let shown = raw_unless_failure_is_shown(result, true, || "own text".to_string());
+            let shown = raw_unless_view_is_proven(result, true, || "own text".to_string());
             assert!(shown.is_passthrough());
             assert_eq!(shown.content(), "own text");
         }
@@ -2698,32 +2657,64 @@ mod tests {
     fn a_complete_summary_without_a_failure_does_not_explain_a_failed_child() {
         let result = BuildResult::new(true, 1, 0, None, vec![]).complete_if(true);
         let shown =
-            raw_unless_failure_is_shown(ParseResult::Full(result), true, || "own text".to_string());
+            raw_unless_view_is_proven(ParseResult::Full(result), true, || "own text".to_string());
         assert_eq!(shown.content(), "own text");
     }
 
     #[test]
     fn a_failed_child_with_a_summary_without_a_failure_gives_its_own_text() {
         let result =
-            raw_unless_failure_is_shown(build_without_errors(), true, || "own text".to_string());
+            raw_unless_view_is_proven(build_without_errors(), true, || "own text".to_string());
         assert!(result.is_passthrough());
         assert_eq!(result.content(), "own text");
     }
 
     #[test]
-    fn a_child_that_passed_keeps_its_summary() {
-        let result = raw_unless_failure_is_shown(build_without_errors(), false, || {
-            unreachable!("a run that passes needs no own text")
+    fn a_child_that_passed_keeps_its_proven_summary() {
+        let proven = BuildResult::new(true, 1, 0, None, vec![]).complete_if(true);
+        let result = raw_unless_view_is_proven(ParseResult::Full(proven), false, || {
+            unreachable!("a proven view of a run that passed goes out")
         });
         assert!(result.is_full());
         assert_eq!(result.content(), "OK warnings: 1 errors: 0");
     }
 
     #[test]
+    fn a_child_that_passed_with_an_unproven_summary_gives_its_own_text() {
+        let infra = InfraResult::new("docker".into(), "ps".into(), "1".into(), vec![]);
+        let db = DbResult::new("psql".into(), "q".into(), vec![], vec![], 0);
+        for shown in [
+            raw_unless_view_is_proven(build_without_errors(), false, || "own text".into())
+                .content()
+                .to_string(),
+            raw_unless_view_is_proven(ParseResult::Full(infra), false, || "own text".into())
+                .content()
+                .to_string(),
+            raw_unless_view_is_proven(ParseResult::Degraded(db, vec![]), false, || {
+                "own text".into()
+            })
+            .content()
+            .to_string(),
+        ] {
+            assert_eq!(shown, "own text");
+        }
+    }
+
+    #[test]
+    fn a_proven_infra_view_also_explains_a_failed_child() {
+        let infra = InfraResult::new("gh".into(), "pr checks".into(), "1 fail".into(), vec![])
+            .complete_if(true);
+        let shown = raw_unless_view_is_proven(ParseResult::Full(infra), true, || {
+            unreachable!("the view is proven")
+        });
+        assert!(shown.is_full());
+    }
+
+    #[test]
     fn a_child_that_passed_with_a_summary_of_a_failed_run_gives_its_own_text() {
         for errors in [0, 1] {
             let failed = ParseResult::Full(BuildResult::new(false, 0, errors, None, vec![]));
-            let result = raw_unless_failure_is_shown(failed, false, || "own text".to_string());
+            let result = raw_unless_view_is_proven(failed, false, || "own text".to_string());
             assert!(result.is_passthrough(), "errors: {errors}");
         }
     }

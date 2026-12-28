@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::execution::{ExitSource, knows_fields, raw_unless_failure_is_shown};
+use crate::cmd::execution::{ExitSource, knows_fields, raw_unless_view_is_proven};
 use crate::cmd::{OutputFormat, ParsedCommandConfig, run_parsed_command_with_exit};
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
@@ -156,7 +156,7 @@ pub(crate) fn run(
             let parsed = parse_impl(output, is_nextest);
             let failed =
                 source.failed(|| piped_text_failed(&parsed, TestKind::Cargo, &output.stdout));
-            let shown = raw_unless_failure_is_shown(parsed, failed, || output.stdout.clone());
+            let shown = raw_unless_view_is_proven(parsed, failed, || output.stdout.clone());
             (shown, failed)
         },
     )

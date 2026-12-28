@@ -13,7 +13,7 @@ use regex::Regex;
 
 use crate::cmd::execution::{
     ExitSource, OutputFormat, StdoutStatus, emit_raw_passthrough_exact, emit_signal_notice_if_due,
-    hidden_warnings_notice, pipe_closed_exit, raw_unless_failure_is_shown, stream_passthrough_raw,
+    hidden_warnings_notice, pipe_closed_exit, raw_unless_view_is_proven, stream_passthrough_raw,
     write_to_stderr,
 };
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
@@ -105,7 +105,7 @@ pub(crate) fn run(
 
     // A package that does not compile has no test, so the counts alone read as
     // a success.
-    let mut result = raw_unless_failure_is_shown(parsed, failed, || raw.to_string());
+    let mut result = raw_unless_view_is_proven(parsed, failed, || raw.to_string());
     let coverage = match &events {
         _ if failed => String::new(),
         Some(run) => coverage_lines(&run.text, run.folder_coverage.as_deref()),

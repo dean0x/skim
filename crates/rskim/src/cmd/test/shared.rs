@@ -20,7 +20,7 @@ use regex::Regex;
 use crate::cmd::execution::{
     ExitSource, OutputFormat, SavingsDecision, StdoutStatus, adds_json_format,
     emit_raw_passthrough_exact, emit_signal_notice_if_due, hidden_warnings_notice, is_npm_header,
-    pipe_closed_exit, raw_unless_failure_is_shown, savings_decision, stream_passthrough_raw,
+    pipe_closed_exit, raw_unless_view_is_proven, savings_decision, stream_passthrough_raw,
     write_line_to_stderr, write_line_to_stdout, write_to_stderr, write_to_stdout,
 };
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
@@ -178,7 +178,7 @@ where
     };
     let failed = exit_source.failed(|| piped_text_failed(&parsed, config.kind, &raw_output));
     let code = exit_source.code(failed);
-    let mut result = raw_unless_failure_is_shown(parsed, failed, || raw_output.clone());
+    let mut result = raw_unless_view_is_proven(parsed, failed, || raw_output.clone());
 
     let view = match &result {
         ParseResult::Full(summary) | ParseResult::Degraded(summary, _) => {

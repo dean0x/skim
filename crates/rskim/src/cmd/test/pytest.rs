@@ -26,7 +26,7 @@ use regex::Regex;
 
 use crate::cmd::execution::{
     ExitSource, StdoutStatus, emit_signal_notice_if_due, pipe_closed_exit,
-    raw_unless_failure_is_shown, stream_passthrough_raw, write_to_stderr, write_to_stdout,
+    raw_unless_view_is_proven, stream_passthrough_raw, write_to_stderr, write_to_stdout,
 };
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
@@ -99,7 +99,7 @@ pub(crate) fn run(
     let failed = exit_source.failed(|| {
         parsed.is_passthrough() || piped_text_failed(&parsed, TestKind::Pytest, &cleaned)
     });
-    let mut result = raw_unless_failure_is_shown(parsed, failed, || cleaned.clone());
+    let mut result = raw_unless_view_is_proven(parsed, failed, || cleaned.clone());
 
     let code = exit_source.code(failed);
     let hint = failed.then(|| crate::output::compressed_output_hint(code.into()));

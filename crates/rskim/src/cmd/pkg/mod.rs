@@ -11,7 +11,7 @@ mod yarn;
 
 use std::process::ExitCode;
 
-use crate::cmd::execution::{parser_input, raw_unless_failure_is_shown};
+use crate::cmd::execution::{parser_input, raw_unless_view_is_proven};
 use crate::output::ParseResult;
 use crate::output::canonical::ReportsFailure;
 use crate::runner::CommandOutput;
@@ -151,7 +151,7 @@ where
                 return ParseResult::Passthrough(output.stdout.clone());
             }
             let parsed = parse_fn(&parser_input(output));
-            raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
+            raw_unless_view_is_proven(parsed, output.exit_code != Some(0), || {
                 output.stdout.clone()
             })
         },

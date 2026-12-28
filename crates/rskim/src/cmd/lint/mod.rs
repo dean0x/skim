@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use super::execution::{
     ExitSource, ToolRoute, adds_json_format, own_failure_text, parser_input,
-    raw_unless_failure_is_shown, run_tool_inner,
+    raw_unless_view_is_proven, run_tool_inner,
 };
 use super::{RunContext, ToolRunConfig, extract_show_stats};
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure};
@@ -105,7 +105,7 @@ fn run_linter_on(
         } else {
             parsed
         };
-        let shown = raw_unless_failure_is_shown(parsed, failed, || {
+        let shown = raw_unless_view_is_proven(parsed, failed, || {
             if gives_reason && (clean || no_files) {
                 String::new()
             } else {

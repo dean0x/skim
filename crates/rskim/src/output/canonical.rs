@@ -20,8 +20,9 @@ pub(crate) trait ReportsFailure {
         false
     }
 
-    /// Whether the parser proved that the summary holds each cause of a failure
-    /// that the tool printed on stdout. The default is `false`.
+    /// Whether the parser proved that it knows each line (or field) of stdout that
+    /// the view leaves out, and that none of them tells a thing that the reader can
+    /// act on. The default is `false`: then the run gives the text of the tool.
     fn is_complete(&self) -> bool;
 
     /// Set [`ReportsFailure::is_complete`]. The proof is positive evidence, for
@@ -29,6 +30,65 @@ pub(crate) trait ReportsFailure {
     /// search for bad words is no proof.
     #[must_use]
     fn complete_if(self, proof: bool) -> Self;
+
+    /// Whether the parser read the stderr of the run and knows each line of it,
+    /// with the same proof as [`ReportsFailure::is_complete`]. The default is
+    /// `false`: then the stderr shows next to the view.
+    fn knows_stderr(&self) -> bool {
+        false
+    }
+}
+
+/// What the shared runner asks about a view before it serves it.
+///
+/// Each [`ReportsFailure`] summary answers with its proof. A type with no proof
+/// of its own says below who checks its views.
+pub(crate) trait RunView {
+    /// Whether this view can go out in place of the stdout of the tool.
+    ///
+    /// A run that passed needs a proven view that does not read as a failed run. A
+    /// failed run needs a proven view that also shows a failure.
+    fn may_replace_raw(&self, failed: bool) -> bool;
+
+    /// Whether a view of a passed run goes out without the stderr of the tool.
+    fn stands_for_stderr(&self) -> bool;
+}
+
+impl<T: ReportsFailure> RunView for T {
+    fn may_replace_raw(&self, failed: bool) -> bool {
+        if failed {
+            self.reports_failure() && self.is_complete()
+        } else {
+            self.is_complete() && !self.reads_as_failed_run()
+        }
+    }
+
+    fn stands_for_stderr(&self) -> bool {
+        self.knows_stderr()
+    }
+}
+
+/// A file handler decides alone: it returns `RawPassthrough` for the text of the
+/// tool. The view of `env` masks credentials, so it never gives way to raw.
+impl RunView for FileResult {
+    fn may_replace_raw(&self, _failed: bool) -> bool {
+        true
+    }
+
+    fn stands_for_stderr(&self) -> bool {
+        false
+    }
+}
+
+/// `npm run` gives text: it checks the typed result of its program first.
+impl RunView for String {
+    fn may_replace_raw(&self, _failed: bool) -> bool {
+        true
+    }
+
+    fn stands_for_stderr(&self) -> bool {
+        false
+    }
 }
 
 // ============================================================================
@@ -971,8 +1031,28 @@ pub(crate) struct InfraResult {
     pub(crate) operation: String,
     pub(crate) summary: String,
     pub(crate) items: Vec<InfraItem>,
+    /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
+    #[serde(skip)]
+    complete: bool,
     #[serde(default, skip_serializing)]
     rendered: String,
+}
+
+/// An infrastructure view has no failure count of its own. A proven view holds each
+/// line that can tell a cause, so the proof covers a failed run too.
+impl ReportsFailure for InfraResult {
+    fn reports_failure(&self) -> bool {
+        self.complete
+    }
+
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    fn complete_if(mut self, proof: bool) -> Self {
+        self.complete = proof;
+        self
+    }
 }
 
 /// A single key-value item within an infrastructure result
@@ -995,6 +1075,7 @@ impl InfraResult {
             operation,
             summary,
             items,
+            complete: false,
             rendered,
         }
     }
@@ -1045,8 +1126,27 @@ pub(crate) struct DbResult {
     pub(crate) columns: Vec<String>,
     pub(crate) rows: Vec<Vec<String>>,
     pub(crate) row_count: usize,
+    /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
+    #[serde(skip)]
+    complete: bool,
     #[serde(default, skip_serializing)]
     rendered: String,
+}
+
+/// As for [`InfraResult`]: a proven view holds each line that can tell a cause.
+impl ReportsFailure for DbResult {
+    fn reports_failure(&self) -> bool {
+        self.complete
+    }
+
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    fn complete_if(mut self, proof: bool) -> Self {
+        self.complete = proof;
+        self
+    }
 }
 
 impl DbResult {
@@ -1064,6 +1164,7 @@ impl DbResult {
             columns,
             rows,
             row_count,
+            complete: false,
             rendered,
         }
     }
@@ -2201,6 +2302,13 @@ mod tests {
             duration_ms: None,
         };
         check(TestResult::new(summary, vec![]));
+        check(InfraResult::new(
+            "docker".into(),
+            "ps".into(),
+            "1".into(),
+            vec![],
+        ));
+        check(DbResult::new("psql".into(), "q".into(), vec![], vec![], 0));
         check(BuildResult::new(false, 0, 1, None, vec![]));
         check(LintResult::new("eslint".into(), 1, 0, vec![]));
         check(PkgResult::new(
@@ -2347,6 +2455,7 @@ mod tests {
             operation: "GET".to_string(),
             summary: "200 OK".to_string(),
             items: vec![],
+            complete: false,
             rendered: String::new(),
         };
         assert_eq!(result.as_ref(), "");
@@ -2456,6 +2565,7 @@ mod tests {
             columns: vec!["n".to_string()],
             rows: vec![vec!["42".to_string()]],
             row_count: 1,
+            complete: false,
             rendered: String::new(),
         };
         assert_eq!(result.as_ref(), "");
