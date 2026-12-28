@@ -7,8 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**After the upgrade, run `skim init` again.** It updates the search guidance for your agent.
-Use the same `--agent` and `--project` options as the first time.
+## [3.18.0] - 2026-12-28
+
+A `skim search` for several words now also reads the comment above a definition, and the docstring in Python.
+So it can find a definition whose name does not hold the words. Markdown results name their section.
+
+**After the upgrade, run `skim init` again.** It updates the hook and the search guidance for your agent.
+Use the same `--agent` and `--project` options as the first time. Until you do this, `skim doctor` reports the old hook with exit code 1.
+
+**Read this before you upgrade:**
+
+- **Answers to searches with several words are longer on most repositories.** The sizes are below.
+- **The JSON of `skim search` has more fields.** `definition` can now name a Markdown heading, not only code. A script that reads it must handle this.
 
 ### Changed
 
