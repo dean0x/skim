@@ -431,30 +431,32 @@ fn a_dry_run_with_an_old_codex_hook_writes_nothing() {
 }
 
 #[test]
-fn old_codex_allow_rules_in_the_default_folder_go_after_a_move() {
+fn uninstall_removes_the_codex_allow_rules_in_the_default_folder() {
     let vars = [("CODEX_HOME", "custom")];
-    for args in [&["init"][..], &["init", "--uninstall", "--yes"]] {
-        let sandbox = Sandbox::new();
-        sandbox.mkdir("custom");
-        sandbox.write_codex_rules(".codex");
+    let sandbox = Sandbox::new();
+    sandbox.mkdir("custom");
+    sandbox.write_codex_rules(".codex");
 
-        let before = sandbox.files();
-        let mut dry_run = args.to_vec();
-        dry_run.push("--dry-run");
-        let stdout = sandbox.succeeds(&vars, &dry_run);
-        assert!(stdout.contains("skim.rules"), "{dry_run:?}: {stdout}");
-        assert!(sandbox.files() == before, "a dry run changed a file");
+    let before = sandbox.files();
+    let stdout = sandbox.succeeds(&vars, &["init", "--uninstall", "--yes", "--dry-run"]);
+    assert!(stdout.contains("skim.rules"), "{stdout}");
+    assert!(sandbox.files() == before, "a dry run changed a file");
 
-        sandbox.succeeds(&vars, args);
-        assert!(
-            !sandbox.path(".codex/rules/skim.rules").exists(),
-            "{args:?}"
-        );
-        assert!(
-            !sandbox.path(".codex/skim-permissions.json").exists(),
-            "{args:?}"
-        );
-    }
+    sandbox.succeeds(&vars, &["init", "--uninstall", "--yes"]);
+    assert!(!sandbox.path(".codex/rules/skim.rules").exists());
+    assert!(!sandbox.path(".codex/skim-permissions.json").exists());
+}
+
+#[test]
+fn init_leaves_the_codex_allow_rules_in_the_default_folder() {
+    let sandbox = Sandbox::new();
+    sandbox.mkdir("custom");
+    sandbox.write_codex_rules(".codex");
+    let rules = sandbox.read(".codex/rules/skim.rules");
+
+    sandbox.succeeds(&[("CODEX_HOME", "custom")], &["init"]);
+    assert_eq!(sandbox.read(".codex/rules/skim.rules"), rules);
+    assert!(sandbox.path(".codex/skim-permissions.json").exists());
 }
 
 #[test]

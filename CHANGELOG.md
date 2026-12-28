@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Copilot uses `~/.copilot`, and Crush uses `~/.config/crush/CRUSH.md` by default.
 - Cursor gets a home rule. Codex uses `AGENTS.md` without a hook. Run `skim init` to refresh both setups.
 - If a variable moves an agent folder, `skim init --uninstall` also removes the skim guide and allow entries
-  from the default folder. `skim init` removes the Codex and Copilot allow entries there.
+  from the default folder. `skim init` removes only the old Copilot allow entries there.
 - The guide for agents without a command hook shows how to run tests, builds, and linters with `skim <tool>`.
 - If skim cannot save the count of a run for `skim stats`, it now says so on stderr, with the cause and the database path.
   Before, it said nothing. The line shows at most once a day for each database path, or on each run if the temp folder is read-only too. A usual cause is an agent sandbox with a read-only cache folder.

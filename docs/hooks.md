@@ -91,7 +91,7 @@ Use `--dry-run` to see the changes without a write.
 `skim init --uninstall` lists the changes, including old setup files, and asks once for the whole run.
 If a variable moves an agent folder, uninstall also removes the skim guide and allow entries from the default folder.
 It keeps a guide that another agent reads, and allow entries that do not match the record of skim.
-`skim init` removes only the old allow entries of Codex and Copilot there, and leaves the guide.
+`skim init` removes only the old Copilot allow entries there, and leaves the guide and the Codex allow entries.
 Use `--yes` to skip that question.
 
 ## Check the installation (`skim doctor`)

@@ -326,7 +326,9 @@ fn retired_hooks(
                 }
                 run.add(clean_old_copilot_permissions(env, output));
             }
-            AgentKind::CodexCli if !flags.project => {
+            // Another shell can use Codex without the variable, so only an
+            // uninstall removes rules from the default folder.
+            AgentKind::CodexCli if !flags.project && flags.uninstall => {
                 run.add(clean_unused_codex_permissions(env, output));
             }
             AgentKind::GeminiCli if !flags.project && flags.uninstall => {
