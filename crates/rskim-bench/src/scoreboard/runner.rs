@@ -56,6 +56,9 @@ const CONCEPT_TOKEN_BUDGET: u32 = 1500;
 /// (`skim_sandboxed_with_bin`) plus debug output, analytics and session
 /// attribution, for determinism.
 const REMOVED_SKIM_ENV: &[&str] = &[
+    "CURSOR_CONFIG_DIR",
+    "KIRO_HOME",
+    "CLINE_DIR",
     "SKIM_REWRITTEN_FROM",
     "SKIM_PASSTHROUGH",
     "SKIM_HOOK_VERSION",
@@ -99,10 +102,10 @@ impl SkimSandbox {
         cmd.env("CLAUDE_CONFIG_DIR", home.join(".claude"))
             .env("SKIM_CACHE_DIR", home.join(".cache").join("skim"))
             .env("SKIM_WRAPPERS_DIR", home.join(".skim").join("bin"))
-            .env("GEMINI_CONFIG_DIR", home.join(".gemini"))
-            .env("COPILOT_CONFIG_DIR", home.join(".copilot"))
+            .env("GEMINI_CLI_HOME", home)
+            .env("COPILOT_HOME", home.join(".copilot"))
             .env("CODEX_HOME", home.join(".codex"))
-            .env("CRUSH_CONFIG_DIR", home.join(".crush"))
+            .env("CRUSH_GLOBAL_CONFIG", home.join(".config/crush"))
             .env("SKIM_DISABLE_ANALYTICS", "1")
             .env("NO_COLOR", "1");
         for var in REMOVED_SKIM_ENV {

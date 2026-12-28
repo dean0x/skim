@@ -198,9 +198,9 @@ mod tests {
                 &[
                     "CLAUDE_CONFIG_DIR",
                     "CODEX_HOME",
-                    "COPILOT_CONFIG_DIR",
-                    "CRUSH_CONFIG_DIR",
-                    "GEMINI_CONFIG_DIR",
+                    "COPILOT_HOME",
+                    "CRUSH_GLOBAL_CONFIG",
+                    "GEMINI_CLI_HOME",
                     "SKIM_CACHE_DIR",
                     "SKIM_DISABLE_ANALYTICS",
                     "SKIM_WRAPPERS_DIR",

@@ -48,8 +48,8 @@ RES=$S/results.tsv; : > "$RES"
 SKIM_ENV=(SKIM_CACHE_DIR="$S/cache" SKIM_ANALYTICS_DB="$S/cache/analytics.db" SKIM_DISABLE_ANALYTICS=1
   SKIM_WRAPPERS_DIR="$S/wrappers" PATH="$S/bin:$PATH")
 AGENT_ENV=(HOME="$S/home" CLAUDE_CONFIG_DIR="$S/global" CURSOR_CONFIG_DIR="$S/cursor"
-  GEMINI_CONFIG_DIR="$S/gemini" COPILOT_CONFIG_DIR="$S/copilot" CODEX_CONFIG_DIR="$S/codex"
-  CODEX_HOME="$S/codex" CRUSH_CONFIG_DIR="$S/crush" TMPDIR="$S/tmp")
+  GEMINI_CLI_HOME="$S" COPILOT_HOME="$S/copilot" KIRO_HOME= CLINE_DIR=
+  CODEX_HOME="$S/codex" CRUSH_GLOBAL_CONFIG="$S/crush" TMPDIR="$S/tmp")
 # The real paths init writes when a redirect fails. Checked by mtime only; never read or listed.
 RH=$HOME RC=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 WATCH=("$RC/settings.json" "$RC/settings.local.json" "$RC/hooks" "$RC/CLAUDE.md" "$RH/.skim" "$RH/.skim/bin")
