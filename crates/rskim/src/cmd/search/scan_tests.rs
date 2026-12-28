@@ -2052,6 +2052,67 @@ fn budgeted_scan(tree: &Tree, query: &ScanQuery, limits: Limits) -> ScanOutput {
     count_definition(tree, &config).label()
 }
 
+fn word_tail_tree() -> Tree {
+    let tree = Tree::new();
+    for i in 0..5 {
+        tree.write(
+            &format!("alpha_head_{i}.rs"),
+            "// alpha beta\n// alpha beta\n// alpha beta\nfn alpha_beta() {}\n",
+        );
+    }
+    tree.write("alpha_sparse.rs", "fn alpha_beta() {}\n");
+    tree.write("dense.rs", "// alpha beta\nfn alpha_beta() {}\n");
+    tree
+}
+
+#[test]
+fn the_word_tail_lists_the_dense_file_first_but_parses_the_sparse_file() {
+    let tree = word_tail_tree();
+    let query = words(&["alpha", "beta"]);
+    let limits = Limits {
+        parse_files: 6,
+        ..Limits::default()
+    };
+    let out = budgeted_scan(&tree, &query, limits);
+
+    assert_eq!(out.budget_definitions.sites.len(), 6);
+    assert_eq!(file(&out, "alpha_sparse.rs").unlabelled, None);
+    assert_eq!(file(&out, "dense.rs").unlabelled, Some(Unlabelled::Budget));
+    let rendered = render(
+        &Report {
+            query: &QueryInfo {
+                text: "alpha beta".into(),
+                words: query.words.clone(),
+                mode: MatchMode::Words,
+                ignore_case: false,
+            },
+            scan: &out,
+            layout: Layout::default(),
+            duration_ms: 0,
+        },
+        Format::Json,
+    );
+    let value: serde_json::Value = serde_json::from_str(&rendered.stdout).unwrap();
+    assert_eq!(value["files"][5]["path"], "dense.rs");
+    assert_eq!(value["files"][6]["path"], "alpha_sparse.rs");
+}
+
+#[test]
+fn budgeted_sites_follow_the_word_tail_order_once_both_files_are_parsed() {
+    let tree = word_tail_tree();
+    let limits = Limits {
+        parse_files: 7,
+        ..Limits::default()
+    };
+    let out = budgeted_scan(&tree, &words(&["alpha", "beta"]), limits);
+
+    let tail: Vec<_> = out.budget_definitions.sites[5..]
+        .iter()
+        .map(|site| site.path.as_path())
+        .collect();
+    assert_eq!(tail, [Path::new("dense.rs"), Path::new("alpha_sparse.rs")]);
+}
+
 #[test]
 fn budgeted_sites_find_the_highest_score_before_either_site_cap() {
     let tree = Tree::new();

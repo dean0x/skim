@@ -44,7 +44,7 @@ use serde_json::{Map, Value, json};
 
 use super::rank::{
     FALLBACK_MIN_FILES, FilePrior, LabelledInput, Ranked, WORD_VIEW_BEST_LINES,
-    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_labelled, rank_words,
+    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_labelled, rank_word_view,
 };
 use super::roles::{BestDeclaration, Role, Unlabelled, WordDeclaration};
 use super::scan::{
@@ -777,7 +777,7 @@ fn ranked_files(report: &Report<'_>) -> Vec<Ranked> {
                 .collect();
             rank_labelled(&inputs)
         }
-        View::Words => rank_words(&word_inputs(files)),
+        View::Words => rank_word_view(&word_inputs(files)),
     }
 }
 

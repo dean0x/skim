@@ -49,7 +49,7 @@ use rskim_core::{Declaration, Language};
 use super::matcher::{Matcher, name_holds_word};
 use super::rank::{
     FilePrior, LabelledInput, WORD_VIEW_BEST_LINES, WordInput, file_name_hit, file_prior,
-    rank_labelled, rank_words,
+    rank_labelled, rank_word_view, rank_words,
 };
 use super::roles::{
     BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts,
@@ -846,6 +846,8 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
                     name_hit: m.name_hit,
                 })
                 .collect();
+            // Keep the base parse order so the word-view tail cannot change
+            // which files get labels under the parse budget.
             order = rank_words(&inputs).into_iter().map(|r| r.index).collect();
             Select::BestWords
         }
@@ -1366,7 +1368,7 @@ fn merge_budget_definitions(
     // Use the rank of the complete view, before page selection. File prior
     // comes first for bodies, even when a word view ranks a non-source file higher.
     let ranked = match config.query.plan {
-        QueryPlan::Words(_) => rank_words(
+        QueryPlan::Words(_) => rank_word_view(
             &files
                 .iter()
                 .map(|file| WordInput {
