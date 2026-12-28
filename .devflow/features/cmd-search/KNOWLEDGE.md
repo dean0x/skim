@@ -347,13 +347,11 @@ Python functions; Go functions and methods; and function or method kinds in othe
 of the name and its comment evidence. Require at least two. For ties, `best_word_declaration` prefers more name words,
 then the first name by byte position. `doc_words` keeps comment-only words in the order and spelling of the query.
 `word_definition_kind` excludes fields, enum variants, modules and namespaces. Types and top-level constants can count.
-A comment cannot make a new declaration. The core scan misses TypeScript namespace names, the tested SQL table and
-function forms, C and C++ functions, Python variables and Go type aliases.
+The core scan misses TypeScript namespace names, the tested SQL table and function forms, C and C++ functions, Python variables and Go type aliases. The word view adds a C or C++ function site only when the comment adds a query word. The site has a compound body and a name from the bounded declarator walk. The site does not change hit roles, name-only matches or file rank. A return type, prototype or other type use with no body gets no comment evidence from the enclosing function or declaration.
 
-`doc_comment::word_masks` walks the existing tree once. It takes touching comment rows that start before code and end
-at the definition's syntax anchor. The outermost eligible wrapper sets the anchor. Attributes and decorators continue
-a group, even on the definition row. A later comment on the same row gives no words but keeps the group. Blank rows outside a comment, other code and Rust inner doc comments break it.
-A Go group does not pass its outer comment to its members. A wrapper can pass evidence to its first child at the same byte.
+`doc_comment::word_masks` walks the existing tree. It takes touching comment rows that start before code and end at the syntax anchor. Attributes and decorators continue a group, even on the definition row. A bounded declaration prefix scan also reads comments after annotations in Java, Kotlin, JavaScript and TypeScript. It does not read the body. A later comment on the same row gives no words but keeps the group. Blank rows outside a comment, other code and Rust inner doc comments break it.
+
+A wrapper can pass evidence to its first child at the same byte. Explicit wrappers include exports, C aggregate typedefs, C++ templates and Ruby method modifiers. A JavaScript or TypeScript variable uses the list comment only if no comment touches the variable. A Go group does not pass its outer comment to its members.
 `LINT_ORDERS` rows give no evidence. `MAX_COMMENT_LINES` and `MAX_COMMENT_BYTES` bound the text before `word_mask` tests
 whole name tokens without regard to ASCII case. A byte cut drops the incomplete word.
 

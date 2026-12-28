@@ -40,7 +40,7 @@ use tree_sitter::{Node, Tree, TreeCursor};
 use crate::output::counted_form;
 
 use super::classifier::{classify_data_format, classify_tree};
-use super::doc_comment::{word_mask, word_masks};
+use super::doc_comment::{CommentedFunction, word_mask, word_masks};
 use super::field::SearchField;
 use super::scan::{MAX_NAME_BYTES, clip_line};
 
@@ -291,7 +291,7 @@ enum WordViewSource<'a> {
 }
 
 pub(super) struct WordDefinition<'a> {
-    pub(super) declaration: &'a Declaration,
+    pub(super) declaration: Cow<'a, Declaration>,
     name_mask: u16,
     comment_mask: u16,
 }
@@ -300,7 +300,7 @@ impl<'a> WordDefinition<'a> {
     /// A whole-identifier match has one name word and no comment evidence.
     pub(super) fn exact(declaration: &'a Declaration) -> Self {
         Self {
-            declaration,
+            declaration: Cow::Borrowed(declaration),
             name_mask: 1,
             comment_mask: 0,
         }
@@ -330,6 +330,72 @@ impl<'a> WordDefinition<'a> {
 }
 
 impl<'a> WordDefinitions<'a> {
+    fn collect_code_matches(
+        &mut self,
+        decls: &'a [Declaration],
+        comment_masks: &[u16],
+        max_name_bytes: usize,
+    ) {
+        for (index, decl) in decls.iter().enumerate() {
+            if !word_definition_kind(decl) {
+                continue;
+            }
+            if decl.name.len() > max_name_bytes {
+                self.long_names += 1;
+                continue;
+            }
+            if self.distinct_words.len() < 2 {
+                continue;
+            }
+            let candidate = WordDefinition {
+                declaration: Cow::Borrowed(decl),
+                name_mask: word_mask(&self.distinct_words, &decl.name),
+                comment_mask: comment_masks.get(index).copied().unwrap_or_default(),
+            };
+            let (total, name) = candidate.score();
+            if total >= 2 {
+                self.best_name_count = self.best_name_count.max(if name >= 2 { name } else { 0 });
+                self.matches.push(candidate);
+            }
+        }
+    }
+
+    /// C declarators supplement only the comment answer, not the file rank or name view.
+    fn add_commented_function(
+        &mut self,
+        source: &str,
+        function: CommentedFunction<'_>,
+        max_name_bytes: usize,
+    ) {
+        let name_bytes = function.name.byte_range();
+        let Some(name) = source.get(name_bytes.clone()) else {
+            return;
+        };
+        if name.len() > max_name_bytes {
+            self.long_names += 1;
+            return;
+        }
+        let name_mask = word_mask(&self.distinct_words, name);
+        if (function.mask | name_mask).count_ones() < 2 || function.mask & !name_mask == 0 {
+            return;
+        }
+        let node = function.node;
+        self.matches.push(WordDefinition {
+            declaration: Cow::Owned(Declaration {
+                name: name.to_owned(),
+                kind: node.kind(),
+                name_bytes,
+                first_row: node.start_position().row,
+                last_row: node.end_position().row,
+                container: None,
+                byte_range: node.byte_range(),
+                scope: None,
+            }),
+            name_mask,
+            comment_mask: function.mask,
+        });
+    }
+
     /// Headings only supply a word-view site, not rank or body evidence.
     fn for_headings(headings: &'a [Declaration], words: &[&str], max_name_bytes: usize) -> Self {
         let mut best: Option<(&Declaration, u32)> = None;
@@ -392,7 +458,7 @@ impl<'a> WordDefinitions<'a> {
                 candidate.declaration.name_bytes.start,
             )
         })?;
-        let decl = best.declaration;
+        let decl = best.declaration.as_ref();
         let point = node_at(tree, decl.name_bytes.start)?.start_position();
         Some(BestDeclaration {
             site: WordDeclaration {
@@ -984,36 +1050,17 @@ impl Labels {
         } else {
             SearchField::Comment
         };
-        let comment_masks = if result.distinct_words.len() >= 2
-            && decls.iter().any(eligible)
-            && fields.iter().any(|(_, field)| *field == evidence_field)
-        {
-            word_masks(tree, source, *lang, decls, &result.distinct_words, eligible)
-        } else {
-            Vec::new()
-        };
-        for (index, decl) in decls.iter().enumerate() {
-            if !word_definition_kind(decl) {
-                continue;
-            }
-            if decl.name.len() > max_name_bytes {
-                result.long_names += 1;
-                continue;
-            }
-            if result.distinct_words.len() < 2 {
-                continue;
-            }
-            let candidate = WordDefinition {
-                declaration: decl,
-                name_mask: word_mask(&result.distinct_words, &decl.name),
-                comment_mask: comment_masks.get(index).copied().unwrap_or_default(),
-            };
-            let (d, a) = candidate.score();
-            if d >= 2 {
-                if a >= 2 {
-                    result.best_name_count = result.best_name_count.max(a);
-                }
-                result.matches.push(candidate);
+        let evidence = (result.distinct_words.len() >= 2
+            && (matches!(lang, Language::C | Language::Cpp) || decls.iter().any(eligible))
+            && fields.iter().any(|(_, field)| *field == evidence_field))
+        .then(|| word_masks(tree, source, *lang, decls, &result.distinct_words, eligible));
+        let comment_masks = evidence
+            .as_ref()
+            .map_or(&[][..], |evidence| evidence.masks.as_slice());
+        result.collect_code_matches(decls, comment_masks, max_name_bytes);
+        if let Some(evidence) = evidence {
+            for function in evidence.c_functions {
+                result.add_commented_function(source, function, max_name_bytes);
             }
         }
         result

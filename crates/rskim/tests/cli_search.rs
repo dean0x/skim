@@ -80,6 +80,27 @@ fn a_search_budget_can_print_two_bodies_and_keep_call_marks() {
 }
 
 #[test]
+fn a_c_family_doc_comment_points_to_the_function_and_prints_its_body() {
+    let repo = SearchRepo::new();
+    for (path, value) in [("finder.c", "0"), ("finder.cpp", "nullptr")] {
+        repo.write(
+            path,
+            format!("// fetch data\nstruct Entry *finder(int id) {{\n    return {value};\n}}\n"),
+        );
+        let plain = repo.search(&["fetch data", "-g", path]);
+        let body = repo.search(&["fetch data", "-g", path, "--def", "--tokens", "500"]);
+        assert!(
+            plain
+                .stdout
+                .contains(&format!("def {path}:2-4: finder, doc: fetch, data")),
+            "{}",
+            plain.stdout
+        );
+        assert!(body.stdout.contains(&format!("def {path}:2-4: doc: fetch, data\nstruct Entry *finder(int id) {{\n    return {value};\n}}")), "{}", body.stdout);
+    }
+}
+
+#[test]
 fn a_search_budget_with_no_qualifying_body_keeps_the_usual_view() {
     let repo = SearchRepo::new();
     repo.write("a.rs", "fn lamp() {} // north\n");

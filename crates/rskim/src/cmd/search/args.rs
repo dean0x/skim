@@ -797,8 +797,8 @@ The PATTERN is a literal. It gives one of two views.
                        In Python, only the docstring supplies words apart from the name.
                        If its name line is not listed, a pointer shows it: def PATH:FIRST-LAST: NAME
                        If only the comment holds a word, the pointer lists it after doc:.
-                       Fields, enum variants, modules, C and C++ functions, Python variables
-                       and Go type aliases do not count.
+                       Fields, enum variants, modules, Python variables and Go type aliases
+                       do not count. C and C++ function sites require comment evidence.
                        The called-definitions block lists, by name, callable definitions
                        that listed source files call when the name holds a query word.
                        It uses only files already parsed and skips definitions in listed files.

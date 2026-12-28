@@ -3453,6 +3453,355 @@ fn comment_selection_anchors_to_syntax_wrappers() {
 }
 
 #[test]
+fn comment_selection_pins_javascript_and_typescript_wrappers() {
+    use Language::{JavaScript as Js, TypeScript as Ts};
+    for (lang, ext, source, expected) in [
+        (
+            Js,
+            "js",
+            "// fetch data\nexport const run = () => {};",
+            Some("run"),
+        ),
+        (Js, "js", "// fetch data\nvar run = () => {};", Some("run")),
+        (
+            Js,
+            "js",
+            "// fetch data\nexport default class run {}",
+            Some("run"),
+        ),
+        (
+            Js,
+            "js",
+            "@dec\n// fetch data\nexport class run {}",
+            Some("run"),
+        ),
+        (
+            Js,
+            "js",
+            "// fetch data\nexport function* run() {}",
+            Some("run"),
+        ),
+        (
+            Ts,
+            "ts",
+            "// fetch data\nexport interface run { a: number }",
+            Some("run"),
+        ),
+        (
+            Ts,
+            "ts",
+            "// fetch data\nexport type run = number;",
+            Some("run"),
+        ),
+        (
+            Ts,
+            "ts",
+            "// fetch data\nexport enum run { A }",
+            Some("run"),
+        ),
+        (
+            Ts,
+            "ts",
+            "// fetch data\n@Component({})\nexport class run {}",
+            Some("run"),
+        ),
+        (
+            Ts,
+            "tsx",
+            "// fetch data\nexport const run = () => <span>ok</span>;",
+            Some("run"),
+        ),
+        (
+            Js,
+            "js",
+            "// fetch data\nmodule.exports = function run() {};",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            comment_winner(source, lang, ext, DOC_QUERY).as_deref(),
+            expected,
+            "{source}"
+        );
+        if ext == "tsx" {
+            let labels = Labels::new(source, lang, ext).unwrap();
+            let Parts::Code { tree, .. } = &labels.parts else {
+                panic!("expected code labels");
+            };
+            assert!(!tree.root_node().has_error());
+        }
+    }
+}
+
+#[test]
+fn comment_selection_uses_a_binding_comment_before_its_list_comment() {
+    for (lang, ext, keyword) in [
+        (Language::TypeScript, "ts", "export const"),
+        (Language::JavaScript, "js", "var"),
+    ] {
+        let source = format!(
+            "// fetch data\n{keyword}\n// fetch data lock\nfirst = () => {{}},\nsecond = () => {{}};"
+        );
+        let labels = Labels::new(&source, lang, ext).unwrap();
+        let scored = labels.word_definitions(&source, DOC_QUERY, super::MAX_NAME_BYTES);
+        let evidence: Vec<_> = scored
+            .matches
+            .iter()
+            .map(|hit| {
+                (
+                    hit.declaration.name.as_str(),
+                    hit.doc_words(DOC_QUERY).join(" "),
+                )
+            })
+            .collect();
+        assert_eq!(
+            evidence,
+            [
+                ("first", "fetch data lock".to_owned()),
+                ("second", "fetch data".to_owned())
+            ],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn comment_selection_attaches_wrapped_types_methods_and_functions() {
+    let mut wrong = Vec::new();
+    for (lang, ext, source, expected) in [
+        (
+            Language::C,
+            "c",
+            "// fetch data\ntypedef struct store { int id; } store_t;",
+            "store",
+        ),
+        (
+            Language::C,
+            "c",
+            "// fetch data\ntypedef enum mode { Off } mode_t;",
+            "mode",
+        ),
+        (
+            Language::Cpp,
+            "cpp",
+            "// fetch data\ntemplate <typename T>\nclass Vault {};",
+            "Vault",
+        ),
+        (
+            Language::Ruby,
+            "rb",
+            "class Client\n# fetch data\nprivate def backoff; end\nend",
+            "backoff",
+        ),
+        (
+            Language::Ruby,
+            "rb",
+            "module Client\n# fetch data\nmodule_function def backoff; end\nend",
+            "backoff",
+        ),
+        (
+            Language::Kotlin,
+            "kt",
+            "// fetch data\n@Throws(IOException::class)\nfun backoff() {}\nclass Tail",
+            "backoff",
+        ),
+    ] {
+        let actual = comment_winner(source, lang, ext, DOC_QUERY);
+        if actual.as_deref() != Some(expected) {
+            wrong.push((source, actual, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn comment_selection_reads_only_the_gap_after_an_annotation() {
+    let mut wrong = Vec::new();
+    for (lang, ext, source, expected) in [
+        (
+            Language::Java,
+            "java",
+            "class C {\n@Override\n// fetch data\nvoid run() {}\n}",
+            Some("run"),
+        ),
+        (
+            Language::Java,
+            "java",
+            "class C {\n@Override\nvoid run() {\n// fetch data\n}\n}",
+            None,
+        ),
+        (
+            Language::TypeScript,
+            "ts",
+            "@dec()\n// fetch data\nexport class run {}",
+            Some("run"),
+        ),
+        (
+            Language::TypeScript,
+            "ts",
+            "@dec()\n// fetch data\nclass run {}",
+            Some("run"),
+        ),
+        (
+            Language::TypeScript,
+            "ts",
+            "// fetch\n@dec()\n// data\nclass run {}",
+            Some("run"),
+        ),
+        (
+            Language::TypeScript,
+            "ts",
+            "@dec()\nclass run {\n// fetch data\n}",
+            None,
+        ),
+        (
+            Language::Kotlin,
+            "kt",
+            "@dec(1)\n// fetch data\nprivate fun run() {}",
+            Some("run"),
+        ),
+        (
+            Language::Kotlin,
+            "kt",
+            "class C {\n@dec(1)\n// fetch data\nfun run() {}\n}",
+            Some("run"),
+        ),
+        (
+            Language::Kotlin,
+            "kt",
+            "@dec(1)\nprivate fun run() {\n// fetch data\n}",
+            None,
+        ),
+        (
+            Language::Kotlin,
+            "kt",
+            "// fetch data\n@dec(1)\n\nfun run() {}\nclass Tail",
+            None,
+        ),
+    ] {
+        let actual = comment_winner(source, lang, ext, DOC_QUERY);
+        if actual.as_deref() != expected {
+            wrong.push((source, actual, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn comment_selection_c_types_need_bodies() {
+    let mut wrong = Vec::new();
+    for (lang, ext, source, expected) in [
+        (
+            Language::C,
+            "c",
+            "struct C {\n// fetch data\nstruct Entry *head;\n};",
+            None,
+        ),
+        (
+            Language::C,
+            "c",
+            "int f(\n// fetch data\nstruct Entry *head\n);",
+            None,
+        ),
+        (
+            Language::C,
+            "c",
+            "// fetch data\nenum Color get_color(void);",
+            None,
+        ),
+        (Language::C, "c", "// fetch data\nstruct Entry;", None),
+        (
+            Language::Cpp,
+            "cpp",
+            "// fetch data\nclass Entry *get_entry();",
+            None,
+        ),
+        (
+            Language::C,
+            "c",
+            "// fetch data\nstruct Entry { int id; };",
+            Some("Entry"),
+        ),
+        (
+            Language::Cpp,
+            "cpp",
+            "// fetch data\nstruct Entry { int id; };",
+            Some("Entry"),
+        ),
+    ] {
+        let actual = comment_winner(source, lang, ext, DOC_QUERY);
+        if actual.as_deref() != expected {
+            wrong.push((source, actual, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn comment_selection_reads_a_cpp_qualified_function_that_returns_a_reference() {
+    let source = "// fetch data\nEntry &Space::finder() { return state; }";
+    assert_eq!(
+        comment_winner(source, Language::Cpp, "cpp", DOC_QUERY).as_deref(),
+        Some("finder")
+    );
+}
+
+#[test]
+fn comment_selection_c_function_names_come_from_the_declarator() {
+    let mut wrong = Vec::new();
+    for (lang, ext, source, expected) in [
+        (
+            Language::C,
+            "c",
+            "// fetch data\nint finder(void) { return 42; }",
+            "finder",
+        ),
+        (
+            Language::C,
+            "c",
+            "// fetch data\nstruct Entry *finder(int id) { return 0; }",
+            "finder",
+        ),
+        (
+            Language::C,
+            "c",
+            "// fetch data\nstruct Entry { int id; } *finder(void) { return 0; }",
+            "finder",
+        ),
+        (
+            Language::C,
+            "c",
+            "// fetch data\nvoid (*finder(int i))(void) { return 0; }",
+            "finder",
+        ),
+        (
+            Language::Cpp,
+            "cpp",
+            "// fetch data\nstruct Entry *Space::finder(int id) { return nullptr; }",
+            "finder",
+        ),
+        (
+            Language::Cpp,
+            "cpp",
+            "// fetch data\ntemplate <typename T>\nstruct Entry *finder(T id) { return nullptr; }",
+            "finder",
+        ),
+    ] {
+        let labels = Labels::new(source, lang, ext).unwrap();
+        let scored = labels.word_definitions(source, DOC_QUERY, super::MAX_NAME_BYTES);
+        let names: Vec<_> = scored
+            .matches
+            .iter()
+            .map(|hit| hit.declaration.name.as_str())
+            .collect();
+        if names != [expected] {
+            wrong.push((source, names.join(", "), expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
 fn comment_selection_covers_top_level_and_member_declarations_across_grammars() {
     use Language::*;
     let cases = [

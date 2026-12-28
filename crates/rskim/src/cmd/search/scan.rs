@@ -1248,7 +1248,7 @@ fn file_budget_definitions(
     // Put the longest range first for sites that start on the same line.
     // Each shorter view is a prefix, so the file stores those bytes only once.
     candidates.sort_by_key(|site| {
-        let decl = site.declaration;
+        let decl = site.declaration.as_ref();
         (
             decl.first_row,
             Reverse(decl.last_row),
@@ -1263,7 +1263,7 @@ fn file_budget_definitions(
     let sites = candidates
         .into_iter()
         .map(|site| {
-            let decl = site.declaration;
+            let decl = site.declaration.as_ref();
             let body = bodies.keep(decl);
             let match_lines = match &config.query.plan {
                 QueryPlan::Words(words) if body.is_ok() => bodies.word_lines(decl, words),

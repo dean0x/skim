@@ -44,9 +44,13 @@ A file that skim does not parse gets no rank benefit from definition names. Comm
 
 ### Best definition in a code file
 
-Skim counts the distinct query words in the definition name and the comment directly above it. A definition needs at least two of these words. For a tie, skim prefers more words in the name, then the earliest name line. The word test ignores case and matches whole tokens. Fields, enum variants, modules, C and C++ functions, Python variables and Go type aliases do not count.
+Skim counts the distinct query words in the definition name and the comment directly above it. A definition needs at least two of these words. For a tie, skim prefers more words in the name, then the earliest name line. The word test ignores case and matches whole tokens. Fields, enum variants, modules, Python variables and Go type aliases do not count.
 
-Skim uses consecutive comment lines that start before any code on the line. A blank line outside a block comment or an intervening statement ends the group. Attributes and decorators can go between the comment and the definition. A comment above a wrapper such as `export` can count. A comment above a Go declaration group does not count for its members. A Rust inner doc comment does not count and ends the group. Skim skips lint orders such as `eslint-disable`, `@ts-ignore` and `rustfmt::skip`.
+Skim uses consecutive comment lines that start before any code on the line. A blank line outside a block comment or an intervening statement ends the group. Attributes and decorators can go between the comment and the definition. In Java, Kotlin, JavaScript and TypeScript, the comment can follow the annotation or decorator. A comment in the body does not describe the declaration.
+
+A comment above `export`, a C `typedef` of a named aggregate, a C++ template or a Ruby `private def` can count. Ruby also accepts `public`, `protected` and `module_function` before `def`. An assignment such as `module.exports = function run() {}` does not count. In a JavaScript or TypeScript variable list, a comment that touches a variable takes priority over the list comment. A comment above a Go declaration group does not count for its members. A Rust inner doc comment does not count and ends the group. Skim skips lint orders such as `eslint-disable`, `@ts-ignore` and `rustfmt::skip`.
+
+In C and C++, function comments give words to the function, not to its return type. Skim reads named declarators with a compound body in the word view. This rule does not add name-only matches or change file rank. Prototypes and type names with no body get no comment evidence. C++ operators, destructors and functions with try blocks do not get function comment evidence.
 
 In Python, skim uses only the docstring for evidence apart from the name. The first statement of a function or class must be one string literal. A bytes literal, an f-string or joined strings do not qualify. Skim checks at most the first 40 lines and 4,096 bytes of a comment group or docstring. It does not count a word that the byte limit cuts.
 
