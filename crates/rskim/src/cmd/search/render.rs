@@ -36,6 +36,7 @@
 //! which cap cut lines ([`CapsHit`]); the notes name the caps from that record
 //! and never infer a cause from the totals.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -936,6 +937,36 @@ fn called_definitions<'a>(report: &Report<'a>, page: &[Ranked]) -> CalledDefinit
 // Text lines
 // ============================================================================
 
+/// Keep Markdown names in the label field, not in the surrounding frame.
+fn heading_label(name: &str) -> Cow<'_, str> {
+    let text = escape_text(name);
+    let starts_with_def = name.split_ascii_whitespace().next() == Some("def");
+    let mut escapes = text.char_indices().filter_map(|(byte, ch)| {
+        let escaped = match ch {
+            '[' => "\\x5B",
+            ']' => "\\x5D",
+            ':' if text[..byte].ends_with("doc") => "\\x3A",
+            'd' if byte == 0 && starts_with_def => "\\x64",
+            '\u{2028}' => "\\u{2028}",
+            '\u{2029}' => "\\u{2029}",
+            _ => return None,
+        };
+        Some((byte, ch.len_utf8(), escaped))
+    });
+    let Some(first) = escapes.next() else {
+        return text;
+    };
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut start = 0;
+    for (byte, len, escaped) in std::iter::once(first).chain(escapes) {
+        out.push_str(&text[start..byte]);
+        out.push_str(escaped);
+        start = byte + len;
+    }
+    out.push_str(&text[start..]);
+    Cow::Owned(out)
+}
+
 /// `[holder] ` for a line with a holder, and `[top] ` for a code line without
 /// one. A heading already names its own Markdown section.
 fn holder_prefix(record: &Record) -> String {
@@ -946,6 +977,9 @@ fn holder_prefix(record: &Record) -> String {
                 && record.line == holder.first_line =>
         {
             String::new()
+        }
+        Some(holder) if matches!(record.role, Role::Text | Role::Partial) => {
+            format!("[{}] ", heading_label(&holder.name))
         }
         Some(holder) => format!("[{}] ", escape_text(&holder.name)),
         None if matches!(
@@ -1516,12 +1550,12 @@ pub(super) fn append_doc_limit(out: &mut String, limited: bool) {
 
 fn word_pointer(path: &str, definition: &BestDeclaration) -> String {
     let site = &definition.site;
-    let mut line = format!(
-        "def {path}:{}-{}: {}",
-        site.first_line,
-        site.end_line,
+    let name = if definition.is_heading {
+        heading_label(&site.name)
+    } else {
         escape_text(&site.name)
-    );
+    };
+    let mut line = format!("def {path}:{}-{}: {name}", site.first_line, site.end_line);
     append_doc_words(&mut line, ", ", &definition.doc_words);
     append_doc_limit(&mut line, definition.doc_limited);
     line

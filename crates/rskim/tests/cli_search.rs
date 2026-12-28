@@ -646,6 +646,70 @@ fn markdown_search_names_the_innermost_section_for_full_and_partial_hits() {
 }
 
 #[test]
+fn markdown_search_restores_the_outer_heading_after_a_quote_or_list_item() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "quote.md",
+        "# Outer\n\n> # Quoted\n>\n> needle inside\n\nneedle after\n",
+    );
+    repo.write(
+        "list.md",
+        "# Outer\n\n- # Listed\n\n  needle inside\n\n- needle next item\n\nneedle after\n",
+    );
+    repo.write("top.md", "> # Quoted\n>\n> needle inside\n\nneedle after\n");
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--all", "--full"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        "quote.md:5: [Quoted] > needle inside",
+        "quote.md:7: [Outer] needle after",
+        "list.md:5: [Listed] needle inside",
+        "list.md:7: [Outer] - needle next item",
+        "list.md:9: [Outer] needle after",
+        "top.md:3: [Quoted] > needle inside",
+        "top.md:5: needle after",
+    ] {
+        assert!(
+            run.lines().contains(&line),
+            "missing {line:?}: {}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
+fn markdown_search_escapes_heading_delimiters_only_in_text_labels() {
+    let repo = SearchRepo::new();
+    let name = "def names: Review [Retry], doc: Delay\u{2028}A\u{2029}B";
+    repo.write(
+        "guide.md",
+        format!("# {name}\n\nRetry delay once.\nRetry delay twice.\n"),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["retry delay"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let escaped = r"\x64ef names: Review \x5BRetry\x5D, doc\x3A Delay\u{2028}A\u{2029}B";
+    assert!(
+        run.lines()
+            .contains(&format!("def guide.md:1-4: {escaped}").as_str()),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.lines()
+            .contains(&format!("guide.md:3: [{escaped}] Retry delay once.").as_str()),
+        "{}",
+        run.stdout
+    );
+
+    let json = json_of(&repo.search(&["retry delay", "--json"]));
+    assert_eq!(json["files"][0]["definition"]["name"], name);
+    assert_eq!(json["files"][0]["occurrences"][0]["holder"], name);
+}
+
+#[test]
 fn markdown_heading_inline_hits_omit_their_prefix_but_code_keeps_its_prefix() {
     let repo = SearchRepo::new();
     let heading = "> # `spanhit` <!-- htmlhit --> [linkhit](desthit) partialhits";

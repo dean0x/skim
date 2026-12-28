@@ -721,11 +721,12 @@ fn markdown_search_bounds_the_output_of_a_long_heading_with_many_hits() {
     repo.track_all();
 
     let holder = format!("{}…[+99744 bytes]", &name[..256]);
+    let label = format!(r"{}…\x5B+99744 bytes\x5D", &name[..256]);
     let text = bounded_search(&repo, &["needle", "--all", "--full"]);
     assert_eq!(text.code, 0, "{}", text.stderr);
     assert!(text.stdout.len() < 320_000, "{} bytes", text.stdout.len());
     assert_eq!(
-        text.stdout.matches(&format!("[{holder}] needle\n")).count(),
+        text.stdout.matches(&format!("[{label}] needle\n")).count(),
         HITS
     );
 

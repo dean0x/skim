@@ -68,23 +68,37 @@ The `called:` block lists callable definitions that the listed source files call
 
 ### Markdown sections
 
-Each match under a Markdown heading has a `[NAME]` prefix for its innermost section. The heading line itself and lines above the first heading have no section prefix. In the word view, skim can also show the best heading, even when the heading line does not match. A heading does not take a place from the best match lines. Skim never prints a Markdown section as a body.
+Each match under a Markdown heading has a `[NAME]` prefix for its innermost section. The heading line itself and lines before the first heading have no prefix. A heading in a block quote or list item stops at the end of that quote or item. After that, skim uses the outer section name, if there is one.
 
-For example, `skim search "retry delay"` gives this result:
+In the word view, a heading name must contain at least two distinct query words as whole tokens. Skim ignores ASCII case. The heading with the most words wins. For a tie, a heading inside the current best section wins. Otherwise, the first one stays. This test uses the section ranges of `skim FILE --symbol NAME`, not the quote or list item limits for prefixes.
 
-```text
-note: only 2 files hold all 2 words; files with fewer words follow (most words first)
-files: 2 hold all 2 words, 0 hold some; 2 listed
-client.rs  retry=1 delay=1
-def client.rs:2-4: backoff, doc: retry, delay
-client.rs:1: [top] // Set the retry delay.
-client.md  retry=2 delay=2
-client.md:3: ## Set the retry delay
-client.md:5: [Set the retry delay] The retry delay is five seconds.
-total: 3 lines in 2 files hold a word; 2 files searched, 0 left out
+If the selected heading name does not show in the match lines, skim prints `def PATH:FIRST-LAST: NAME`. This is a pointer to a heading, not a code definition. A heading does not take a place from the best match lines. Skim never prints a Markdown section as a body.
+
+For example, put this text in a tracked `guide.md` file:
+
+```markdown
+# Guide
+
+> # RetryDelay
+>
+> Use the retry delay for this client.
+
+The retry delay is five seconds.
 ```
 
-Skim caps a heading name at 256 bytes before it adds a cut marker. It does not choose a name above this limit as the best heading. Text output escapes control characters and bidirectional text controls. If a file has more than 10,000 headings or two headings on one line, skim omits its section names. Skim keeps the other labels and counts the affected files in a note.
+In the result from `skim search "retry delay"`, these lines show the pointer and the two matches:
+
+```text
+def guide.md:3-7: RetryDelay
+guide.md:5: [RetryDelay] > Use the retry delay for this client.
+guide.md:7: [Guide] The retry delay is five seconds.
+```
+
+With `--json`, a file can have a `definition` with `name`, `line`, `first_line`, and `end_line`. There is no separate heading flag. Use the file extension, not the `prior` field, to tell a heading from a code definition. An occurrence in a section has `holder` and `holder_range` even on the heading line. The range uses inclusive line numbers. In the example, `definition` is `{"name":"RetryDelay","line":3,"first_line":3,"end_line":7}`. The match on line 5 has `"holder":"RetryDelay"` and `"holder_range":[3,5]`.
+
+In text labels, skim escapes brackets and the `doc:` mark in heading names. It also escapes an initial `def` word, control characters, bidirectional text controls, and Unicode line separators. JSON keeps the unescaped names.
+
+Skim caps a heading name at 256 bytes before it adds a cut marker. It does not choose a name above this limit as the best heading. If a file has more than 10,000 headings or two headings on one line, skim omits its section names. Skim keeps the other labels and counts the affected files in a note.
 
 ## Definition text (`--def`)
 

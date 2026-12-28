@@ -32,8 +32,9 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use rskim_core::{
-    AstWalkConfig, AstWalkIter, Declaration, Language, Parser, declarations, enclosing_declaration,
-    is_function_variable, markdown_sections, scan_top_level_declarations,
+    AstWalkConfig, AstWalkIter, Declaration, Language, MarkdownSectionEnd, Parser, declarations,
+    enclosing_declaration, is_function_variable, markdown_search_sections,
+    scan_top_level_declarations,
 };
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -188,6 +189,16 @@ pub(super) struct Holder {
     pub(super) last_line: u32,
 }
 
+impl Holder {
+    fn with_last_row(decl: &Declaration, last_row: usize) -> Self {
+        Self {
+            name: decl.name.clone(),
+            first_line: row_to_line(decl.first_row),
+            last_line: row_to_line(last_row),
+        }
+    }
+}
+
 /// What the rules decided for one matching line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LineHit {
@@ -269,6 +280,7 @@ pub(super) struct WordDeclaration {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BestDeclaration {
     pub(super) site: WordDeclaration,
+    pub(super) is_heading: bool,
     /// The winner's comment evidence that its name does not supply.
     pub(super) doc_words: Vec<String>,
     pub(super) doc_limited: bool,
@@ -466,6 +478,7 @@ impl<'a> WordDefinitions<'a> {
                         first_line,
                         end_line: row_to_line(heading.last_row),
                     },
+                    is_heading: true,
                     doc_words: Vec::new(),
                     doc_limited: false,
                     name_column,
@@ -509,6 +522,7 @@ impl<'a> WordDefinitions<'a> {
                 first_line: row_to_line(decl.first_row),
                 end_line: row_to_line(decl.last_row),
             },
+            is_heading: false,
             doc_words: if with_comment {
                 best.doc_words(&self.distinct_words)
             } else {
@@ -720,6 +734,7 @@ enum Parts {
 enum MarkdownSections {
     Indexed {
         headings: Vec<Declaration>,
+        holder_ends: Option<Vec<MarkdownSectionEnd>>,
         holders: OnceLock<HolderIndex>,
     },
     /// An incomplete walk or shared heading row makes all ranges unreliable.
@@ -727,9 +742,9 @@ enum MarkdownSections {
 }
 
 impl MarkdownSections {
-    /// Preserve the core heading ranges, but bound the names that hits clone.
+    /// Keep the selection ranges and bound the names that hits clone.
     fn new(tree: &Tree, source: &str) -> Self {
-        let scan = markdown_sections(tree, source);
+        let (scan, holder_ends) = markdown_search_sections(tree, source);
         let mut headings = scan.decls;
         // The core derives starts and ends from LF rows. A bare CR can put
         // two headings on one row and give the first one an incorrect end.
@@ -750,8 +765,31 @@ impl MarkdownSections {
         }
         Self::Indexed {
             headings,
+            holder_ends,
             holders: OnceLock::new(),
         }
+    }
+
+    fn holder(&self, byte: usize) -> Option<Holder> {
+        let Self::Indexed {
+            headings,
+            holder_ends,
+            holders,
+        } = self
+        else {
+            return None;
+        };
+        let index = holders
+            .get_or_init(|| match holder_ends {
+                Some(ends) => HolderIndex::with_ends(headings, |i, _| ends[i].end_byte),
+                None => HolderIndex::new(headings),
+            })
+            .at(byte)?;
+        let heading = &headings[index];
+        let last_row = holder_ends
+            .as_ref()
+            .map_or(heading.last_row, |ends| ends[index].last_row);
+        Some(Holder::with_last_row(heading, last_row))
     }
 }
 
@@ -766,6 +804,10 @@ impl HolderIndex {
     /// holder goes on and off the stack once. The last declaration wins at
     /// equal starts, even if its range equals that of another holder.
     fn new(decls: &[Declaration]) -> Self {
+        Self::with_ends(decls, |_, decl| decl.byte_range.end)
+    }
+
+    fn with_ends(decls: &[Declaration], end_at: impl Fn(usize, &Declaration) -> usize) -> Self {
         let mut index = Self::default();
         let mut open = Vec::new();
         #[cfg(test)]
@@ -779,14 +821,15 @@ impl HolderIndex {
                 let (builds, visits, steps) = work.get();
                 work.set((builds, visits + 1, steps));
             });
-            let range = &decl.byte_range;
-            if range.is_empty() || !decl.holds_bytes() {
+            let start = decl.byte_range.start;
+            let end = end_at(i, decl);
+            if start >= end || !decl.holds_bytes() {
                 continue;
             }
-            index.close_through(&mut open, range.start);
-            debug_assert!(open.last().is_none_or(|&(end, _)| range.end <= end));
-            open.push((range.end, i));
-            index.set_at(range.start, Some(i));
+            index.close_through(&mut open, start);
+            debug_assert!(open.last().is_none_or(|&(outer_end, _)| end <= outer_end));
+            open.push((end, i));
+            index.set_at(start, Some(i));
         }
         index.close_through(&mut open, usize::MAX);
         index
@@ -1297,21 +1340,18 @@ impl Labels {
 
     /// The innermost declaration or Markdown section that holds `byte`.
     pub(super) fn holder(&self, byte: usize) -> Option<Holder> {
-        let (ranges, holders) = match &self.parts {
-            Parts::Code { decls, holders, .. } => (decls, holders),
+        match &self.parts {
+            Parts::Code { decls, holders, .. } => {
+                let index = holders.get_or_init(|| HolderIndex::new(decls)).at(byte)?;
+                let decl = &decls[index];
+                Some(Holder::with_last_row(decl, decl.last_row))
+            }
             Parts::Fields {
-                sections: Some(MarkdownSections::Indexed { headings, holders }),
+                sections: Some(sections),
                 ..
-            } => (headings, holders),
-            _ => return None,
-        };
-        let index = holders.get_or_init(|| HolderIndex::new(ranges)).at(byte)?;
-        let decl = &ranges[index];
-        Some(Holder {
-            name: decl.name.clone(),
-            first_line: row_to_line(decl.first_row),
-            last_line: row_to_line(decl.last_row),
-        })
+            } => sections.holder(byte),
+            _ => None,
+        }
     }
 
     /// Look up the declaration whose name is exactly `range`. Use the same
