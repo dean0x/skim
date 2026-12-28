@@ -19,7 +19,7 @@ Use the same `--agent` and `--project` options as the first time.
   In tests, places six to ten had more files about the subject.
 - In tests, `default buffer size` in ripgrep selected the wrong function. It selected the right one before.
   For searches with several words, median answers grew by about 12% on skim and 9% on zod.
-  Over all searches on skim, nine of ten answers were below 4.0 KB before and are below 4.6 KB now (14% more). A fixed token limit can leave room for fewer files.
+  Over all searches on skim, nine of ten answers had at most about 4.0 KB before and have at most about 4.6 KB now (14% more). A fixed token limit can leave room for fewer files.
   Across four repositories, the largest average increase in CPU instructions for search was 4.5%.
 
 ## [3.17.0] - 2026-12-25
