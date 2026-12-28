@@ -20,9 +20,6 @@ pub(super) struct DetectedState {
     pub(super) skim_version: String,
     pub(super) config_dir: PathBuf,
     /// Where hook artifacts (script, SHA sidecar, hook registration) live.
-    ///
-    /// Equals `config_dir` for all agents except Copilot CLI, which routes hook
-    /// artifacts to `~/.copilot/` via `HookProtocol::hook_config_dir`.
     pub(super) hook_config_dir: PathBuf,
     pub(super) project_scope: Option<ProjectHookScope>,
     /// Used for detection and display, not directly for writes.
@@ -195,9 +192,8 @@ impl DetectedState {
 ///
 /// `project` is that scope — `true` for a project-level install (`<cwd>/.claude`
 /// and friends), `false` for the global one. It is the whole of what detection
-/// needs: it picks the config directory (through [`DetectionEnv::resolve`] and
-/// `HookProtocol::hook_config_dir`) and, by negation, the directory
-/// [`check_dual_scope`] looks in. Everything else reported here is read off the
+/// needs: it picks the config directory (through [`DetectionEnv::resolve`]) and,
+/// by negation, the directory [`check_dual_scope`] looks in. Everything else reported here is read off the
 /// artefacts found there.
 ///
 /// # Why the scope and not `&InitFlags`

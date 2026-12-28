@@ -1,6 +1,10 @@
 //! The message for a run that is not in `skim stats`, because the database can not
 //! be opened or written. A usual cause is an agent sandbox with a read-only cache
 //! folder.
+//!
+//! A stamp file in the temp folder keeps the message to once a day. If the temp
+//! folder is read-only too, skim can not keep the stamp, and the message shows on
+//! each run: a lost count is never silent.
 
 use std::io::ErrorKind;
 use std::path::Path;

@@ -867,10 +867,6 @@ fn log_unknown_rules(agent: AgentKind, path: &std::path::Path) {
 /// config-dir resolver — so per-agent env overrides (`CURSOR_CONFIG_DIR`,
 /// `GEMINI_CLI_HOME`, `COPILOT_HOME`, …) are honored in hook mode
 /// just as they are during install/uninstall.
-///
-/// Routes the resolved dir through `HookProtocol::hook_config_dir` so agents
-/// like Copilot CLI that store hook artifacts under a different root
-/// (e.g. `~/.copilot/`) are handled correctly.
 fn resolve_hook_config_dir(agent: AgentKind) -> Option<std::path::PathBuf> {
     crate::cmd::init::DetectionEnv::from_process()
         .resolve(agent, false)

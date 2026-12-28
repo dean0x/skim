@@ -12,9 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skim init` finds agent folders independently and uses each agent's own folder variable.
   Copilot uses `~/.copilot`, and Crush uses `~/.config/crush/CRUSH.md` by default.
 - Cursor gets a home rule. Codex uses `AGENTS.md` without a hook. Run `skim init` to refresh both setups.
+- If a variable moves an agent folder, `skim init --uninstall` also removes the skim guide and allow entries
+  from the default folder. `skim init` removes the Codex and Copilot allow entries there.
 - The guide for agents without a command hook shows how to run tests, builds, and linters with `skim <tool>`.
 - If skim cannot save the count of a run for `skim stats`, it now says so on stderr, with the cause and the database path.
-  Before, it said nothing. The line shows at most once a day for each database path. A usual cause is an agent sandbox with a read-only cache folder.
+  Before, it said nothing. The line shows at most once a day for each database path, or on each run if the temp folder is read-only too. A usual cause is an agent sandbox with a read-only cache folder.
 - `skim stats` counts `skim git log` against the default text of git. Before, it compared the short view with itself and showed no saving.
 - `skim pytest` no longer adds `-q`, so `skim stats` counts a run that passed against the text of your own command.
   Before, the count was too low. A small failed run can now show the session header and the file names of pytest, about 300 bytes more in our tests.

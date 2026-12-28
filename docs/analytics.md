@@ -26,7 +26,7 @@ For `git log`, stats counts the default text of git for the listed commits. For 
 
 Skim runs `pytest` with `--tb=short`, so the count of a failed run is a little low.
 
-If skim cannot save the count of a run, it prints one line on stderr with the cause and the database path. A usual cause is an agent sandbox with a read-only cache folder. The line shows at most once a day for each database path. The output and the exit code of the command stay the same.
+If skim cannot save the count of a run, it prints one line on stderr with the cause and the database path. A usual cause is an agent sandbox with a read-only cache folder. The line shows at most once a day for each database path. If the temp folder is read-only too, skim can not remember the day, and the line shows on each run. The output and the exit code of the command stay the same.
 
 Use `--disable-analytics` to record nothing for one run.
 
