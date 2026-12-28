@@ -358,8 +358,8 @@ fn best_word_declaration_counts_named_code_declarations() {
     for (lang, ext, source, expected) in cases {
         let labels = Labels::new(source, lang, ext).unwrap();
         let best = labels
-            .best_word_declaration(&["fetch", "DATA"], super::MAX_NAME_BYTES)
-            .best
+            .word_definitions(source, &["fetch", "DATA"], super::MAX_NAME_BYTES)
+            .best_word_declaration()
             .expect(source);
 
         assert_eq!((best.site.name.as_str(), best.def_words), (expected, 2));
@@ -385,8 +385,8 @@ fn best_word_declaration_skips_excluded_kinds() {
         let labels = Labels::new(source, lang, ext).unwrap();
         assert!(
             labels
-                .best_word_declaration(&["fetch", "data"], super::MAX_NAME_BYTES)
-                .best
+                .word_definitions(source, &["fetch", "data"], super::MAX_NAME_BYTES)
+                .best_word_declaration()
                 .is_none(),
             "{source}"
         );
@@ -395,17 +395,18 @@ fn best_word_declaration_skips_excluded_kinds() {
 
 #[test]
 fn best_word_declaration_counts_case_variants_once_and_needs_two_words() {
-    let labels = Labels::new("struct FetchData;", Language::Rust, "rs").unwrap();
+    let source = "struct FetchData;";
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
     for words in [&["fetch"][..], &["fetch", "FETCH"]] {
         assert!(
             labels
-                .best_word_declaration(words, super::MAX_NAME_BYTES)
-                .best
+                .word_definitions(source, words, super::MAX_NAME_BYTES)
+                .best_word_declaration()
                 .is_none()
         );
     }
-    let found = labels.best_word_declaration(&["fetch", "FETCH", "data"], super::MAX_NAME_BYTES);
-    assert_eq!(found.best.unwrap().def_words, 2);
+    let found = labels.word_definitions(source, &["fetch", "FETCH", "data"], super::MAX_NAME_BYTES);
+    assert_eq!(found.best_word_declaration().unwrap().def_words, 2);
 }
 
 #[test]
@@ -413,8 +414,8 @@ fn best_word_declaration_uses_most_words_then_earliest_name_line() {
     let source = "fn fetch_data() {}\nfn\nfetch_data_lock() {}\nfn data_lock_fetch() {}\n";
     let labels = Labels::new(source, Language::Rust, "rs").unwrap();
     let best = labels
-        .best_word_declaration(&["fetch", "data", "lock"], super::MAX_NAME_BYTES)
-        .best
+        .word_definitions(source, &["fetch", "data", "lock"], super::MAX_NAME_BYTES)
+        .best_word_declaration()
         .unwrap();
     assert_eq!(
         (
@@ -439,8 +440,8 @@ fn best_word_declaration_uses_name_order_when_node_order_differs() {
     assert_eq!(names, ["DataFetch", "fetchData"]);
 
     let best = labels
-        .best_word_declaration(&["fetch", "data"], super::MAX_NAME_BYTES)
-        .best
+        .word_definitions(source, &["fetch", "data"], super::MAX_NAME_BYTES)
+        .best_word_declaration()
         .unwrap();
 
     assert_eq!((best.site.name.as_str(), best.site.line), ("fetchData", 1));
@@ -452,9 +453,12 @@ fn best_word_declaration_counts_overlong_names_before_testing_their_words() {
     let source =
         format!("fn fetch_data_lock_{suffix}() {{}}\nstruct {suffix};\nstruct FetchData;\n");
     let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
-    let found = labels.best_word_declaration(&["fetch", "data", "lock"], super::MAX_NAME_BYTES);
+    let found = labels.word_definitions(&source, &["fetch", "data", "lock"], super::MAX_NAME_BYTES);
     assert_eq!(found.long_names, 2);
-    assert_eq!(found.best.unwrap().site.name, "FetchData");
+    assert_eq!(
+        found.best_word_declaration().unwrap().site.name,
+        "FetchData"
+    );
 }
 
 #[test]

@@ -1147,10 +1147,12 @@ fn phase_b_file(
     };
 
     let mut file = file_scan(candidate, m, unlabelled, RoleCounts::default());
-    if let (QueryPlan::Words(_), Labelling::Labelled(labels)) = (&config.query.plan, &labelling) {
+    let word_definitions = if let (QueryPlan::Words(_), Labelling::Labelled(labels)) =
+        (&config.query.plan, &labelling)
+    {
         let scored =
-            labels.best_word_declaration(&config.query.words, config.limits.max_name_bytes);
-        file.best_declaration = scored.best;
+            labels.word_definitions(&text, &config.query.words, config.limits.max_name_bytes);
+        file.best_declaration = scored.best_word_declaration();
         file.links = name_links(
             &text,
             labels,
@@ -1159,7 +1161,10 @@ fn phase_b_file(
             config.limits,
             scored.long_names,
         );
-    }
+        scored.matches
+    } else {
+        Vec::new()
+    };
     let select = match config.query.plan {
         QueryPlan::Pattern(_) => Select::First,
         QueryPlan::Words(_) => Select::BestWords,
@@ -1178,7 +1183,7 @@ fn phase_b_file(
     }
     let budget_definitions = match (config.definition_mode, &labelling) {
         (DefinitionMode::Budgeted, Labelling::Labelled(labels)) => {
-            file_budget_definitions(&text, labels, &file.path, config)
+            file_budget_definitions(&text, labels, &file.path, config, word_definitions)
         }
         _ => None,
     };
@@ -1213,13 +1218,11 @@ fn file_budget_definitions(
     labels: &Labels,
     path: &Path,
     config: &ScanConfig<'_>,
+    word_definitions: Vec<(&Declaration, usize)>,
 ) -> Option<FileDefinitions> {
     let limits = config.limits;
-    let mut candidates: Vec<_> = match &config.query.plan {
-        QueryPlan::Words(_) => labels
-            .word_declaration_matches(&config.query.words, limits.max_name_bytes)
-            .flatten()
-            .collect(),
+    let mut candidates = match &config.query.plan {
+        QueryPlan::Words(_) => word_definitions,
         QueryPlan::Pattern(matcher) => labels
             .matching_declarations(|name| whole_name_match(matcher, name))
             .map(|decl| (decl, 1))
