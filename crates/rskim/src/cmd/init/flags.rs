@@ -234,7 +234,7 @@ pub(super) fn parse_flags(args: &[String]) -> anyhow::Result<InitFlags> {
                     anyhow::bail!(
                         "agent 'opencode' has been removed from skim.\n\
                          Use 'crush' instead: skim init --agent crush\n\
-                         Install Crush: https://crushcode.ai"
+                         Install Crush: npm install -g @charmland/crush"
                     );
                 }
                 agent = Some(AgentKind::parse_cli_arg(name)?);

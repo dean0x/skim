@@ -63,7 +63,7 @@ impl AgentKind {
             anyhow::bail!(
                 "agent 'opencode' has been removed from skim.\n\
                  Use 'crush' instead: skim discover --agent crush\n\
-                 Install Crush: https://crushcode.ai"
+                 Install Crush: npm install -g @charmland/crush"
             );
         }
         Self::from_str(s).ok_or_else(|| {
@@ -105,11 +105,9 @@ impl AgentKind {
     /// The dot-directory name (e.g., ".claude", ".gemini").
     /// Single source of truth for all agent directory names.
     ///
-    /// For [`AgentKind::Cursor`], this returns `".cursor"`, which is the
-    /// *project-scope* directory only (e.g., `.cursor/rules/` in a project root).
-    /// Cursor's *global* config lives at `~/Library/Application Support/Cursor`
-    /// (macOS) or `~/.config/Cursor` (Linux) — never under `~/.cursor`. See
-    /// [`AgentKind::config_dir`] for the global path resolution.
+    /// For [`AgentKind::Cursor`], `.cursor` holds the project rules, and in the
+    /// home folder the global rules of skim (see [`DetectionEnv::resolve`]).
+    /// [`AgentKind::config_dir`] gives the data folder of the desktop app.
     pub(crate) fn dot_dir_name(&self) -> &'static str {
         match self {
             AgentKind::ClaudeCode => ".claude",
@@ -134,19 +132,17 @@ impl AgentKind {
     /// terminal session. As a result, no permissions file is seeded for Cursor (the
     /// permissions factory returns `None` for this variant).
     ///
-    /// **Global config directories** (what this method selects at runtime):
+    /// **Data folders of the desktop app** (what this method selects at runtime):
     /// - **macOS (winning path)**: `~/Library/Application Support/Cursor` —
     ///   checked first via `is_dir()`; used when the directory exists.
     /// - **Linux/other (losing path / fallback)**: `~/.config/Cursor` — used when
     ///   the macOS App Support path is absent, whether because the machine is not
     ///   macOS, Cursor IDE is not yet installed, or the directory was removed.
-    ///   This fallback is acceptable: `~/.config/Cursor` is the canonical global
-    ///   config location on Linux, and returning it even when the directory does
-    ///   not yet exist lets the installer create it in the right place.
+    ///   This fallback is acceptable: `~/.config/Cursor` is the canonical data
+    ///   location on Linux.
     ///
-    /// **`~/.cursor` is project-scope only** — it is the value returned by
-    /// [`dot_dir_name`] and is used for CWD-relative paths (e.g., `.cursor/rules/`).
-    /// It is never used as the global config root.
+    /// This is not the setup folder: `skim init` writes the global files of
+    /// Cursor to `~/.cursor`, through [`DetectionEnv::resolve`].
     pub(crate) fn config_dir(&self, home: &Path) -> PathBuf {
         match self {
             AgentKind::Cursor => {
