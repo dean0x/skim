@@ -2667,3 +2667,146 @@ fn first_word_page_keeps_its_lines_before_lower_ranked_files() {
         20
     );
 }
+
+fn default_query(phrase: &str) -> ScanQuery {
+    use super::super::args::{SearchAction, parse_flags};
+    let SearchAction::Query(flags) = parse_flags(&[phrase.to_owned()]).unwrap() else {
+        panic!("expected a query");
+    };
+    super::super::build_query(&flags).unwrap().0
+}
+
+#[test]
+fn counted_words_use_a_separate_parse_reserve() {
+    let tree = Tree::new();
+    let old = "fn CacheBuffer() {}\n";
+    tree.write("z.rs", old);
+    for index in 0..12 {
+        tree.write(&format!("new{index:02}.rs"), "fn cache_buffer() {}\n");
+    }
+    let query = default_query("Cache Buffer");
+    for limits in [
+        Limits {
+            parse_files: 1,
+            ..Limits::default()
+        },
+        Limits {
+            parse_bytes: old.len(),
+            ..Limits::default()
+        },
+    ] {
+        let out = scan(&tree, &query, limits, 0);
+        assert_eq!(file(&out, "z.rs").unlabelled, None);
+        assert_eq!(out.cost.files_parsed, 11);
+        assert_eq!(out.parse.unlabelled_files, 2);
+    }
+}
+
+#[test]
+fn extra_hits_do_not_take_later_exact_records_or_definitions() {
+    let tree = Tree::new();
+    tree.write(
+        "a.rs",
+        "fn Cache() {}\nfn buffer() {}\n// cache buffer cache\n",
+    );
+    tree.write("z.rs", "fn Buffer() {}\n// Buffer\n// Buffer again\n");
+    let limits = Limits {
+        max_stored_lines: 3,
+        max_def_sites: 2,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &default_query("Cache Buffer"), limits, 0);
+    assert_eq!(file(&out, "z.rs").defs[0].line, 1);
+    assert_eq!(
+        file(&out, "z.rs")
+            .records
+            .iter()
+            .map(|r| r.line)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(
+        file(&out, "a.rs")
+            .defs
+            .iter()
+            .map(|def| def.line)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+}
+
+#[test]
+fn ignored_word_call_and_definition_survive_in_scan_evidence() {
+    let tree = Tree::new();
+    tree.write("caller.rs", "fn CacheBuffer() { with_helper(); }\n");
+    tree.write("def.rs", "fn with_helper() {}\n");
+    let out = scan(
+        &tree,
+        &default_query("Cache Buffer with"),
+        Limits::default(),
+        0,
+    );
+    assert_eq!(out.total_lines(), 1);
+    assert_eq!(file(&out, "caller.rs").links.called[0].name, "with_helper");
+    assert!(
+        out.files
+            .iter()
+            .all(|file| file.path != Path::new("def.rs"))
+    );
+    assert_eq!(out.link_only.len(), 1);
+    assert_eq!(out.link_only[0].links.defs[0].name, "with_helper");
+}
+
+#[test]
+fn a_base_definition_line_stays_beside_the_best_counted_line() {
+    let tree = Tree::new();
+    tree.write(
+        "a.rs",
+        "// with Cache\n// Buffer\nfn Cache() {} // with\n// cache buffer\n// cache buffer\n",
+    );
+    let out = scan(
+        &tree,
+        &default_query("with Cache Buffer"),
+        Limits::default(),
+        0,
+    );
+    let file = file(&out, "a.rs");
+    let records: Vec<_> = best_word_lines(file)
+        .iter()
+        .map(|record| record.line)
+        .collect();
+    assert_eq!(records, [3, 4]);
+}
+
+#[test]
+fn the_combined_pattern_accepts_all_single_matcher_hits() {
+    let query = default_query("With Cache+ Key");
+    let QueryPlan::Counted(words) = query.plan else {
+        panic!("expected counted words")
+    };
+    assert!(words.prefilter.is_some());
+    let exact = words.exact.as_ref().unwrap();
+    for line in [
+        "With",
+        "Cache+",
+        "cache+",
+        "Key",
+        "key",
+        "KEY",
+        "x CACHE+\r",
+        "Caché+",
+    ] {
+        if exact
+            .matchers
+            .iter()
+            .chain(&words.matchers)
+            .any(|m| m.is_match(line))
+        {
+            assert!(
+                words.may_match(line),
+                "the combined pattern missed {line:?}"
+            );
+        }
+    }
+    assert!(!words.may_match("Cache"));
+}

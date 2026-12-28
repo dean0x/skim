@@ -3576,3 +3576,81 @@ fn corrected_body_tiers_only_print_a_whole_name_for_one_word() {
     );
     assert!(!repeated.stdout.contains("\nfn transport() {}\n"));
 }
+
+#[test]
+fn default_word_pages_start_with_the_exact_view() {
+    let repo = SearchRepo::new();
+    repo.write("a.txt", "the Cache Buffer\n");
+    repo.write("b.txt", "the\n");
+    let zero_counted = ["b.txt"];
+    let rows = |args: &[&str]| {
+        let run = repo.search(args);
+        json_of(&run)["files"].as_array().unwrap().clone()
+    };
+    let check =
+        |phrase: &str, excluded: &[&str]| {
+            let exact = rows(&[phrase, "-S", "--json", "--limit", "40"]);
+            let expected: Vec<_> = exact
+                .iter()
+                .filter_map(|row| {
+                    let path = row["path"].as_str().unwrap();
+                    (!excluded.contains(&path)).then_some(path)
+                })
+                .collect();
+            assert!(!expected.is_empty());
+            let actual = rows(&[phrase, "--json", "--limit", "40"]);
+            let paths: Vec<_> = actual
+                .iter()
+                .map(|row| row["path"].as_str().unwrap())
+                .collect();
+            assert!(
+                paths.starts_with(&expected),
+                "{phrase}: {paths:?} does not start with {expected:?}"
+            );
+            assert!(paths.iter().all(|path| !excluded.contains(path)));
+            let page_size = 3;
+            let pages: Vec<_> = (0..actual.len())
+                .step_by(page_size)
+                .flat_map(|offset| {
+                    rows(&[
+                        phrase,
+                        "--json",
+                        "--limit",
+                        "3",
+                        "--offset",
+                        &offset.to_string(),
+                    ])
+                })
+                .collect();
+            assert_eq!(pages, actual);
+            assert!(actual.windows(2).all(
+                |rows| rows[0]["score"].as_f64().unwrap() >= rows[1]["score"].as_f64().unwrap()
+            ));
+        };
+    repo.track_all();
+    check("the Cache Buffer", &zero_counted);
+    repo.write("c.txt", "Cache Buffer\n");
+    repo.write("partial.txt", "Cache\n");
+    for index in 0..3 {
+        repo.write(&format!("new{index}.txt"), "cache buffer\n");
+    }
+    repo.track_all();
+    check("Cache Buffer", &[]);
+    check("the Cache Buffer", &zero_counted);
+    repo.write("d.txt", "Cache Buffer\n");
+    repo.track_all();
+    check("Cache Buffer", &[]);
+}
+
+#[test]
+fn a_file_with_only_an_ignored_word_gives_no_match() {
+    let repo = SearchRepo::new();
+    repo.write("b.txt", "the\n");
+    repo.track_all();
+    assert_eq!(repo.search(&["-S", "the Cache Buffer"]).code, 0);
+    let run = repo.search(&["the Cache Buffer", "--json"]);
+    assert_eq!(run.code, 1);
+    let result = json_of(&run);
+    assert_eq!(result["total_files"], 0);
+    assert_eq!(result["total_lines"], 0);
+}

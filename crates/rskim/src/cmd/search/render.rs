@@ -45,11 +45,13 @@ use serde_json::{Map, Value, json};
 
 use super::rank::{
     FALLBACK_MIN_FILES, FilePrior, LabelledInput, Ranked, WORD_VIEW_BEST_LINES,
-    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_labelled, rank_word_view,
+    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_counted_view, rank_labelled,
+    rank_word_view,
 };
 use super::roles::{BestDeclaration, Role, Unlabelled, WordDeclaration};
 use super::scan::{
     CapsHit, DefBody, DefText, DefinitionSite, FileScan, Limits, Record, ScanOutput,
+    best_word_lines,
 };
 use super::universe::LeftOut;
 use crate::output::{elision_marker_with_remedy, escape_text, quote_path, shown_text};
@@ -825,16 +827,7 @@ fn in_body(sites: &[&DefinitionSite], file: &FileScan, line: u32) -> bool {
 // ============================================================================
 
 fn word_inputs(files: &[FileScan]) -> Vec<WordInput<'_>> {
-    files
-        .iter()
-        .map(|f| WordInput {
-            path: &f.path,
-            prior: f.prior,
-            counts: &f.word_lines,
-            def_words: f.rank_name_words,
-            name_hit: f.name_hit,
-        })
-        .collect()
+    files.iter().map(FileScan::word_input).collect()
 }
 
 /// Every matched file in rank order, for the view of the query.
@@ -853,6 +846,16 @@ fn ranked_files(report: &Report<'_>) -> Vec<Ranked> {
                 .collect();
             rank_labelled(&inputs)
         }
+        View::Words if report.scan.counted_words => {
+            let exact = files
+                .iter()
+                .chain(&report.scan.link_only)
+                .enumerate()
+                .filter_map(|(index, file)| {
+                    Some((index, file.exact.as_ref()?.input(&file.path, file.prior)))
+                });
+            rank_counted_view(exact, &word_inputs(files))
+        }
         View::Words => rank_word_view(&word_inputs(files)),
     }
 }
@@ -868,6 +871,7 @@ fn all_words_count(report: &Report<'_>) -> usize {
 fn candidates<'r>(report: &Report<'_>, ranked: &'r [Ranked]) -> &'r [Ranked] {
     match report.query.view() {
         View::Labelled => ranked,
+        View::Words if report.scan.counted_words => ranked,
         View::Words => {
             let all = all_words_count(report);
             if all >= FALLBACK_MIN_FILES {
@@ -877,23 +881,6 @@ fn candidates<'r>(report: &Report<'_>, ranked: &'r [Ranked]) -> &'r [Ranked] {
             }
         }
     }
-}
-
-/// List the declaration line first when it matches. Fill the remaining slots
-/// with the lines that hold the most words, in source order as before.
-fn best_word_lines(file: &FileScan) -> Vec<&Record> {
-    let pinned = file.best_name.as_ref().map(|best| best.site.line);
-    let mut lines: Vec<&Record> = file.defs.iter().chain(&file.records).collect();
-    lines.sort_by_key(|r| {
-        (
-            pinned != Some(r.line),
-            std::cmp::Reverse(r.distinct_words),
-            r.line,
-        )
-    });
-    lines.truncate(WORD_VIEW_BEST_LINES);
-    lines.sort_by_key(|r| (pinned != Some(r.line), r.line));
-    lines
 }
 
 /// Only the complete name at its declaration site counts as shown. The same
@@ -953,7 +940,13 @@ fn called_definitions<'a>(report: &Report<'a>, page: &[Ranked]) -> CalledDefinit
         }
     }
     let mut sites = Vec::new();
-    for (index, file) in report.scan.files.iter().enumerate() {
+    for (index, file) in report
+        .scan
+        .files
+        .iter()
+        .chain(&report.scan.link_only)
+        .enumerate()
+    {
         for site in &file.links.defs {
             if let Some((order, caller, line, found)) = names.get_mut(site.name.as_str()) {
                 *found = true;

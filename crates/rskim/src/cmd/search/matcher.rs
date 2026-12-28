@@ -275,7 +275,7 @@ pub(super) fn name_tokens(name: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Compile `source` under the size limits.
-fn compile(source: &str, insensitive: bool) -> Result<Regex, regex::Error> {
+pub(super) fn compile(source: &str, insensitive: bool) -> Result<Regex, regex::Error> {
     RegexBuilder::new(source)
         .case_insensitive(insensitive)
         .size_limit(REGEX_SIZE_LIMIT)

@@ -291,7 +291,7 @@ fn a_word_query_has_one_case_rule_for_the_whole_phrase() {
     assert!(!info.ignore_case, "one capital makes the phrase sensitive");
     match query.plan {
         QueryPlan::Words(matchers) => assert_eq!(matchers.len(), 2),
-        QueryPlan::Pattern(_) => panic!("expected the word plan"),
+        _ => panic!("expected the legacy word plan"),
     }
     assert!(!query.identifier);
 
@@ -303,10 +303,10 @@ fn a_word_query_has_one_case_rule_for_the_whole_phrase() {
 fn a_default_word_list_ignores_case_but_one_name_stays_exact() {
     let text = "fn FetchData() {}";
     let (query, _) = build_query(&flags(&["fetch data"])).unwrap();
-    let QueryPlan::Words(matchers) = query.plan else {
-        panic!("expected the word plan");
+    let QueryPlan::Counted(words) = query.plan else {
+        panic!("expected the counted word plan");
     };
-    assert!(matchers.iter().all(|matcher| matcher.is_match(text)));
+    assert!(words.matchers.iter().all(|matcher| matcher.is_match(text)));
 
     let (query, _) = build_query(&flags(&["fetchData"])).unwrap();
     let QueryPlan::Pattern(matcher) = query.plan else {

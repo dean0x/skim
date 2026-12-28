@@ -648,3 +648,36 @@ fn the_word_tail_uses_the_key_when_displayed_scores_are_equal() {
     );
     assert!(view[5].score < 20_000.0 * MAX_WORDS as f64);
 }
+
+#[test]
+fn counted_full_matches_do_not_displace_exact_fallback_files() {
+    let paths: Vec<_> = (0..16).map(|index| format!("file{index:02}.rs")).collect();
+    let input = |index: usize, counts: &'static [u32]| {
+        word_input(Path::new(&paths[index]), FilePrior::Source, counts)
+    };
+    let exact = (0..13).map(|index| {
+        let counts: &[_] = if index < 2 { &[1, 1, 1] } else { &[1, 0, 0] };
+        (if index == 12 { 15 } else { index }, input(index, counts))
+    });
+    let counted: Vec<_> = (0..15)
+        .map(|index| {
+            input(
+                index,
+                if !(2..12).contains(&index) {
+                    &[1, 1]
+                } else {
+                    &[1, 0]
+                },
+            )
+        })
+        .collect();
+    let result = rank_counted_view(exact, &counted);
+    assert_eq!(order(&result), (0..15).collect::<Vec<_>>());
+    assert_eq!(
+        result[12].score,
+        rank_word_view(&counted)[2].score / 1_000.0
+    );
+    assert!(never_increases(
+        &result.iter().map(|file| file.score).collect::<Vec<_>>()
+    ));
+}

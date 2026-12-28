@@ -350,7 +350,7 @@ pub(super) fn rank_word_view(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
         .iter()
         .map(|rank| {
             let input = &inputs[rank.index];
-            debug_assert!(words >= 2 && input.counts.len() == words);
+            debug_assert!(words > 0 && input.counts.len() == words);
             debug_assert!(input.counts.iter().all(|&count| count > 0));
             let sum: f64 = input
                 .counts
@@ -373,6 +373,50 @@ pub(super) fn rank_word_view(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
     keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     for (rank, (_, _, reranked)) in tail.iter_mut().zip(keyed) {
         *rank = reranked;
+    }
+    ranked
+}
+
+/// Keep added files below every nonzero exact file score, even when an
+/// added file holds all sixteen words and an exact file holds only one.
+const ADDED_WORD_SCORE_DIVISOR: f64 = 1_000.0;
+
+/// Each group applies the same fallback independently. Exact inputs refer to
+/// counted indices, or to indices beyond the counted slice for link-only files.
+pub(super) fn rank_counted_view<'a>(
+    exact: impl IntoIterator<Item = (usize, WordInput<'a>)>,
+    counted: &[WordInput<'_>],
+) -> Vec<Ranked> {
+    let (indices, inputs): (Vec<_>, Vec<_>) = exact.into_iter().unzip();
+    let mut seen = vec![false; counted.len()];
+    let mut result = Vec::new();
+    for rank in rank_word_candidates(&inputs) {
+        let index = indices[rank.index];
+        if let Some(seen) = seen.get_mut(index) {
+            *seen = true;
+            result.push(Ranked { index, ..rank });
+        }
+    }
+    result.extend(
+        rank_word_candidates(counted)
+            .into_iter()
+            .filter_map(|rank| {
+                (!seen[rank.index]).then_some(Ranked {
+                    score: rank.score / ADDED_WORD_SCORE_DIVISOR,
+                    ..rank
+                })
+            }),
+    );
+    result
+}
+
+fn rank_word_candidates(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
+    let mut ranked = rank_word_view(inputs);
+    if let Some(first) = inputs.first() {
+        let full = files_with_all_words(inputs, first.counts.len());
+        if full >= FALLBACK_MIN_FILES {
+            ranked.truncate(full);
+        }
     }
     ranked
 }

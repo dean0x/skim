@@ -27,6 +27,8 @@ fn site(path: &str, first: u32, last: u32, text: &str) -> DefinitionSite {
 
 fn scan(lines: &[&str]) -> ScanOutput {
     let mut scan = ScanOutput {
+        link_only: Vec::new(),
+        counted_words: false,
         budget_definitions: Default::default(),
         files: Vec::new(),
         searched_files: 1,
@@ -41,6 +43,9 @@ fn scan(lines: &[&str]) -> ScanOutput {
         prior: FilePrior::Source,
         lines: lines.len() as u32,
         word_lines: vec![lines.len() as u32; 2],
+        exact: None,
+        protected_defs: Vec::new(),
+        counted_view: false,
         name_hit: false,
         unlabelled: None,
         markdown_sections_not_shown: false,

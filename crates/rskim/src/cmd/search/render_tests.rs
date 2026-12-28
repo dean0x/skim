@@ -60,6 +60,9 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         prior,
         lines: (defs.len() + rest.len()) as u32,
         word_lines: Vec::new(),
+        exact: None,
+        protected_defs: Vec::new(),
+        counted_view: false,
         name_hit: false,
         unlabelled: None,
         markdown_sections_not_shown: false,
@@ -83,6 +86,8 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
 fn scan_of(mut files: Vec<FileScan>) -> ScanOutput {
     files.sort_by(|a, b| a.path.cmp(&b.path));
     ScanOutput {
+        link_only: Vec::new(),
+        counted_words: false,
         budget_definitions: Default::default(),
         files,
         searched_files: 364,
@@ -2993,4 +2998,65 @@ fn code_call_prefixes_keep_the_holder_on_its_first_line_and_top_without_one() {
         "a.rs:1: [run] fn run() { call(); }"
     );
     assert_eq!(match_line("a.rs", &top, false), "a.rs:2: [top] call();");
+}
+
+#[test]
+fn both_formats_page_the_same_exact_then_counted_list() {
+    use crate::cmd::search::{args, build_query, scan, universe};
+
+    let dir = tempfile::tempdir().unwrap();
+    let example = [
+        ("a.txt", "the Cache Buffer\n"),
+        ("b.txt", "the Cache Buffer\n"),
+        ("c.txt", "Cache\n"),
+        ("d.txt", "cache buffer\n"),
+        ("e.txt", "cache buffer\n"),
+        ("f.txt", "cache buffer\n"),
+    ];
+    for (path, text) in example {
+        std::fs::write(dir.path().join(path), text).unwrap();
+    }
+    let args::SearchAction::Query(flags) = args::parse_flags(&["the Cache Buffer".into()]).unwrap()
+    else {
+        panic!("expected query flags");
+    };
+    let (query, info) = build_query(&flags).unwrap();
+    let config = scan::ScanConfig {
+        root: dir.path(),
+        query: &query,
+        limits: Limits::default(),
+        context: 0,
+        definition_mode: DefinitionMode::Ordinary,
+    };
+    let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())
+        .unwrap()
+        .label();
+    for (index, slice) in example.chunks(2).enumerate() {
+        let layout = Layout {
+            limit: Some(2),
+            offset: index * 2,
+            ..Layout::default()
+        };
+        let expected: Vec<_> = slice.iter().map(|(path, _)| *path).collect();
+        let json = json_of(&info, &scan, layout);
+        let paths: Vec<_> = json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, expected);
+        let text = render_with(&info, &scan, layout, Format::Text).stdout;
+        let paths: Vec<_> = text
+            .lines()
+            .filter_map(|line| {
+                let (path, _) = line.split_once("  ")?;
+                example
+                    .iter()
+                    .any(|(file, _)| *file == path)
+                    .then_some(path)
+            })
+            .collect();
+        assert_eq!(paths, expected);
+    }
 }
