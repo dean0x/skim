@@ -1434,8 +1434,9 @@ fn concept_def_shown(stdout: &[u8], def: &ConceptDef) -> anyhow::Result<bool> {
             .strip_prefix(&pointer_prefix)
             .and_then(|pointer| pointer.strip_prefix(&def.name))
         {
-            return suffix.is_empty()
-                || suffix.strip_prefix(", doc: ").is_some_and(|words| {
+            let doc_suffix = suffix.strip_suffix(" [doc limited]").unwrap_or(suffix);
+            return doc_suffix.is_empty()
+                || doc_suffix.strip_prefix(", doc: ").is_some_and(|words| {
                     words.split(", ").all(|word| {
                         !word.is_empty() && !word.chars().any(|c| c.is_whitespace() || c == ',')
                     })

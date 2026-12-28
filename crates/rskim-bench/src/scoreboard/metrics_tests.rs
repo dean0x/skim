@@ -1051,13 +1051,15 @@ fn a_budget_answer_with_one_changed_or_missing_line_is_not_complete() {
     let bpe = tiktoken_rs::cl100k_base().unwrap();
     let count = |answer: &str| bpe.encode_with_special_tokens(answer).len();
 
-    for (answer, complete) in [
-        (PINNED_CONCEPT_SOURCE, true),
-        ("#[cold]\nfn build_lock() {\n}\n", false),
-        ("fn build_lock() {\n}\n", false),
-        ("", false),
+    for (header_suffix, answer, complete) in [
+        ("", PINNED_CONCEPT_SOURCE, true),
+        (" [doc limited]", PINNED_CONCEPT_SOURCE, true),
+        (" doc: build [doc limited]", PINNED_CONCEPT_SOURCE, true),
+        ("", "#[cold]\nfn build_lock() {\n}\n", false),
+        (" [doc limited]", "fn build_lock() {\n}\n", false),
+        ("", "", false),
     ] {
-        let stdout = format!("def lib.rs:2-4:\n{answer}");
+        let stdout = format!("def lib.rs:2-4:{header_suffix}\n{answer}");
         repo.write("budget-answer", &stdout);
         let observed = runner.observe(repo.root(), &plans[0]).unwrap();
         let report = evaluate(&text, &plans, &[observed.observation]).unwrap();
@@ -1100,12 +1102,18 @@ fn the_concept_name_must_be_visible_at_the_frozen_site() {
 }
 
 #[test]
-fn a_concept_pointer_accepts_only_the_exact_doc_word_suffix() {
+fn a_concept_pointer_accepts_only_exact_doc_suffixes() {
     let def = golden_with(RANKED_CONCEPT).concepts.remove(0).def.unwrap();
     for (pointer, shown) in [
         ("build_lock", true),
         ("build_lock, doc: Phone", true),
         ("build_lock, doc: Phone, number", true),
+        ("build_lock [doc limited]", true),
+        ("build_lock, doc: Phone, number [doc limited]", true),
+        ("build_lock [doc limited] extra", false),
+        ("build_lock [doc limited] [doc limited]", false),
+        ("build_lock, doc: Phone number [doc limited]", false),
+        ("build_lock_other [doc limited]", false),
         ("build_lock, doc: ", false),
         ("build_lock, doc: , number", false),
         ("build_lock, doc: Phone, , number", false),

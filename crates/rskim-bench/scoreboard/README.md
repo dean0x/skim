@@ -346,7 +346,8 @@ These text calls are separate from the full JSON search. These rows are RATCHET,
 | `tokens.def_budget_median` | the median cl100k tokens of the budget call, stdout and stderr together | lower |
 
 A pointer can have no suffix or end with `, doc: WORD, WORD`. The `doc:` list needs at least one word, with no blanks or
-commas inside a word. The `, called from PATH:LINE` suffix counts only in the `called:` block.
+commas inside a word. Either form can end with ` [doc limited]`. The `, called from PATH:LINE` suffix counts only in
+the `called:` block.
 
 The harness probes once per skim runner with `skim search NAME --tokens 1500`, without `--def`. It uses a name from a frozen definition.
 Exit 0 with nonblank stdout confirms support. Exit 2 with empty stdout and the `skim search: unknown flag "--tokens"` diagnostic shows no support.
