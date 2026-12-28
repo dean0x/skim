@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::cmd::display_path;
-use crate::cmd::session::{AgentKind, InstructionEnv, RelativeOverride};
+use crate::cmd::session::{AgentKind, DetectionEnv, RelativeOverride};
 
 // ============================================================================
 // Global paths are absolute
@@ -60,7 +60,7 @@ impl std::error::Error for GlobalPathRefusal {}
 pub(super) fn require_absolute_global(
     agent: AgentKind,
     path: &Path,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> Result<(), GlobalPathRefusal> {
     env.checked_override(agent)
         .map_err(GlobalPathRefusal::RelativeOverride)?;
@@ -76,7 +76,7 @@ pub(super) fn require_absolute_global(
 /// An agent with no global instruction file passes: nothing is read or written.
 pub(super) fn check_global_target(
     agent: AgentKind,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> Result<(), GlobalPathRefusal> {
     match agent.instruction_file(true, env) {
         Some(path) => require_absolute_global(agent, &path, env),

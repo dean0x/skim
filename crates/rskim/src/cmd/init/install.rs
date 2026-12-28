@@ -3,23 +3,21 @@
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-use super::flags::{
-    DetectionEnv, InitFlags, PermissionsTier, detect_installed_agents, resolve_single_agent,
-};
+use super::flags::{InitFlags, PermissionsTier, detect_installed_agents, resolve_single_agent};
 use super::helpers::{
     HOOK_SCRIPT_NAME, atomic_write_settings, backup_config_file, check_mark, config_backup_name,
     display_entries, load_or_create_settings,
 };
 use super::hook_scope::{ProjectHookScope, SettingsFile, settings_write_path};
 use super::install_report::{self, AgentInstall, entry_noun};
-use super::old_entries::{clean_retired_hooks, remove_old_crush_hooks, remove_old_policy};
+use super::old_entries::{clean_retired_hooks, remove_old_policy};
 #[cfg(test)]
 use super::state::read_settings_json;
 use super::state::{DetectedState, ForeignPostHook, detect_state};
 use super::targets::{agent_names, install_targets};
 use crate::cmd::execution::write_line_to_stderr;
 use crate::cmd::hooks::{generate_hook_script, protocol_for_agent};
-use crate::cmd::session::{AgentKind, InstructionEnv};
+use crate::cmd::session::{AgentKind, DetectionEnv};
 use crate::cmd::{display_path, sanitize_for_display};
 
 // ============================================================================
@@ -59,6 +57,8 @@ fn verify_agent_installed(
     state: &DetectedState,
     agent: AgentKind,
     flags: &InitFlags,
+    env: &DetectionEnv,
+    named: bool,
 ) -> anyhow::Result<()> {
     // Claude Code: always proceed (we create ~/.claude/ if needed)
     if agent == AgentKind::ClaudeCode {
@@ -70,18 +70,21 @@ fn verify_agent_installed(
         return Ok(());
     }
 
-    // Check if the config dir exists (or a parent indicator)
-    if !state.config_dir.exists() {
-        let hint = match agent {
-            AgentKind::Cursor => "Install Cursor from https://cursor.com",
-            AgentKind::GeminiCli => "Install Gemini CLI: npm install -g @google/gemini-cli",
-            AgentKind::CopilotCli => {
-                "Install GitHub Copilot CLI: gh extension install github/gh-copilot"
-            }
-            AgentKind::CodexCli => "Install Codex CLI: npm install -g @openai/codex",
-            AgentKind::Crush => "Install Crush from https://crushcode.ai",
-            AgentKind::ClaudeCode => unreachable!("handled above"),
-        };
+    let (program, hint) = match agent {
+        AgentKind::Cursor => ("cursor-agent", "Install Cursor from https://cursor.com"),
+        AgentKind::GeminiCli => (
+            "gemini",
+            "Install Gemini CLI: npm install -g @google/gemini-cli",
+        ),
+        AgentKind::CopilotCli => (
+            "copilot",
+            "Install GitHub Copilot CLI: npm install -g @github/copilot",
+        ),
+        AgentKind::CodexCli => ("codex", "Install Codex CLI: npm install -g @openai/codex"),
+        AgentKind::Crush => ("crush", "Install Crush: npm install -g @charmland/crush"),
+        AgentKind::ClaudeCode => return Ok(()),
+    };
+    if !(env.is_installed(agent)? || named && crate::runner::program_resolves(program)) {
         anyhow::bail!(
             "{} does not appear to be installed (config dir not found: {})\nhint: {}",
             agent.display_name(),
@@ -110,7 +113,7 @@ fn is_guidance_current(
     agent: AgentKind,
     flags: &InitFlags,
     skim_version: &str,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> bool {
     if flags.no_guidance {
         return true;
@@ -322,10 +325,10 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
         refuse_global_scope(flags, &det_env)?;
     }
     clean_retired_hooks(flags, &det_env);
-    remove_old_crush_hooks(flags, &det_env);
+    super::guidance::clean_old_crush_guidance(flags, &det_env)?;
     let mut reports = Vec::new();
     let outcome = if let Some(agent) = resolve_single_agent(flags) {
-        install_agent(flags, agent, &det_env, &mut reports)
+        install_agent(flags, agent, &det_env, true, &mut reports)
             .map(|()| std::process::ExitCode::SUCCESS)
     } else {
         run_install_auto_detect(flags, &det_env, &mut reports)
@@ -352,12 +355,8 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
 
 /// Whether a project install of `agent` here would write its global setup: its
 /// hook, or an instruction file that is also a global one.
-pub(crate) fn project_install_is_global(
-    agent: AgentKind,
-    det_env: &DetectionEnv,
-    env: &InstructionEnv,
-) -> bool {
-    det_env.project_is_global(agent)
+pub(crate) fn project_install_is_global(agent: AgentKind, env: &DetectionEnv) -> bool {
+    env.project_is_global(agent)
         && (protocol_for_agent(agent).registers_hook()
             || GuidanceScope::for_flag(false).is_ok_and(|scope| {
                 matches!(
@@ -370,11 +369,10 @@ pub(crate) fn project_install_is_global(
 
 /// Stop a project install that would change the global setup of an agent.
 fn refuse_global_scope(flags: &InitFlags, det_env: &DetectionEnv) -> anyhow::Result<()> {
-    let env = InstructionEnv::from_process();
     let names: Vec<_> = resolve_single_agent(flags)
         .map_or_else(|| detect_installed_agents(det_env), |agent| vec![agent])
         .into_iter()
-        .filter(|&agent| project_install_is_global(agent, det_env, &env))
+        .filter(|&agent| project_install_is_global(agent, det_env))
         .map(|agent| agent.display_name())
         .collect();
     if names.is_empty() {
@@ -393,10 +391,11 @@ fn install_agent(
     flags: &InitFlags,
     agent: AgentKind,
     det_env: &DetectionEnv,
+    named: bool,
     reports: &mut Vec<AgentInstall>,
 ) -> anyhow::Result<()> {
     let mut report = AgentInstall::new(agent.display_name());
-    let result = run_install_single(flags, agent, det_env, &mut report);
+    let result = run_install_single(flags, agent, det_env, named, &mut report);
     report.failed = result.is_err();
     if !report.failed || !report.changes.is_empty() {
         reports.push(report);
@@ -431,7 +430,7 @@ fn run_install_auto_detect(
     det_env: &DetectionEnv,
     reports: &mut Vec<AgentInstall>,
 ) -> anyhow::Result<std::process::ExitCode> {
-    let targets = install_targets(flags, &InstructionEnv::from_process(), reports);
+    let targets = install_targets(flags, det_env, reports);
     let agents = detect_installed_agents(det_env);
     let code = match agents.as_slice() {
         [] if targets.handled == 0 => {
@@ -447,6 +446,7 @@ fn run_install_auto_detect(
                 &agent_flags_for_auto_detect(agent, flags),
                 agent,
                 det_env,
+                false,
                 reports,
             )?;
             std::process::ExitCode::SUCCESS
@@ -455,7 +455,7 @@ fn run_install_auto_detect(
             let mut code = std::process::ExitCode::SUCCESS;
             for agent in agents {
                 let agent_flags = agent_flags_for_auto_detect(agent, flags);
-                if let Err(error) = install_agent(&agent_flags, agent, det_env, reports) {
+                if let Err(error) = install_agent(&agent_flags, agent, det_env, false, reports) {
                     code = std::process::ExitCode::FAILURE;
                     let _ = write_line_to_stderr(&format!(
                         "  ✗ {}: failed — {error}",
@@ -475,19 +475,20 @@ fn run_install_single(
     flags: &InitFlags,
     agent: AgentKind,
     det_env: &DetectionEnv,
+    named: bool,
     report: &mut AgentInstall,
 ) -> anyhow::Result<()> {
-    let env = InstructionEnv::from_process();
+    let env = det_env;
     // Before any write: a relative guidance path is refused up front, so the
     // install does not stop half-done once the hook is in place.
     if !flags.no_guidance && !flags.project {
-        check_global_target(agent, &env)?;
+        check_global_target(agent, env)?;
     }
     let state = detect_state(agent, flags.project, det_env)?;
 
     let perm_dir = &state.config_dir;
 
-    verify_agent_installed(&state, agent, flags)?;
+    verify_agent_installed(&state, agent, flags, env, named)?;
     let protocol = protocol_for_agent(agent);
     report.cannot_change_commands = !protocol.changes_commands();
     if flags.dry_run {
@@ -500,20 +501,68 @@ fn run_install_single(
             agent.display_name()
         );
     }
-    if !flags.project && !flags.no_guidance && agent.instruction_file(true, &env).is_none() {
-        report.note = Some(format!(
-            "no global guidance file (in a repository, run `skim init --agent {} --project`)",
-            agent.cli_name()
-        ));
+    if agent == AgentKind::CodexCli && !flags.project {
+        report.note = super::codex_override_note(env);
+        if flags.dry_run
+            && let Some(note) = &report.note
+        {
+            println!("{note}");
+        }
     }
 
     if !protocol.registers_hook() {
+        if has_permissions {
+            if !flags.project && flags.permissions.is_none() {
+                report.offer_permissions = crate::cmd::permissions::permissions_protocol_for_agent(
+                    agent,
+                )
+                .is_some_and(|writer| {
+                    !writer.is_current(
+                        perm_dir,
+                        &crate::cmd::permissions::seeded_entries(writer.as_ref()),
+                    )
+                });
+            }
+            let removed = prune_retired_permissions(
+                agent,
+                perm_dir,
+                flags.dry_run,
+                state.project_scope.as_ref(),
+            );
+            report.retired_permissions(&removed);
+            if flags.dry_run {
+                print_dry_run_permissions(
+                    agent,
+                    flags.permissions,
+                    flags.permissions_tier,
+                    perm_dir,
+                )?;
+            } else if resolve_permissions_consent(flags, agent)? {
+                if let Some(scope) = &state.project_scope {
+                    scope.recheck(agent)?;
+                }
+                report
+                    .changes
+                    .extend(write_permissions(&state, flags.permissions_tier)?);
+            }
+        }
         report.changes.extend(install_without_hook(
             flags,
             agent,
             &state.skim_version,
-            &env,
+            env,
         )?);
+        if agent == AgentKind::CodexCli
+            && flags.project
+            && !flags.dry_run
+            && !flags.no_guidance
+            && is_guidance_current(agent, flags, &state.skim_version, env)
+        {
+            if let Some(scope) = &state.project_scope {
+                scope.recheck(agent)?;
+            }
+            super::guidance::set_codex_guide_record(perm_dir, true)?;
+        }
         return Ok(());
     }
 
@@ -543,7 +592,7 @@ fn run_install_single(
     let removed =
         prune_retired_permissions(agent, perm_dir, flags.dry_run, state.project_scope.as_ref());
 
-    let guidance_current = is_guidance_current(agent, flags, &state.skim_version, &env);
+    let guidance_current = is_guidance_current(agent, flags, &state.skim_version, env);
     let permissions_blocked = permissions_blocks_fast_path(flags, agent);
     report.retired_permissions(&removed);
     if !flags.project && flags.permissions.is_none() {
@@ -602,9 +651,6 @@ fn run_install_single(
         && integrity_verified
     {
         if flags.dry_run {
-            if report.note.is_some() {
-                println!("{}", no_global_file_note(agent));
-            }
             println!("  [dry-run] No change");
         }
         return Ok(());
@@ -620,7 +666,7 @@ fn run_install_single(
 
     let global = !flags.project;
     if flags.dry_run {
-        print_dry_run_actions(&state, flags.no_guidance, global, &env, agent)?;
+        print_dry_run_actions(&state, flags.no_guidance, global, env, agent)?;
         print_dry_run_permissions(agent, flags.permissions, flags.permissions_tier, perm_dir)?;
         return Ok(());
     }
@@ -638,7 +684,7 @@ fn run_install_single(
         &state,
         flags.no_guidance,
         global,
-        &env,
+        env,
         grant_permissions,
         flags.permissions_tier,
         dev_requested,
@@ -651,15 +697,11 @@ fn install_without_hook(
     flags: &InitFlags,
     agent: AgentKind,
     skim_version: &str,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> anyhow::Result<Option<String>> {
     remove_legacy_search_hooks(flags.dry_run);
     let global = !flags.project;
     let is_current = is_guidance_current(agent, flags, skim_version, env);
-    if flags.dry_run && global && !flags.no_guidance && agent.instruction_file(true, env).is_none()
-    {
-        println!("{}", no_global_file_note(agent));
-    }
     if flags.no_guidance || (!flags.force && is_current) {
         if flags.dry_run {
             println!("  [dry-run] No change");
@@ -692,7 +734,7 @@ pub(super) fn execute_install(
     state: &DetectedState,
     no_guidance: bool,
     global: bool,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     grant_permissions: bool,
     tier: PermissionsTier,
     dev_requested: bool,
@@ -1062,8 +1104,7 @@ fn patch_settings(state: &DetectedState) -> anyhow::Result<Option<String>> {
 
 // Re-export guidance symbols used by production code in this module.
 pub(super) use super::guidance::{
-    agents_reading_file, block_is_current, guidance_target, inject_guidance, no_global_file_note,
-    remove_guidance,
+    agents_reading_file, block_is_current, guidance_target, inject_guidance, remove_guidance,
 };
 pub(super) use super::guidance_path::{GuidanceScope, check_global_target};
 
@@ -1116,7 +1157,7 @@ pub(super) fn print_dry_run_actions(
     state: &DetectedState,
     no_guidance: bool,
     global: bool,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     agent: AgentKind,
 ) -> anyhow::Result<()> {
     let hook_script_path = state.hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
@@ -1147,7 +1188,7 @@ pub(super) fn print_dry_run_actions(
 fn print_dry_run_guidance(
     agent: AgentKind,
     global: bool,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> anyhow::Result<()> {
     let scope = GuidanceScope::for_flag(global)?;
     match guidance_target(agent, &scope, env) {
@@ -1155,7 +1196,6 @@ fn print_dry_run_guidance(
             "  [dry-run] Would inject guidance into {}",
             display_path(&target.shown)
         ),
-        Ok(None) if global => println!("{}", no_global_file_note(agent)),
         Ok(None) => {}
         Err(refusal) => refusal.report()?,
     }
@@ -1499,7 +1539,7 @@ mod tests {
     #[test]
     fn test_guidance_gate_is_open_only_for_a_current_block() {
         let home = tempfile::TempDir::new().unwrap();
-        let env = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
+        let env = DetectionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
         let file = home.path().join(".claude").join("CLAUDE.md");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let flags = global_flags();
@@ -1538,7 +1578,7 @@ mod tests {
     #[test]
     fn test_guidance_gate_is_open_when_guidance_is_off() {
         let home = tempfile::TempDir::new().unwrap();
-        let env = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
+        let env = DetectionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
         let mut flags = global_flags();
         flags.no_guidance = true;
 

@@ -24,8 +24,8 @@ pub(in crate::cmd) use cursor::{
 
 #[allow(unused_imports)] // ToolResult used by learn.rs tests
 pub(crate) use types::{
-    AgentKind, InstructionEnv, RelativeOverride, SessionFile, TimeFilter, ToolInput,
-    ToolInvocation, ToolResult, config_override, parse_duration_ago, require_absolute_override,
+    AgentKind, DetectionEnv, RelativeOverride, SessionFile, TimeFilter, ToolInput, ToolInvocation,
+    ToolResult, config_override, parse_duration_ago, require_absolute_override,
 };
 
 // ============================================================================

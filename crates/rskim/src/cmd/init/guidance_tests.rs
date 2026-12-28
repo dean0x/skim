@@ -7,11 +7,11 @@ use std::path::PathBuf;
 
 use super::{
     GuidanceFormat, GuidanceHooks, GuidanceScope, PathRefusal, TargetRefusal, agents_sharing_file,
-    guidance_target, inject_guidance, kept_shared_note, no_global_file_note, remove_guidance,
+    guidance_target, inject_guidance, kept_shared_note, remove_guidance,
 };
 use crate::cmd::init::guidance_block::CURSOR_RULE_FRONTMATTER;
 use crate::cmd::init::helpers::guidance_content;
-use crate::cmd::session::{AgentKind, InstructionEnv};
+use crate::cmd::session::{AgentKind, DetectionEnv};
 
 // ============================================================================
 // Helpers
@@ -25,8 +25,8 @@ fn abs_home() -> PathBuf {
 }
 
 /// An env whose every config-folder variable holds `value`.
-fn env_with_all(value: &str) -> InstructionEnv {
-    InstructionEnv::from_lookup(Some(abs_home()), |_| Some(OsString::from(value)))
+fn env_with_all(value: &str) -> DetectionEnv {
+    DetectionEnv::from_lookup(Some(abs_home()), |_| Some(OsString::from(value)))
 }
 
 // ============================================================================
@@ -52,7 +52,7 @@ fn remove_refuses_a_relative_override() {
 
     let error = remove_guidance(AgentKind::GeminiCli, true, &env, &[]).unwrap_err();
 
-    assert!(error.to_string().contains("GEMINI_CONFIG_DIR"), "{error}");
+    assert!(error.to_string().contains("GEMINI_CLI_HOME"), "{error}");
 }
 
 // ============================================================================
@@ -81,7 +81,7 @@ fn project_scope_ignores_the_overrides() {
 
 #[test]
 fn the_cursor_project_file_is_a_cursor_rule_file() {
-    // Cursor has no global file; its project file is a `.mdc` rule file.
+    // The project file uses the Cursor rule format.
     let root = tempfile::TempDir::new().unwrap();
     let env = env_with_all(RELATIVE_DIR);
 
@@ -97,32 +97,15 @@ fn the_cursor_project_file_is_a_cursor_rule_file() {
 }
 
 #[test]
-fn cursor_has_no_global_target() {
-    let env = env_with_all(RELATIVE_DIR);
-
-    let target = guidance_target(AgentKind::Cursor, &GuidanceScope::Global, &env).unwrap();
-
-    assert_eq!(target, None);
-}
-
-#[test]
-fn a_global_install_for_cursor_has_no_target_and_does_not_fall_back_to_the_project_file() {
-    let env = env_with_all(RELATIVE_DIR);
-
-    let target = inject_guidance(AgentKind::Cursor, true, &env).unwrap();
-
-    assert_eq!(
-        target, None,
-        "a global Cursor install must not write a file in the current folder"
-    );
-}
-
-#[test]
-fn the_cursor_note_names_the_project_command() {
-    assert_eq!(
-        no_global_file_note(AgentKind::Cursor),
-        "  Note: Cursor has no global guidance file. \
-         In a repository, run `skim init --agent cursor --project` to add it."
+fn cursor_global_target_writes_only_the_home_file() {
+    let home = tempfile::TempDir::new().unwrap();
+    let env = env_at(home.path());
+    inject_guidance(AgentKind::Cursor, true, &env).unwrap();
+    let file = home.path().join(".cursor/rules/skim.mdc");
+    assert!(
+        std::fs::read_to_string(file)
+            .unwrap()
+            .starts_with(CURSOR_RULE_FRONTMATTER)
     );
 }
 
@@ -208,7 +191,7 @@ fn install_and_uninstall_follow_a_global_link_to_a_regular_file() {
     std::fs::write(&real, "# My rules\n").unwrap();
     let at = claude.join("CLAUDE.md");
     std::os::unix::fs::symlink(&real, &at).unwrap();
-    let env = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
+    let env = DetectionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
 
     inject_guidance(AgentKind::ClaudeCode, true, &env).unwrap();
 
@@ -243,7 +226,7 @@ fn install_and_uninstall_leave_a_global_link_to_a_folder_alone() {
     std::fs::create_dir(&folder).unwrap();
     let at = claude.join("CLAUDE.md");
     std::os::unix::fs::symlink(&folder, &at).unwrap();
-    let env = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
+    let env = DetectionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
 
     inject_guidance(AgentKind::ClaudeCode, true, &env).unwrap();
     remove_guidance(AgentKind::ClaudeCode, true, &env, &[]).unwrap();
@@ -281,8 +264,8 @@ fn within_timeout<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 }
 
 /// An env whose global instruction files all sit under `home`.
-fn env_at(home: &Path) -> InstructionEnv {
-    InstructionEnv::from_lookup(Some(home.to_path_buf()), |_| None)
+fn env_at(home: &Path) -> DetectionEnv {
+    DetectionEnv::from_lookup(Some(home.to_path_buf()), |_| None)
 }
 
 /// A stale skim block that `inject_guidance` replaces.
@@ -602,9 +585,7 @@ fn every_render_the_selector_returns_holds_the_search_lines_and_fits_its_variant
         }
     }
 
-    // Six agents in two scopes, less the Cursor global file that does not exist,
-    // and one file for each guidance-only agent.
-    assert_eq!(seen, 11 + TARGETS.len());
+    assert_eq!(seen, 2 * AgentKind::all_supported().len() + TARGETS.len());
 }
 
 #[test]
@@ -652,22 +633,6 @@ fn a_project_claude_file_that_links_to_agents_md_gets_the_text_of_agents_md() {
     assert_eq!(claude.format.hooks, GuidanceHooks::NoHook);
 }
 
-#[test]
-fn two_agents_whose_variables_name_one_folder_share_one_global_render() {
-    let home = tempfile::TempDir::new().unwrap();
-    let shared = home.path().join("shared-agent-folder");
-    let crush_with_codex = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |name| {
-        matches!(name, "CODEX_HOME" | "CRUSH_CONFIG_DIR").then(|| shared.clone().into_os_string())
-    });
-
-    let with_codex = guidance_target(AgentKind::Crush, &GuidanceScope::Global, &crush_with_codex)
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(with_codex.path, shared.join("AGENTS.md"));
-    assert_eq!(with_codex.format.hooks, GuidanceHooks::NoHook);
-}
-
 #[cfg(unix)]
 #[test]
 fn linked_config_folders_share_one_render_and_keep_the_shared_block() {
@@ -679,13 +644,17 @@ fn linked_config_folders_share_one_render_and_keep_the_shared_block() {
         let alias = home.path().join("alias");
         std::fs::create_dir(&shared).unwrap();
         std::os::unix::fs::symlink(&shared, &alias).unwrap();
-        let file = shared.join(suffix).join("AGENTS.md");
+        let folder = shared.join(suffix);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("AGENTS.md");
+        std::fs::write(&file, "").unwrap();
+        std::os::unix::fs::symlink("AGENTS.md", folder.join("CRUSH.md")).unwrap();
         if existing {
             std::fs::write(&file, STALE_BLOCK).unwrap();
         }
-        let env = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |name| match name {
+        let env = DetectionEnv::from_lookup(Some(home.path().to_path_buf()), |name| match name {
             "CODEX_HOME" => Some(alias.join(suffix).into_os_string()),
-            "CRUSH_CONFIG_DIR" => Some(shared.join(suffix).into_os_string()),
+            "CRUSH_GLOBAL_CONFIG" => Some(shared.join(suffix).into_os_string()),
             _ => None,
         });
         let scope = GuidanceScope::Global;
@@ -1042,12 +1011,13 @@ fn a_claude_file_that_links_to_agents_md_is_shared_with_codex_and_crush() {
 }
 
 #[test]
-fn agents_share_a_global_file_only_when_their_variables_name_one_folder() {
+fn agents_with_different_guide_names_do_not_share_a_folder_target() {
     let home = tempfile::TempDir::new().unwrap();
     let shared = home.path().join("shared-agent-folder");
-    let apart = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
-    let together = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |name| {
-        matches!(name, "CODEX_HOME" | "CRUSH_CONFIG_DIR").then(|| shared.clone().into_os_string())
+    let apart = DetectionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
+    let together = DetectionEnv::from_lookup(Some(home.path().to_path_buf()), |name| {
+        matches!(name, "CODEX_HOME" | "CRUSH_GLOBAL_CONFIG")
+            .then(|| shared.clone().into_os_string())
     });
 
     assert_eq!(
@@ -1056,7 +1026,7 @@ fn agents_share_a_global_file_only_when_their_variables_name_one_folder() {
     );
     assert_eq!(
         agents_sharing_file(AgentKind::CodexCli, &GuidanceScope::Global, &together),
-        [AgentKind::Crush]
+        []
     );
 }
 

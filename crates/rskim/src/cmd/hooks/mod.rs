@@ -6,16 +6,14 @@
 //! |---|---|---|---|---|
 //! | Claude Code | `settings.json` | `PreToolUse`, `PostToolUse` | `Bash` | `~/.claude` |
 //! | Gemini CLI | `settings.json` | `BeforeTool` | `run_shell_command` | `~/.gemini` |
-//! | Codex CLI | `settings.json` | `PreToolUse` (no reply) | `Bash` | `~/.codex` |
-//! | Cursor, Copilot CLI, Crush | None | None | None | None |
+//! | Codex CLI, Cursor, Copilot CLI, Crush | None | None | None | None |
 //!
 //! Only the Claude Code hook changes commands. It can also replace the captured
 //! output of a Bash call after the run. The Gemini hook can set the exact-byte
 //! marker for PATH wrappers but gives no response.
 //!
-//! The Cursor, Copilot and Crush protocols still describe files from earlier
+//! The Codex, Cursor, Copilot and Crush protocols still describe files from earlier
 //! installs so init and uninstall can remove skim entries and keep user entries.
-//! For Copilot, `hook_config_dir()` locates the old hooks under `~/.copilot`.
 //! The project folder for Copilot remains `.github`.
 
 pub(crate) mod claude;
@@ -113,42 +111,10 @@ pub(crate) trait HookProtocol {
         None
     }
 
-    // -------------------------------------------------------------------------
-    // Hook artifact location seam
-    //
-    // `hook_config_dir` is the single point of indirection that decouples where
-    // hook scripts, SHA sidecars, and registration files (settings entry or
-    // skim.json) live from the agent's main config directory (`config_dir`).
-    // All call sites that derive hook artifact paths must route through this seam.
-    // -------------------------------------------------------------------------
-
-    /// Directory where hook artifacts (script, SHA sidecar, hook registration)
-    /// live for this agent.
-    ///
-    /// For all agents except Copilot CLI this equals `resolved_config_dir`
-    /// unchanged (passthrough default).
-    ///
-    /// Copilot CLI overrides to `~/.copilot` so that hook artifacts are stored
-    /// separately from the `~/.github` settings/rules dir.  Two conditions force
-    /// the override off so callers always stay sandboxable:
-    ///
-    /// - `project_scope = true` → caller requested a cwd-relative install; keep
-    ///   the path within the project tree.
-    /// - `has_override = true` → a `<AGENT>_CONFIG_DIR` env var is in effect;
-    ///   the caller-supplied path was explicitly chosen and must be honored.
-    fn hook_config_dir(
-        &self,
-        resolved_config_dir: &std::path::Path,
-        _project_scope: bool,
-        _has_override: bool,
-    ) -> std::path::PathBuf {
-        resolved_config_dir.to_path_buf()
-    }
-
     /// Whether `skim init` registers a hook for this agent. When `false`, it sets
     /// up only the instructions and the PATH wrappers.
     ///
-    /// Cursor, Copilot and Crush get no entry. Codex gets an awareness entry.
+    /// Codex, Cursor, Copilot and Crush get no entry.
     fn registers_hook(&self) -> bool {
         true
     }

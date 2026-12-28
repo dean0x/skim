@@ -11,7 +11,7 @@ use super::{
     GlobalPathRefusal, GuidanceScope, PathRefusal, check_folder_in_root, check_global_target,
     require_absolute_global, resolve_guidance_path,
 };
-use crate::cmd::session::{AgentKind, InstructionEnv, RelativeOverride};
+use crate::cmd::session::{AgentKind, DetectionEnv, RelativeOverride};
 
 // ============================================================================
 // Helpers
@@ -25,12 +25,12 @@ fn abs_home() -> PathBuf {
 }
 
 /// An env whose every config-folder variable holds `value`.
-fn env_with_all(value: &str) -> InstructionEnv {
-    InstructionEnv::from_lookup(Some(abs_home()), |_| Some(OsString::from(value)))
+fn env_with_all(value: &str) -> DetectionEnv {
+    DetectionEnv::from_lookup(Some(abs_home()), |_| Some(OsString::from(value)))
 }
 
-fn env_without_overrides() -> InstructionEnv {
-    InstructionEnv::from_lookup(Some(abs_home()), |_| None)
+fn env_without_overrides() -> DetectionEnv {
+    DetectionEnv::from_lookup(Some(abs_home()), |_| None)
 }
 
 /// A project folder (the root) and a second folder outside it.
@@ -163,7 +163,7 @@ fn an_absolute_global_path_passes() {
 #[test]
 fn a_relative_global_path_without_an_override_is_refused() {
     // A relative home folder gives a relative global path with no variable at fault.
-    let env = InstructionEnv::from_lookup(Some(PathBuf::from("relative-home")), |_| None);
+    let env = DetectionEnv::from_lookup(Some(PathBuf::from("relative-home")), |_| None);
     let path = AgentKind::ClaudeCode.instruction_file(true, &env).unwrap();
 
     let refused = require_absolute_global(AgentKind::ClaudeCode, &path, &env).unwrap_err();
@@ -172,21 +172,16 @@ fn a_relative_global_path_without_an_override_is_refused() {
 }
 
 #[test]
-fn an_agent_with_no_global_file_passes_the_target_check() {
-    // Cursor has no global instruction file, so a bad variable does not matter.
-    assert_eq!(
-        check_global_target(AgentKind::Cursor, &env_with_all(RELATIVE_DIR)),
-        Ok(())
-    );
+fn a_relative_cursor_cli_folder_is_refused_by_name() {
+    let error = check_global_target(AgentKind::Cursor, &env_with_all(RELATIVE_DIR)).unwrap_err();
+    assert!(error.to_string().contains("CURSOR_CONFIG_DIR"));
 }
 
 #[test]
 fn the_target_check_refuses_a_relative_override_of_every_agent_with_a_global_file() {
     let env = env_with_all(RELATIVE_DIR);
     for &agent in AgentKind::all_supported() {
-        let Some(var) = InstructionEnv::override_var(agent) else {
-            continue;
-        };
+        let var = DetectionEnv::override_var(agent);
         let refused = check_global_target(agent, &env).unwrap_err().to_string();
         assert!(refused.contains(var), "{agent}: {refused}");
     }

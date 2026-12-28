@@ -96,7 +96,7 @@ fn test_permissions_non_tty_writes_nothing_claude() {
 #[test]
 fn test_permissions_request_says_skim_writes_nothing_for_copilot() {
     let home = TempDir::new().unwrap();
-    let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+    let cfg = agent_config_dir(&home, "COPILOT_HOME");
     let project = git_project_dir(&home);
 
     common::skim_sandboxed(home.path())
@@ -131,7 +131,7 @@ fn init_and_uninstall_remove_recorded_copilot_entries_from_all_projects() {
     const USER: &str = "Bash(skim wc:*)";
     for uninstall in [false, true] {
         let home = TempDir::new().unwrap();
-        let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+        let cfg = agent_config_dir(&home, "COPILOT_HOME");
         let file = cfg.join("permissions-config.json");
         let record = cfg.join("skim-permissions.json");
         let original = json!({
@@ -183,7 +183,7 @@ fn a_copilot_record_that_skim_cannot_use_changes_nothing() {
     ] {
         for uninstall in [false, true] {
             let home = TempDir::new().unwrap();
-            let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+            let cfg = agent_config_dir(&home, "COPILOT_HOME");
             std::fs::write(cfg.join("permissions-config.json"), CONFIG).unwrap();
             std::fs::write(cfg.join("skim-permissions.json"), record).unwrap();
 
@@ -208,7 +208,7 @@ fn a_copilot_record_that_skim_cannot_use_changes_nothing() {
 fn the_copilot_cleanup_keeps_a_valid_link_and_edits_its_target() {
     const CONFIG: &str = r#"{"/first":{"allow":["Bash(skim df:*)","Bash(mine:*)"]}}"#;
     let home = TempDir::new().unwrap();
-    let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+    let cfg = agent_config_dir(&home, "COPILOT_HOME");
     let target = home.path().join("my-permissions.json");
     let link = cfg.join("permissions-config.json");
     std::fs::write(&target, CONFIG).unwrap();
@@ -547,7 +547,7 @@ fn test_permissions_mirror_empty_proposals_no_prompt_no_write() {
 #[test]
 fn test_permissions_auto_detect_with_codex_override_succeeds() {
     let home = TempDir::new().unwrap();
-    let cfg = agent_config_dir(&home, "CODEX_CONFIG_DIR");
+    let cfg = agent_config_dir(&home, "CODEX_HOME");
 
     // Run with --permissions and only the Codex config directory created, so
     // Codex is the one agent that is "detected".  It must then be silently
@@ -880,7 +880,7 @@ fn test_rerun_on_current_install_reports_only_removed_entries() {
 fn copilot_keeps_the_record_if_the_config_link_has_no_separate_file() {
     for target in ["missing.json", "skim-permissions.json"] {
         let home = TempDir::new().unwrap();
-        let dir = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+        let dir = agent_config_dir(&home, "COPILOT_HOME");
         write_older_seed_sidecar(&dir, &["Bash(skim df:*)"]);
         let record = dir.join("skim-permissions.json");
         let original = std::fs::read(&record).unwrap();
@@ -900,7 +900,7 @@ fn copilot_keeps_the_record_if_the_config_link_has_no_separate_file() {
 #[test]
 fn copilot_keeps_the_record_if_the_project_file_is_outside_the_project() {
     let home = TempDir::new().unwrap();
-    agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+    agent_config_dir(&home, "COPILOT_HOME");
     let project = git_project_dir(&home);
     let config = project.join(".github");
     std::fs::create_dir_all(&config).unwrap();
@@ -927,7 +927,7 @@ fn copilot_keeps_the_record_if_the_project_file_is_outside_the_project() {
 #[test]
 fn test_install_completes_when_removal_cannot_read_the_config() {
     let home = TempDir::new().unwrap();
-    let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+    let cfg = agent_config_dir(&home, "COPILOT_HOME");
     let project = git_project_dir(&home);
     let config = cfg.join("permissions-config.json");
     std::fs::write(&config, b"{ not json").unwrap();

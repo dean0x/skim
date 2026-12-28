@@ -29,7 +29,7 @@ const AGENTS: &[(&str, &str)] = &[
     (".gemini", "Gemini CLI"),
     (".copilot", "Copilot CLI"),
     (".codex", "Codex CLI"),
-    (".crush", "Crush"),
+    (".config/crush", "Crush"),
     (".kiro", "Kiro"),
 ];
 

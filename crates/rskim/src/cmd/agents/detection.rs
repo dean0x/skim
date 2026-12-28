@@ -3,40 +3,45 @@
 use std::path::{Path, PathBuf};
 
 use crate::cmd::init::MAX_SETTINGS_SIZE;
-use crate::cmd::session::AgentKind;
+use crate::cmd::session::{AgentKind, DetectionEnv};
 
 use super::types::{AgentStatus, HookStatus, RulesInfo, SessionInfo};
 use super::util::{count_files_in_dir, count_files_recursive, dir_size_human, tilde_path};
 
 /// Detect all supported agents and return their status.
 pub(super) fn detect_all_agents() -> Vec<AgentStatus> {
-    let home = dirs::home_dir();
+    detect_agents(&DetectionEnv::from_process())
+}
+
+pub(super) fn detect_agents(env: &DetectionEnv) -> Vec<AgentStatus> {
     AgentKind::all_supported()
         .iter()
         .copied()
-        .map(|kind| detect_agent(kind, home.as_deref()))
+        .map(|kind| detect_agent(kind, env))
         .collect()
 }
 
 /// Detect a single agent's status.
-fn detect_agent(kind: AgentKind, home: Option<&Path>) -> AgentStatus {
+fn detect_agent(kind: AgentKind, env: &DetectionEnv) -> AgentStatus {
     match kind {
-        AgentKind::ClaudeCode => detect_claude_code(home),
-        AgentKind::Cursor => detect_cursor(home),
-        AgentKind::CodexCli => detect_codex_cli(home),
-        AgentKind::GeminiCli => detect_gemini_cli(home),
-        AgentKind::CopilotCli => detect_copilot_cli(home),
-        AgentKind::Crush => detect_crush(),
+        AgentKind::ClaudeCode => detect_claude_code(env),
+        AgentKind::Cursor => detect_cursor(env),
+        AgentKind::CodexCli => detect_codex_cli(env),
+        AgentKind::GeminiCli => detect_gemini_cli(env),
+        AgentKind::CopilotCli => detect_copilot_cli(env),
+        AgentKind::Crush => detect_crush(env),
     }
 }
 
-fn detect_claude_code(home: Option<&Path>) -> AgentStatus {
+fn detect_claude_code(env: &DetectionEnv) -> AgentStatus {
+    let config_dir = env.resolve(AgentKind::ClaudeCode, false).ok();
     let projects_dir = std::env::var("SKIM_PROJECTS_DIR")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| home.map(|h| AgentKind::ClaudeCode.config_dir(h).join("projects")));
+        .or_else(|| config_dir.as_ref().map(|dir| dir.join("projects")));
 
-    let detected = projects_dir.as_ref().is_some_and(|p| p.is_dir());
+    let detected = env.is_installed(AgentKind::ClaudeCode).unwrap_or(false)
+        || projects_dir.as_ref().is_some_and(|p| p.is_dir());
 
     let sessions = if detected {
         projects_dir.as_ref().map(|p| {
@@ -50,7 +55,6 @@ fn detect_claude_code(home: Option<&Path>) -> AgentStatus {
         None
     };
 
-    let config_dir = home.map(|h| AgentKind::ClaudeCode.config_dir(h));
     let hooks = detect_pretooluse_hook(config_dir.as_deref());
 
     let rules_dir = AgentKind::ClaudeCode.project_dir().join("rules");
@@ -68,14 +72,14 @@ fn detect_claude_code(home: Option<&Path>) -> AgentStatus {
     }
 }
 
-fn detect_cursor(home: Option<&Path>) -> AgentStatus {
+fn detect_cursor(env: &DetectionEnv) -> AgentStatus {
     // config_dir() handles macOS vs Linux detection internally
-    let state_path = home.and_then(|h| {
+    let state_path = env.home_dir.as_deref().and_then(|h| {
         let path = AgentKind::Cursor.config_dir(h);
         if path.is_dir() { Some(path) } else { None }
     });
 
-    let detected = state_path.is_some();
+    let detected = env.is_installed(AgentKind::Cursor).unwrap_or(false);
 
     let sessions = state_path.as_ref().map(|p| {
         let size = dir_size_human(p);
@@ -85,7 +89,9 @@ fn detect_cursor(home: Option<&Path>) -> AgentStatus {
         }
     });
 
-    let hooks = detect_pretooluse_hook(state_path.as_deref());
+    let hooks = HookStatus::NotSupported {
+        note: "guidance only (skim installs no hook)",
+    };
 
     let rules_dir = AgentKind::Cursor.project_dir().join("rules");
     let rules = Some(RulesInfo {
@@ -102,9 +108,9 @@ fn detect_cursor(home: Option<&Path>) -> AgentStatus {
     }
 }
 
-fn detect_codex_cli(home: Option<&Path>) -> AgentStatus {
-    let codex_dir = home.map(|h| AgentKind::CodexCli.config_dir(h));
-    let detected = codex_dir.as_ref().is_some_and(|p| p.is_dir());
+fn detect_codex_cli(env: &DetectionEnv) -> AgentStatus {
+    let codex_dir = env.resolve(AgentKind::CodexCli, false).ok();
+    let detected = env.is_installed(AgentKind::CodexCli).unwrap_or(false);
 
     let sessions = if detected {
         codex_dir.as_ref().and_then(|p| {
@@ -125,7 +131,7 @@ fn detect_codex_cli(home: Option<&Path>) -> AgentStatus {
 
     // Codex CLI provides guidance only — hooks cannot rewrite commands yet
     let hooks = HookStatus::NotSupported {
-        note: "guidance only (hooks cannot rewrite commands yet)",
+        note: "guidance only (skim installs no hook)",
     };
 
     let rules = codex_dir.as_ref().map(|p| {
@@ -145,9 +151,9 @@ fn detect_codex_cli(home: Option<&Path>) -> AgentStatus {
     }
 }
 
-fn detect_gemini_cli(home: Option<&Path>) -> AgentStatus {
-    let gemini_dir = home.map(|h| AgentKind::GeminiCli.config_dir(h));
-    let detected = gemini_dir.as_ref().is_some_and(|p| p.is_dir());
+fn detect_gemini_cli(env: &DetectionEnv) -> AgentStatus {
+    let gemini_dir = env.resolve(AgentKind::GeminiCli, false).ok();
+    let detected = env.is_installed(AgentKind::GeminiCli).unwrap_or(false);
 
     let sessions = None; // Gemini CLI doesn't persist session files locally
 
@@ -186,16 +192,13 @@ fn detect_gemini_cli(home: Option<&Path>) -> AgentStatus {
     }
 }
 
-fn detect_copilot_cli(home: Option<&Path>) -> AgentStatus {
-    // Copilot CLI stores configuration under ~/.copilot/ (the hook artifact location
-    // used since skim v2.11.0). Detection keys off this directory, not ~/.github/hooks/.
-    let copilot_dir = home.map(|h| h.join(".copilot"));
-    let detected = copilot_dir.as_ref().is_some_and(|p| p.is_dir());
+fn detect_copilot_cli(env: &DetectionEnv) -> AgentStatus {
+    let copilot_dir = env.resolve(AgentKind::CopilotCli, false).ok();
+    let detected = env.is_installed(AgentKind::CopilotCli).unwrap_or(false);
 
     let sessions = None; // Copilot CLI sessions are cloud-managed
 
-    // Hook registration: skim writes a dedicated ~/.copilot/hooks/skim.json.
-    // Check for that file directly rather than scanning all *.json files.
+    // Check the dedicated file for an old registration.
     let hooks = if detected {
         let skim_json = copilot_dir
             .as_ref()
@@ -240,16 +243,20 @@ fn detect_copilot_cli(home: Option<&Path>) -> AgentStatus {
     }
 }
 
-fn detect_crush() -> AgentStatus {
-    // Crush stores config in ~/.crush/ directory
+fn detect_crush(env: &DetectionEnv) -> AgentStatus {
+    let config = env.resolve(AgentKind::Crush, false).ok();
     let crush_dir = std::env::var("SKIM_CRUSH_DIR")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| AgentKind::Crush.config_dir(&h)));
-    let detected = crush_dir.as_ref().is_some_and(|p| p.is_dir());
+        .or_else(|| {
+            env.home_dir
+                .as_deref()
+                .map(|h| AgentKind::Crush.config_dir(h))
+        });
+    let detected = env.is_installed(AgentKind::Crush).unwrap_or(false);
 
     let sessions = if detected {
-        crush_dir.as_ref().map(|p| {
+        crush_dir.as_ref().filter(|p| p.is_dir()).map(|p| {
             let count = count_files_in_dir(p);
             SessionInfo {
                 path: tilde_path(p),
@@ -264,7 +271,7 @@ fn detect_crush() -> AgentStatus {
         note: "guidance only (skim installs no hook)",
     };
 
-    let rules = crush_dir.as_ref().map(|p| {
+    let rules = config.as_ref().map(|p| {
         let rules_dir = p.join("rules");
         RulesInfo {
             path: format!("{}/", rules_dir.display()),
@@ -396,7 +403,10 @@ mod tests {
         let home = dir.path();
         std::fs::create_dir_all(home.join(".copilot")).unwrap();
 
-        let status = detect_copilot_cli(Some(home));
+        let status =
+            detect_copilot_cli(&DetectionEnv::from_lookup(Some(home.to_path_buf()), |_| {
+                None
+            }));
         assert!(
             status.detected,
             "~/.copilot/ dir must trigger Copilot CLI detection"
@@ -414,7 +424,10 @@ mod tests {
         // Create ~/.github/hooks/ but NOT ~/.copilot/
         std::fs::create_dir_all(home.join(".github").join("hooks")).unwrap();
 
-        let status = detect_copilot_cli(Some(home));
+        let status =
+            detect_copilot_cli(&DetectionEnv::from_lookup(Some(home.to_path_buf()), |_| {
+                None
+            }));
         assert!(
             !status.detected,
             "~/.github/hooks/ alone must NOT trigger Copilot CLI detection after re-point"
@@ -444,7 +457,10 @@ mod tests {
         )
         .unwrap();
 
-        let status = detect_copilot_cli(Some(home));
+        let status =
+            detect_copilot_cli(&DetectionEnv::from_lookup(Some(home.to_path_buf()), |_| {
+                None
+            }));
         assert!(status.detected, "~/.copilot must be detected");
         assert!(
             matches!(status.hooks, HookStatus::Installed { .. }),
@@ -454,7 +470,7 @@ mod tests {
 
     #[test]
     fn test_detect_copilot_cli_hook_not_installed_when_no_home() {
-        let status = detect_copilot_cli(None);
+        let status = detect_copilot_cli(&DetectionEnv::default());
         assert!(!status.detected, "must not detect when home is None");
         assert!(
             matches!(status.hooks, HookStatus::NotInstalled),
@@ -464,7 +480,7 @@ mod tests {
 
     #[test]
     fn test_detect_all_agents_returns_all_kinds() {
-        let agents = detect_all_agents();
+        let agents = detect_agents(&DetectionEnv::default());
         assert_eq!(agents.len(), AgentKind::all_supported().len());
         for kind in AgentKind::all_supported() {
             assert!(

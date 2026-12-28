@@ -655,6 +655,10 @@ fn print_hook_section(
             verdict.drift = true;
             continue;
         }
+        if agent == AgentKind::CodexCli && env.is_installed(agent).unwrap_or(false) {
+            println!("  –  codex  (works through the guide in AGENTS.md; no hook)");
+            continue;
+        }
         let facts = match crate::cmd::init::hook_facts(agent) {
             Ok(f) => f,
             Err(e) => {
@@ -791,14 +795,19 @@ fn foreign_post_hook_notes(facts: &crate::cmd::init::HookFacts) -> Vec<String> {
 /// hook (Codex and the guidance-only agents have none).
 fn print_guidance_section() {
     println!("Guidance  (notes only; they never change the exit code)");
-    let env = crate::cmd::session::InstructionEnv::from_process();
+    let env = crate::cmd::session::DetectionEnv::from_process();
     let root = std::env::current_dir().ok();
     let mut facts = crate::cmd::init::guidance_report(&env, root.as_deref());
-    mark_global_setups(
-        &mut facts,
-        &crate::cmd::init::DetectionEnv::from_process(),
-        &env,
-    );
+    mark_global_setups(&mut facts, &env);
+    if let Some(path) = crate::cmd::init::old_crush_guidance_path(&env) {
+        println!(
+            "  Note: old Crush guidance in {}; run `skim init --agent crush`",
+            crate::cmd::display_path(&path)
+        );
+    }
+    if let Some(note) = crate::cmd::init::codex_override_note(&env) {
+        println!("{note}");
+    }
     for line in guidance_lines(&facts, env!("CARGO_PKG_VERSION"), root.is_some()) {
         println!("{line}");
     }
@@ -808,15 +817,14 @@ fn print_guidance_section() {
 /// that the remedy is a command that works in this folder.
 fn mark_global_setups(
     facts: &mut [crate::cmd::init::GuidanceFact],
-    det_env: &crate::cmd::init::DetectionEnv,
-    env: &crate::cmd::session::InstructionEnv,
+    env: &crate::cmd::session::DetectionEnv,
 ) {
     use crate::cmd::init::{FileScope, Reader, project_install_is_global};
 
     for fact in facts {
         if let (FileScope::Project, Some(&Reader::Agent(agent))) =
             (fact.scope, fact.readers.first())
-            && project_install_is_global(agent, det_env, env)
+            && project_install_is_global(agent, env)
         {
             fact.scope = FileScope::ProjectOfGlobalSetup;
         }

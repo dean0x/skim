@@ -25,7 +25,7 @@ use super::guidance_block::{BlockStatus, Marker, block_status};
 use super::guidance_path::{GlobalPathRefusal, GuidanceScope, PathRefusal, guidance_file_key};
 use super::targets::TARGETS;
 use crate::cmd::safe_fs::ReadFailure;
-use crate::cmd::session::{AgentKind, InstructionEnv};
+use crate::cmd::session::{AgentKind, DetectionEnv};
 
 /// Where a guidance file lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +126,7 @@ pub(crate) struct GuidanceFact {
 ///
 /// `root` is the project folder. With `None` the project scope is not looked at.
 /// Global facts come first, then the targets, then the project files.
-pub(crate) fn guidance_report(env: &InstructionEnv, root: Option<&Path>) -> Vec<GuidanceFact> {
+pub(crate) fn guidance_report(env: &DetectionEnv, root: Option<&Path>) -> Vec<GuidanceFact> {
     let mut report = Report::default();
     report.add_agents(FileScope::Global, &GuidanceScope::Global, env);
     report.add_targets(env);
@@ -159,7 +159,7 @@ enum Candidate<'a> {
 
 impl Report {
     /// Add the global or project file of every agent in `scope`.
-    fn add_agents(&mut self, kind: FileScope, scope: &GuidanceScope, env: &InstructionEnv) {
+    fn add_agents(&mut self, kind: FileScope, scope: &GuidanceScope, env: &DetectionEnv) {
         for &agent in AgentKind::all_supported() {
             let reader = Reader::Agent(agent);
             match guidance_target(agent, scope, env) {
@@ -190,7 +190,7 @@ impl Report {
     }
 
     /// Add the file of every guidance-only target whose agent is installed.
-    fn add_targets(&mut self, env: &InstructionEnv) {
+    fn add_targets(&mut self, env: &DetectionEnv) {
         for agent in TARGETS {
             let reader = Reader::Target(agent.name);
             match agent.resolve(env) {

@@ -5,13 +5,14 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 mod common;
 
-fn skim_cmd() -> Command {
-    common::skim()
+fn skim_cmd(home: &TempDir) -> Command {
+    common::skim_sandboxed(home.path())
 }
 
 #[test]
 fn test_agents_help() {
-    skim_cmd()
+    let home = TempDir::new().unwrap();
+    skim_cmd(&home)
         .args(["agents", "--help"])
         .assert()
         .success()
@@ -21,7 +22,8 @@ fn test_agents_help() {
 
 #[test]
 fn test_agents_short_help() {
-    skim_cmd()
+    let home = TempDir::new().unwrap();
+    skim_cmd(&home)
         .args(["agents", "-h"])
         .assert()
         .success()
@@ -30,8 +32,9 @@ fn test_agents_short_help() {
 
 #[test]
 fn test_agents_runs_without_crash() {
+    let home = TempDir::new().unwrap();
     // Should succeed even with no agents detected
-    skim_cmd()
+    skim_cmd(&home)
         .args(["agents"])
         .assert()
         .success()
@@ -40,7 +43,8 @@ fn test_agents_runs_without_crash() {
 
 #[test]
 fn test_agents_json_output_valid_json() {
-    let output = skim_cmd()
+    let home = TempDir::new().unwrap();
+    let output = skim_cmd(&home)
         .args(["agents", "--json"])
         .output()
         .expect("failed to run skim agents --json");
@@ -67,13 +71,14 @@ fn test_agents_json_output_valid_json() {
 
 #[test]
 fn test_agents_detects_claude_code_with_fixture() {
+    let home = TempDir::new().unwrap();
     let dir = TempDir::new().unwrap();
     let project_dir = dir.path().join("test-project");
     std::fs::create_dir_all(&project_dir).unwrap();
     std::fs::write(project_dir.join("session.jsonl"), "{}").unwrap();
     std::fs::write(project_dir.join("other.jsonl"), "{}").unwrap();
 
-    skim_cmd()
+    skim_cmd(&home)
         .args(["agents"])
         .env("SKIM_PROJECTS_DIR", dir.path().to_str().unwrap())
         .assert()
@@ -86,12 +91,13 @@ fn test_agents_detects_claude_code_with_fixture() {
 
 #[test]
 fn test_agents_json_detects_claude_code_with_fixture() {
+    let home = TempDir::new().unwrap();
     let dir = TempDir::new().unwrap();
     let project_dir = dir.path().join("test-project");
     std::fs::create_dir_all(&project_dir).unwrap();
     std::fs::write(project_dir.join("session.jsonl"), "{}").unwrap();
 
-    let output = skim_cmd()
+    let output = skim_cmd(&home)
         .args(["agents", "--json"])
         .env("SKIM_PROJECTS_DIR", dir.path().to_str().unwrap())
         .output()
@@ -121,7 +127,8 @@ fn test_agents_json_detects_claude_code_with_fixture() {
 
 #[test]
 fn test_agents_lists_all_supported() {
-    let output = skim_cmd()
+    let home = TempDir::new().unwrap();
+    let output = skim_cmd(&home)
         .args(["agents", "--json"])
         .output()
         .expect("failed to run skim agents --json");
@@ -146,7 +153,8 @@ fn test_agents_lists_all_supported() {
 
 #[test]
 fn test_agents_text_output_shows_all_names() {
-    skim_cmd()
+    let home = TempDir::new().unwrap();
+    skim_cmd(&home)
         .args(["agents"])
         .assert()
         .success()
@@ -163,11 +171,12 @@ fn test_agents_text_output_shows_all_names() {
 
 #[test]
 fn test_agents_no_agents_all_not_detected() {
+    let home = TempDir::new().unwrap();
     // Point all providers to nonexistent paths -- all should show "not detected"
     let dir = TempDir::new().unwrap();
     let nonexistent = dir.path().join("nonexistent");
 
-    let output = skim_cmd()
+    let output = skim_cmd(&home)
         .args(["agents", "--json"])
         .env("SKIM_PROJECTS_DIR", nonexistent.to_str().unwrap())
         .env("SKIM_CODEX_SESSIONS_DIR", nonexistent.to_str().unwrap())
@@ -216,7 +225,8 @@ const EXPECTED_AGENTS: &[&str] = &[
 
 #[test]
 fn test_agents_json_has_expected_count() {
-    let output = skim_cmd().args(["agents", "--json"]).output().unwrap();
+    let home = TempDir::new().unwrap();
+    let output = skim_cmd(&home).args(["agents", "--json"]).output().unwrap();
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -233,6 +243,7 @@ fn test_agents_json_has_expected_count() {
 
 #[test]
 fn test_agents_claude_detected_with_session_count() {
+    let home = TempDir::new().unwrap();
     let dir = TempDir::new().unwrap();
     let project_dir = dir.path().join("test-project");
     std::fs::create_dir_all(&project_dir).unwrap();
@@ -240,7 +251,7 @@ fn test_agents_claude_detected_with_session_count() {
     std::fs::write(project_dir.join("session2.jsonl"), "{}").unwrap();
     std::fs::write(project_dir.join("session3.jsonl"), "{}").unwrap();
 
-    let output = skim_cmd()
+    let output = skim_cmd(&home)
         .args(["agents", "--json"])
         .env("SKIM_PROJECTS_DIR", dir.path().to_str().unwrap())
         .output()
@@ -265,11 +276,12 @@ fn test_agents_claude_detected_with_session_count() {
 
 #[test]
 fn test_agents_crush_shows_hook_status() {
+    let home = TempDir::new().unwrap();
     // skim installs no hook for Crush.
     let dir = TempDir::new().unwrap();
     let nonexistent = dir.path().join("nonexistent");
 
-    let output = skim_cmd()
+    let output = skim_cmd(&home)
         .args(["agents", "--json"])
         .env("SKIM_CRUSH_DIR", nonexistent.to_str().unwrap())
         .output()
@@ -290,11 +302,12 @@ fn test_agents_crush_shows_hook_status() {
 
 #[test]
 fn test_agents_text_not_detected_without_fixtures() {
+    let home = TempDir::new().unwrap();
     // Text mode with no agents detected should say "not detected" for each
     let dir = TempDir::new().unwrap();
     let nonexistent = dir.path().join("nonexistent");
 
-    skim_cmd()
+    skim_cmd(&home)
         .args(["agents"])
         .env("SKIM_PROJECTS_DIR", nonexistent.to_str().unwrap())
         .env("SKIM_CRUSH_DIR", nonexistent.to_str().unwrap())
@@ -302,4 +315,38 @@ fn test_agents_text_not_detected_without_fixtures() {
         .success()
         .stdout(predicate::str::contains("not detected"))
         .stdout(predicate::str::contains("- "));
+}
+
+#[test]
+fn agent_list_uses_the_same_folders_as_setup() {
+    let home = TempDir::new().unwrap();
+    let codex = home.path().join("custom-codex");
+    let copilot = home.path().join("custom-copilot");
+    let gemini = home.path().join("custom-gemini");
+    for folder in [
+        &codex,
+        &copilot,
+        &gemini.join(".gemini"),
+        &home.path().join(".local/share/crush"),
+        &home.path().join(".local/share/cursor-agent"),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let output = common::skim_sandboxed(home.path())
+        .env("CODEX_HOME", &codex)
+        .env("COPILOT_HOME", &copilot)
+        .env("GEMINI_CLI_HOME", &gemini)
+        .args(["agents", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let list: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let agents = list["agents"].as_array().unwrap();
+    for name in ["codex", "copilot", "gemini", "crush", "cursor"] {
+        let agent = agents
+            .iter()
+            .find(|agent| agent["cli_name"] == name)
+            .unwrap();
+        assert_eq!(agent["detected"], true, "{name}");
+    }
 }

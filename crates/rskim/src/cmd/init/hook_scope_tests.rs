@@ -478,7 +478,7 @@ fn exercise_writers(agent: AgentKind, root: &Path) {
     use crate::cmd::permissions::{
         PermissionsTier, PruneMode, SeedOutcome, permissions_protocol_for_agent,
     };
-    use crate::cmd::session::InstructionEnv;
+    use crate::cmd::session::DetectionEnv;
 
     let dir = root.join(agent.dot_dir_name());
     let hook = protocol_for_agent(agent);
@@ -494,7 +494,7 @@ fn exercise_writers(agent: AgentKind, root: &Path) {
             &state,
             true,
             false,
-            &InstructionEnv::from_process(),
+            &DetectionEnv::from_process(),
             false,
             PermissionsTier::Seed,
             false,

@@ -28,7 +28,7 @@ use super::guidance_block::{GuidanceFormat, GuidanceHooks};
 use super::guidance_path::{GuidanceScope, PathRefusal, resolve_guidance_path};
 use super::install_report::AgentInstall;
 use crate::cmd::display_path;
-use crate::cmd::session::{AgentKind, InstructionEnv};
+use crate::cmd::session::{AgentKind, DetectionEnv, require_absolute_override};
 
 /// An agent that skim gives a guidance file and no hook.
 #[derive(Debug, Clone, Copy)]
@@ -101,13 +101,37 @@ impl GuidanceOnlyAgent {
     /// nothing.
     pub(super) fn resolve(
         &self,
-        env: &InstructionEnv,
+        env: &DetectionEnv,
     ) -> Option<Result<GuidanceTarget, PathRefusal>> {
-        let home = env.home_dir.as_deref()?;
-        if !home.join(self.root).is_dir() {
+        let (var, override_dir) = match self.root {
+            ".kiro" => ("KIRO_HOME", env.kiro_home.as_deref()),
+            ".cline" => ("CLINE_DIR", env.cline_dir.as_deref()),
+            _ => ("", None),
+        };
+        let dir = match require_absolute_override(var, override_dir) {
+            Ok(Some(dir)) => dir.to_path_buf(),
+            Ok(None) => {
+                let home = env.home_dir.as_deref()?;
+                home.join(self.root)
+            }
+            Err(error) => {
+                return Some(Err(PathRefusal::Unchecked {
+                    path: override_dir?.to_path_buf(),
+                    error: std::io::Error::other(error),
+                }));
+            }
+        };
+        let installed = dir.is_dir()
+            || (self.root == ".devin"
+                && env
+                    .home_dir
+                    .as_ref()
+                    .is_some_and(|home| home.join(".config/devin").is_dir()));
+        if !dir.is_absolute() || !installed {
             return None;
         }
-        let file = home.join(self.dir).join(self.file);
+        let subdir = self.dir.strip_prefix(self.root)?.strip_prefix('/')?;
+        let file = dir.join(subdir).join(self.file);
         Some(
             resolve_guidance_path(&file, &GuidanceScope::Global).map(|resolved| GuidanceTarget {
                 path: resolved.path,
@@ -168,7 +192,7 @@ impl TargetsRun {
 /// the policy refuses prints a note and is not a failure.
 pub(super) fn install_targets(
     flags: &InitFlags,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     reports: &mut Vec<AgentInstall>,
 ) -> TargetsRun {
     install_with(flags, env, reports, inject_into)
@@ -177,7 +201,7 @@ pub(super) fn install_targets(
 /// Accept the writer so a test can make one target fail.
 fn install_with(
     flags: &InitFlags,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     reports: &mut Vec<AgentInstall>,
     write: impl Fn(&GuidanceTarget) -> anyhow::Result<Option<String>>,
 ) -> TargetsRun {
@@ -227,7 +251,7 @@ fn install_with(
 /// Only a file that holds a skim block is touched, and the remover decides
 /// whether the whole file goes or only the block. With `--dry-run` it prints
 /// what it would remove and removes nothing.
-pub(super) fn remove_targets(flags: &InitFlags, env: &InstructionEnv) -> TargetsRun {
+pub(super) fn remove_targets(flags: &InitFlags, env: &DetectionEnv) -> TargetsRun {
     remove_with(flags, env, |target| remove_from(target, &[]))
 }
 
@@ -235,7 +259,7 @@ pub(super) fn remove_targets(flags: &InitFlags, env: &InstructionEnv) -> Targets
 /// fail.
 fn remove_with(
     flags: &InitFlags,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     remove: impl Fn(&GuidanceTarget) -> anyhow::Result<()>,
 ) -> TargetsRun {
     let mut run = TargetsRun::default();
@@ -268,7 +292,7 @@ fn remove_with(
 }
 
 fn removal_targets(
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> impl Iterator<Item = (&GuidanceOnlyAgent, Result<GuidanceTarget, PathRefusal>)> {
     TARGETS.iter().filter_map(|agent| {
         let target = agent.resolve(env)?;
@@ -283,7 +307,7 @@ fn removal_targets(
 /// file that skim leaves alone to `notes`.
 pub(super) fn plan_remove_targets(
     flags: &InitFlags,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     notes: &mut Vec<String>,
 ) -> Vec<String> {
     let mut plan = Vec::new();

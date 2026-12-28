@@ -131,11 +131,10 @@ pub const SANDBOX_REDIRECTED_VARS: &[(&str, &str)] = &[
     ("HOME", ""), // every `dirs::home_dir()` lookup, incl. wrapper + cache defaults
     ("CLAUDE_CONFIG_DIR", ".claude"), // Claude Code hook / settings / guidance
     ("CURSOR_CONFIG_DIR", ".cursor"), // Cursor config dir — read by `DetectionEnv`
-    ("GEMINI_CONFIG_DIR", ".gemini"), // Gemini CLI hook / settings / guidance
-    ("COPILOT_CONFIG_DIR", ".copilot"), // Copilot CLI hook / settings / guidance
-    ("CODEX_CONFIG_DIR", ".codex"), // Codex hook/settings path — `DetectionEnv`
-    ("CODEX_HOME", ".codex"), // Codex guidance path — `InstructionEnv`, a DIFFERENT var
-    ("CRUSH_CONFIG_DIR", ".crush"), // Crush CLI hook / settings / guidance
+    ("GEMINI_CLI_HOME", ""), // Gemini CLI hook / settings / guidance
+    ("COPILOT_HOME", ".copilot"), // Copilot CLI hook / settings / guidance
+    ("CODEX_HOME", ".codex"), // Codex setup
+    ("CRUSH_GLOBAL_CONFIG", ".config/crush"), // Crush CLI hook / settings / guidance
     ("SKIM_WRAPPERS_DIR", ".skim/bin"), // `~/.skim/bin` wrapper symlinks
     ("SKIM_CACHE_DIR", ".cache/skim"), // parser cache, hook.log, force-raw sidecars
     ("SKIM_ANALYTICS_DB", ".cache/skim/analytics.db"), // outranks SKIM_CACHE_DIR
@@ -157,30 +156,33 @@ pub const SANDBOX_PINNED_VARS: &[(&str, &str)] = &[
 /// assertion: a host `SKIM_PASSTHROUGH=1`, for instance, makes hook mode
 /// return empty stdout, which several hook tests assert as their success case.
 pub const SANDBOX_REMOVED_VARS: &[&str] = &[
-    "SKIM_REWRITTEN_FROM",      // rewrite-origin tag; drives the lossy-view marker
-    "SKIM_PASSTHROUGH",         // would bypass compression and short-circuit hook mode
-    "SKIM_HOOK_VERSION",        // hook handshake value — a host value fakes version drift
-    "SKIM_HOOK_BINARY",         // hook binary pin — a host value fakes path drift
-    "SKIM_HOOK_COMMIT",         // hook commit pin — a host value fakes commit drift
-    "SKIM_HOOK_AUDIT",          // would append JSON lines to a hook-audit log
-    "SKIM_SESSION_ID",          // analytics session attribution + sidecar keying
-    "SKIM_DEBUG",               // adds raw-fallback banners that break stderr assertions
-    "SKIM_DEPTH",               // restart-chain counter; a host value moves the refusal point
-    "SKIM_WRAPPER_PARENT",      // `<tool>:<pid>` marker; a host value could refuse a start
+    "XDG_CONFIG_HOME",
+    "KIRO_HOME",
+    "CLINE_DIR",
+    "SKIM_REWRITTEN_FROM", // rewrite-origin tag; drives the lossy-view marker
+    "SKIM_PASSTHROUGH",    // would bypass compression and short-circuit hook mode
+    "SKIM_HOOK_VERSION",   // hook handshake value — a host value fakes version drift
+    "SKIM_HOOK_BINARY",    // hook binary pin — a host value fakes path drift
+    "SKIM_HOOK_COMMIT",    // hook commit pin — a host value fakes commit drift
+    "SKIM_HOOK_AUDIT",     // would append JSON lines to a hook-audit log
+    "SKIM_SESSION_ID",     // analytics session attribution + sidecar keying
+    "SKIM_DEBUG",          // adds raw-fallback banners that break stderr assertions
+    "SKIM_DEPTH",          // restart-chain counter; a host value moves the refusal point
+    "SKIM_WRAPPER_PARENT", // `<tool>:<pid>` marker; a host value could refuse a start
     "SKIM_INPUT_COST_PER_MTOK", // cost estimates must use the documented default
-    "SKIM_PROJECTS_DIR",        // session-provider transcript dir (Claude)
-    "SKIM_CODEX_SESSIONS_DIR",  // session-provider transcript dir (Codex)
-    "SKIM_COPILOT_DIR",         // session-provider transcript dir (Copilot)
-    "SKIM_CURSOR_DB_PATH",      // session-provider transcript DB (Cursor)
-    "SKIM_GEMINI_DIR",          // session-provider transcript dir (Gemini)
-    "SKIM_CRUSH_DIR",           // session-provider transcript dir (Crush)
-    "ANTHROPIC_API_KEY",        // rskim-tokens credential; a host key reaches the live API
-    "CLAUDE_PROJECT_DIR",       // hook mode reads the permission rules of this folder
-    "GIT_CEILING_DIRECTORIES",  // `skim search` root walk; a host value moves the root
-    "GIT_DIR",                  // heatmap card repo lookup; a host value pins the repo
-    "GIT_WORK_TREE",            // heatmap card repo lookup; a host value pins the repo
-    "GOFLAGS",                  // `skim go test` reads it for `-cover`; go reads it too
-    "RAYON_NUM_THREADS",        // thread limit of `skim search`, `graph` and `discover`
+    "SKIM_PROJECTS_DIR",   // session-provider transcript dir (Claude)
+    "SKIM_CODEX_SESSIONS_DIR", // session-provider transcript dir (Codex)
+    "SKIM_COPILOT_DIR",    // session-provider transcript dir (Copilot)
+    "SKIM_CURSOR_DB_PATH", // session-provider transcript DB (Cursor)
+    "SKIM_GEMINI_DIR",     // session-provider transcript dir (Gemini)
+    "SKIM_CRUSH_DIR",      // session-provider transcript dir (Crush)
+    "ANTHROPIC_API_KEY",   // rskim-tokens credential; a host key reaches the live API
+    "CLAUDE_PROJECT_DIR",  // hook mode reads the permission rules of this folder
+    "GIT_CEILING_DIRECTORIES", // `skim search` root walk; a host value moves the root
+    "GIT_DIR",             // heatmap card repo lookup; a host value pins the repo
+    "GIT_WORK_TREE",       // heatmap card repo lookup; a host value pins the repo
+    "GOFLAGS",             // `skim go test` reads it for `-cover`; go reads it too
+    "RAYON_NUM_THREADS",   // thread limit of `skim search`, `graph` and `discover`
 ];
 
 /// Env vars deliberately inherited from the host.

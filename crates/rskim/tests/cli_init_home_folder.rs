@@ -318,7 +318,7 @@ fn an_agent_without_a_hook_installs_in_the_home_folder() {
         fs::create_dir_all(home.path.join(folder)).expect("agent folder");
         let skim = |args: &[&str]| {
             common::skim_sandboxed(&home.path)
-                .env_remove("COPILOT_CONFIG_DIR")
+                .env_remove("COPILOT_HOME")
                 .args(["init", "--project", "--agent", agent])
                 .args(args)
                 .current_dir(&home.path)
@@ -342,7 +342,7 @@ fn an_agent_without_a_hook_installs_in_the_home_folder() {
             let old = text.replace(env!("CARGO_PKG_VERSION"), "3.0.0");
             fs::write(home.path.join(project), old).expect("stale");
             let doctor = common::skim_sandboxed(&home.path)
-                .env_remove("COPILOT_CONFIG_DIR")
+                .env_remove("COPILOT_HOME")
                 .arg("doctor")
                 .output()
                 .expect("skim must start");
@@ -366,7 +366,7 @@ fn a_project_install_stops_when_its_instruction_file_is_global() {
     let folder = home.path.join(".github");
     fs::create_dir_all(&folder).expect("agent folder");
     let output = common::skim_sandboxed(&home.path)
-        .env("COPILOT_CONFIG_DIR", &folder)
+        .env("COPILOT_HOME", &folder)
         .args(["init", "--project", "--agent", "copilot"])
         .current_dir(&home.path)
         .output()

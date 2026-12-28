@@ -2,9 +2,7 @@
 
 use super::guidance_path::guidance_file_key;
 use crate::cmd::hooks::protocol_for_agent;
-use crate::cmd::session::{
-    AgentKind, RelativeOverride, config_override, require_absolute_override,
-};
+use crate::cmd::session::{AgentKind, DetectionEnv};
 
 /// Which scope of tool permissions to seed during `skim init --permissions`.
 ///
@@ -107,155 +105,7 @@ pub(super) fn resolve_single_agent(flags: &InitFlags) -> Option<AgentKind> {
     flags.agent
 }
 
-/// Injected environment values for [`detect_installed_agents`] and config-dir
-/// resolution on both the detection path and the install/uninstall write path.
-///
-/// Created once at the CLI boundary and threaded to callers, eliminating
-/// per-call env-var reads and enabling race-free unit testing. Mirrors the
-/// [`crate::cmd::session::InstructionEnv`] pattern used for instruction files.
-///
-/// ARCHITECTURE: `from_process()` reads env exactly once at the system
-/// boundary. Test code constructs this struct directly with controlled paths.
-/// `resolve()` is the single source of truth for config-dir resolution (applies
-/// PF-002: one resolver, not two independent paths).
-#[derive(Debug, Default)]
-pub(crate) struct DetectionEnv {
-    pub(crate) home_dir: Option<std::path::PathBuf>,
-    /// `CLAUDE_CONFIG_DIR` override
-    pub(crate) claude_config_dir: Option<std::path::PathBuf>,
-    /// `CURSOR_CONFIG_DIR` override
-    pub(crate) cursor_config_dir: Option<std::path::PathBuf>,
-    /// `GEMINI_CONFIG_DIR` override
-    pub(crate) gemini_config_dir: Option<std::path::PathBuf>,
-    /// `COPILOT_CONFIG_DIR` override
-    pub(crate) copilot_config_dir: Option<std::path::PathBuf>,
-    /// `CODEX_CONFIG_DIR` override
-    pub(crate) codex_config_dir: Option<std::path::PathBuf>,
-    /// `CRUSH_CONFIG_DIR` override
-    pub(crate) crush_config_dir: Option<std::path::PathBuf>,
-}
-
 impl DetectionEnv {
-    /// Read env once at the system boundary.
-    ///
-    /// Call this in `main`-adjacent code, then thread the struct down to
-    /// callers — never call from within library functions.
-    pub(crate) fn from_process() -> Self {
-        Self::from_lookup(dirs::home_dir(), |name| std::env::var_os(name))
-    }
-
-    /// Build the struct from a variable lookup instead of the process env, so a
-    /// test can drive every variable without mutating the process.
-    ///
-    /// An empty value counts as unset (see [`config_override`]). A relative value
-    /// is kept as it is: [`DetectionEnv::checked_override`] refuses it.
-    pub(crate) fn from_lookup(
-        home_dir: Option<std::path::PathBuf>,
-        lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
-    ) -> Self {
-        let read = |name: &str| config_override(lookup(name));
-        Self {
-            home_dir,
-            claude_config_dir: read("CLAUDE_CONFIG_DIR"),
-            cursor_config_dir: read("CURSOR_CONFIG_DIR"),
-            gemini_config_dir: read("GEMINI_CONFIG_DIR"),
-            copilot_config_dir: read("COPILOT_CONFIG_DIR"),
-            codex_config_dir: read("CODEX_CONFIG_DIR"),
-            crush_config_dir: read("CRUSH_CONFIG_DIR"),
-        }
-    }
-
-    /// The variable that overrides the config folder of `agent`.
-    pub(crate) fn override_var(agent: AgentKind) -> &'static str {
-        match agent {
-            AgentKind::ClaudeCode => "CLAUDE_CONFIG_DIR",
-            AgentKind::Cursor => "CURSOR_CONFIG_DIR",
-            AgentKind::GeminiCli => "GEMINI_CONFIG_DIR",
-            AgentKind::CopilotCli => "COPILOT_CONFIG_DIR",
-            AgentKind::CodexCli => "CODEX_CONFIG_DIR",
-            AgentKind::Crush => "CRUSH_CONFIG_DIR",
-        }
-    }
-
-    /// Return the per-agent config-dir override for `agent`, if any.
-    ///
-    /// Single enumeration point for the agent → override-field mapping.
-    /// `any_override` and the filter match in [`detect_installed_agents`]
-    /// both delegate here so that adding a new agent only requires one edit.
-    pub(crate) fn override_for(&self, agent: AgentKind) -> Option<&std::path::Path> {
-        match agent {
-            AgentKind::ClaudeCode => self.claude_config_dir.as_deref(),
-            AgentKind::Cursor => self.cursor_config_dir.as_deref(),
-            AgentKind::GeminiCli => self.gemini_config_dir.as_deref(),
-            AgentKind::CopilotCli => self.copilot_config_dir.as_deref(),
-            AgentKind::CodexCli => self.codex_config_dir.as_deref(),
-            AgentKind::Crush => self.crush_config_dir.as_deref(),
-        }
-    }
-
-    /// The override for `agent`, or a typed refusal when its value is relative.
-    ///
-    /// The refusal names the variable. [`DetectionEnv::resolve`] and
-    /// [`detect_installed_agents`] both go through here, so every caller applies
-    /// the same rule; `skim doctor` can print the refusal as a "not checked" row.
-    pub(crate) fn checked_override(
-        &self,
-        agent: AgentKind,
-    ) -> Result<Option<&std::path::Path>, RelativeOverride> {
-        require_absolute_override(Self::override_var(agent), self.override_for(agent))
-    }
-
-    /// Resolve the config directory for `agent` with the following precedence:
-    ///
-    /// 1. `--project` flag → CWD-relative `.<agent-dir>/` (e.g., `.claude/`).
-    /// 2. Per-agent env override (`CLAUDE_CONFIG_DIR`, `CURSOR_CONFIG_DIR`, …)
-    ///    → that path verbatim. An empty value counts as unset. A relative value
-    ///    is an error that names the variable.
-    /// 3. Home-directory default via [`AgentKind::config_dir`], which handles
-    ///    platform-specific paths:
-    ///    - **Cursor (macOS)**: `~/Library/Application Support/Cursor` when
-    ///      that directory exists at runtime (global config, not project scope).
-    ///    - **Cursor (Linux/other)**: `~/.config/Cursor`.
-    ///    - **All others**: `~/<dot_dir_name>` (e.g., `~/.claude`).
-    ///
-    /// Note: `~/.cursor` is the *project-scope* dot-directory; Cursor's
-    /// *global* config lives under `Library/Application Support/Cursor` (macOS)
-    /// or `~/.config/Cursor` (Linux). The `is_dir()` branch in
-    /// `AgentKind::config_dir` handles the macOS vs. Linux detection at runtime.
-    ///
-    /// **Cursor is IDE-only**: skim integrates with Cursor via
-    /// the IDE hook + `.mdc` guidance rules only. The Cursor CLI has no
-    /// rewrite-capable hook event, so no permissions file is seeded for Cursor.
-    /// Config-dir resolution still runs (for hook/guidance install), but the
-    /// permissions factory returns `None` for [`AgentKind::Cursor`].
-    ///
-    /// This is the single authoritative config-dir resolver. All install,
-    /// uninstall, and detection code paths MUST call this — not read env vars
-    /// independently (avoids the PF-002 split-resolver hazard).
-    /// Project hook writers must also check paths with `ProjectHookScope`.
-    pub(crate) fn resolve(
-        &self,
-        agent: AgentKind,
-        project: bool,
-    ) -> anyhow::Result<std::path::PathBuf> {
-        if project {
-            return Ok(std::env::current_dir()?.join(agent.dot_dir_name()));
-        }
-
-        // Per-agent env override: honored for ALL agents (not just ClaudeCode).
-        // A relative override is refused, with the variable named.
-        if let Some(override_path) = self.checked_override(agent)? {
-            return Ok(override_path.to_path_buf());
-        }
-
-        // Home-directory default (includes Cursor macOS/Linux is_dir() branch).
-        let home = self
-            .home_dir
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
-        Ok(agent.config_dir(home))
-    }
-
     /// Whether the project scope of the current folder is the global scope of
     /// `agent`: both have the same settings file. This is so in the home folder,
     /// where `./.claude` is `~/.claude`.
@@ -273,50 +123,13 @@ impl DetectionEnv {
     }
 }
 
-/// Detect all agents whose config directories exist on this system.
-///
-/// Used in auto-detect mode (no `--agent` flag) to install/uninstall skim
-/// for every agent that is currently installed.
-///
-/// Accepts a [`DetectionEnv`] so that callers can override per-agent config
-/// directory paths without touching process-level env vars, enabling
-/// race-free testing. Pass `&DetectionEnv::from_process()` at the CLI
-/// boundary for production use.
-///
-/// When any per-agent env override is set, detection is restricted to only
-/// agents with an explicit override that points to an existing directory. This
-/// ensures test isolation: setting only `CLAUDE_CONFIG_DIR` restricts
-/// auto-detect to Claude Code only, preserving single-agent test behaviour.
-///
-/// An agent whose override is relative is always listed. The caller then reaches
-/// [`DetectionEnv::resolve`], which refuses the value and names the variable;
-/// a quiet "no agents found" would hide the cause.
-///
-/// Returns an empty `Vec` when no supported agents are found.
+/// Detect agents from their own folders. An invalid override stays visible
+/// so setup reports the variable that needs correction.
 pub(super) fn detect_installed_agents(env: &DetectionEnv) -> Vec<AgentKind> {
-    let any_override = AgentKind::all_supported()
-        .iter()
-        .any(|&a| env.override_for(a).is_some());
-
     AgentKind::all_supported()
         .iter()
-        .filter(|&&agent| {
-            if any_override {
-                // In override mode: only include agents with an explicit env path
-                // that points to an existing directory.
-                match env.checked_override(agent) {
-                    Ok(path) => path.is_some_and(|p| p.is_dir()),
-                    Err(_) => true,
-                }
-            } else {
-                // Normal mode: detect by home-dir presence
-                env.home_dir
-                    .as_ref()
-                    .map(|h| agent.config_dir(h).is_dir())
-                    .unwrap_or(false)
-            }
-        })
         .copied()
+        .filter(|&agent| env.is_installed(agent).unwrap_or(true))
         .collect()
 }
 
@@ -481,6 +294,7 @@ pub(super) fn parse_flags(args: &[String]) -> anyhow::Result<InitFlags> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmd::session::RelativeOverride;
 
     #[test]
     fn test_parse_flags_default_agent_is_none() {
@@ -636,7 +450,9 @@ mod tests {
         // Construct a DetectionEnv directly (no process env reads) with two
         // directories that will both exist — use the system temp dir as a
         // stand-in for a real config dir.
-        let tmp = std::env::temp_dir();
+        let dir = tempfile::TempDir::new().unwrap();
+        let tmp = dir.path().to_path_buf();
+        std::fs::create_dir(tmp.join(".gemini")).unwrap();
         let env = DetectionEnv {
             home_dir: None,
             claude_config_dir: Some(tmp.clone()),
@@ -644,7 +460,7 @@ mod tests {
             cursor_config_dir: None,
             copilot_config_dir: None,
             codex_config_dir: None,
-            crush_config_dir: None,
+            ..DetectionEnv::default()
         };
         let detected = detect_installed_agents(&env);
         assert_eq!(
@@ -665,7 +481,7 @@ mod tests {
             gemini_config_dir: None,
             copilot_config_dir: None,
             codex_config_dir: None,
-            crush_config_dir: None,
+            ..DetectionEnv::default()
         };
         let detected = detect_installed_agents(&env);
         assert!(
@@ -791,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_override_honored_for_cursor() {
+    fn test_resolve_cursor_setup_ignores_cli_config() {
         let tmp = tempfile::TempDir::new().unwrap();
         let env = DetectionEnv {
             home_dir: Some(std::path::PathBuf::from("/home/user")),
@@ -799,7 +615,7 @@ mod tests {
             ..DetectionEnv::default()
         };
         let result = env.resolve(AgentKind::Cursor, false).unwrap();
-        assert_eq!(result, tmp.path(), "CURSOR_CONFIG_DIR override must win");
+        assert_eq!(result, std::path::Path::new("/home/user/.cursor"));
     }
 
     #[test]
@@ -811,7 +627,7 @@ mod tests {
             ..DetectionEnv::default()
         };
         let result = env.resolve(AgentKind::GeminiCli, false).unwrap();
-        assert_eq!(result, tmp.path(), "GEMINI_CONFIG_DIR override must win");
+        assert_eq!(result, tmp.path().join(".gemini"));
     }
 
     #[test]
@@ -823,7 +639,7 @@ mod tests {
             ..DetectionEnv::default()
         };
         let result = env.resolve(AgentKind::CopilotCli, false).unwrap();
-        assert_eq!(result, tmp.path(), "COPILOT_CONFIG_DIR override must win");
+        assert_eq!(result, tmp.path(), "COPILOT_HOME override must win");
     }
 
     #[test]
@@ -835,7 +651,7 @@ mod tests {
             ..DetectionEnv::default()
         };
         let result = env.resolve(AgentKind::CodexCli, false).unwrap();
-        assert_eq!(result, tmp.path(), "CODEX_CONFIG_DIR override must win");
+        assert_eq!(result, tmp.path(), "CODEX_HOME override must win");
     }
 
     #[test]
@@ -847,7 +663,7 @@ mod tests {
             ..DetectionEnv::default()
         };
         let result = env.resolve(AgentKind::Crush, false).unwrap();
-        assert_eq!(result, tmp.path(), "CRUSH_CONFIG_DIR override must win");
+        assert_eq!(result, tmp.path(), "CRUSH_GLOBAL_CONFIG override must win");
     }
 
     /// project=true must resolve to CWD/<dot_dir_name>, ignoring env overrides.
@@ -1065,7 +881,7 @@ mod tests {
         let result = env.resolve(AgentKind::GeminiCli, false).unwrap();
         assert_eq!(
             result,
-            tmp.path(),
+            tmp.path().join(".gemini"),
             "env override must win even when home_dir is None"
         );
     }
@@ -1077,10 +893,10 @@ mod tests {
     const DETECTION_VARS: [(AgentKind, &str); 6] = [
         (AgentKind::ClaudeCode, "CLAUDE_CONFIG_DIR"),
         (AgentKind::Cursor, "CURSOR_CONFIG_DIR"),
-        (AgentKind::GeminiCli, "GEMINI_CONFIG_DIR"),
-        (AgentKind::CopilotCli, "COPILOT_CONFIG_DIR"),
-        (AgentKind::CodexCli, "CODEX_CONFIG_DIR"),
-        (AgentKind::Crush, "CRUSH_CONFIG_DIR"),
+        (AgentKind::GeminiCli, "GEMINI_CLI_HOME"),
+        (AgentKind::CopilotCli, "COPILOT_HOME"),
+        (AgentKind::CodexCli, "CODEX_HOME"),
+        (AgentKind::Crush, "CRUSH_GLOBAL_CONFIG"),
     ];
 
     fn detection_env_with_all(value: &str) -> DetectionEnv {
@@ -1097,7 +913,11 @@ mod tests {
             // The resolver then falls back to the home default.
             assert_eq!(
                 env.resolve(agent, false).unwrap(),
-                agent.config_dir(std::path::Path::new("/home/user")),
+                std::path::Path::new("/home/user").join(match agent {
+                    AgentKind::Crush => ".config/crush",
+                    AgentKind::CopilotCli => ".copilot",
+                    _ => agent.dot_dir_name(),
+                }),
                 "{var}"
             );
         }
@@ -1138,7 +958,7 @@ mod tests {
         assert_eq!(
             refused,
             RelativeOverride {
-                var: "CODEX_CONFIG_DIR",
+                var: "CODEX_HOME",
                 value: std::path::PathBuf::from("rel/dir"),
             }
         );

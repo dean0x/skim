@@ -20,7 +20,7 @@ use super::helpers::{check_mark, guidance_content, render_file};
 use crate::cmd::display_path;
 use crate::cmd::hooks::protocol_for_agent;
 use crate::cmd::safe_fs::{self, ReadFailure};
-use crate::cmd::session::{AgentKind, InstructionEnv};
+use crate::cmd::session::{AgentKind, DetectionEnv};
 
 /// Maximum byte size for an instruction file before we skip reading it.
 /// Prevents unbounded allocations on corrupted or adversarially crafted files.
@@ -94,7 +94,7 @@ impl TargetRefusal {
 pub(super) fn guidance_target(
     agent: AgentKind,
     scope: &GuidanceScope,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> Result<Option<GuidanceTarget>, TargetRefusal> {
     let Some(ResolvedPath { path, shown }) = resolved_path(agent, scope, env)? else {
         return Ok(None);
@@ -111,7 +111,7 @@ pub(super) fn guidance_target(
 fn resolved_path(
     agent: AgentKind,
     scope: &GuidanceScope,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> Result<Option<ResolvedPath>, TargetRefusal> {
     let global = matches!(scope, GuidanceScope::Global);
     let Some(path) = agent.instruction_file(global, env) else {
@@ -133,7 +133,7 @@ fn resolved_path(
 /// rewrite each other's block, and a `CLAUDE.md` that is a link to `AGENTS.md`
 /// gets the same text as `AGENTS.md`. It does not depend on which agents are
 /// installed.
-fn hooks_for_file(path: &Path, scope: &GuidanceScope, env: &InstructionEnv) -> GuidanceHooks {
+fn hooks_for_file(path: &Path, scope: &GuidanceScope, env: &DetectionEnv) -> GuidanceHooks {
     let hookless_reader = agents_reading_file(path, scope, env)
         .into_iter()
         .any(|reader| !protocol_for_agent(reader).changes_commands());
@@ -151,7 +151,7 @@ fn hooks_for_file(path: &Path, scope: &GuidanceScope, env: &InstructionEnv) -> G
 pub(super) fn agents_reading_file(
     path: &Path,
     scope: &GuidanceScope,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> Vec<AgentKind> {
     let key = guidance_file_key(path);
     AgentKind::all_supported()
@@ -173,7 +173,7 @@ pub(super) fn agents_reading_file(
 pub(super) fn agents_sharing_file(
     agent: AgentKind,
     scope: &GuidanceScope,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> Vec<AgentKind> {
     let Ok(Some(own)) = resolved_path(agent, scope, env) else {
         return Vec::new();
@@ -368,11 +368,18 @@ pub(super) fn update_existing_guidance(
 pub(super) fn inject_guidance(
     agent: AgentKind,
     global: bool,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> anyhow::Result<Option<String>> {
     let scope = GuidanceScope::for_flag(global)?;
     match guidance_target(agent, &scope, env) {
-        Ok(Some(target)) => inject_into(&target),
+        Ok(Some(target)) => {
+            let mut change = inject_into(&target)?;
+            if agent == AgentKind::Cursor && !global && clean_legacy_cursorrules()? {
+                let note = change.get_or_insert_with(|| "instructions current".to_owned());
+                note.push_str("; removed legacy .cursorrules markers");
+            }
+            Ok(change)
+        }
         Ok(None) if global => Ok(None),
         Ok(None) => anyhow::bail!("No instruction file for {}", agent.display_name()),
         Err(refusal) => refusal.report().map(|()| None),
@@ -402,24 +409,92 @@ pub(super) fn inject_into(target: &GuidanceTarget) -> anyhow::Result<Option<Stri
         guidance_create(path, &target.render(version))?;
     }
 
-    // Clean up skim's old Cursor block when the new rules file is added.
-    let mut change = format!("instructions added to {shown}");
-    if path.file_name().is_some_and(|n| n == "skim.mdc") && clean_legacy_cursorrules()? {
-        change.push_str("; removed legacy .cursorrules markers");
-    }
-    Ok(Some(change))
+    Ok(Some(format!("instructions added to {shown}")))
 }
 
-/// The note for an agent that has no guidance file in the global scope (Cursor).
-///
-/// It names the command that adds the file to one repository.
-pub(super) fn no_global_file_note(agent: AgentKind) -> String {
-    format!(
-        "  Note: {} has no global guidance file. \
-         In a repository, run `skim init --agent {} --project` to add it.",
-        agent.display_name(),
-        agent.cli_name()
+const CODEX_GUIDE_RECORD: &str = "skim-guidance";
+const CODEX_GUIDE_RECORD_TEXT: &str = "skim project guidance\n";
+
+/// Whether a project install of the hookless Codex setup uses AGENTS.md.
+/// Check the record as a bounded regular file. Other agents can share AGENTS.md.
+pub(super) fn has_codex_guide_record(config: &Path) -> bool {
+    safe_fs::read_regular_bounded(
+        &config.join(CODEX_GUIDE_RECORD),
+        CODEX_GUIDE_RECORD_TEXT.len() as u64,
     )
+    .ok()
+    .and_then(|input| input.into_text().ok())
+    .is_some_and(|(text, _)| text == CODEX_GUIDE_RECORD_TEXT)
+}
+
+/// Update the project record after the caller checks the config folder.
+pub(super) fn set_codex_guide_record(config: &Path, install: bool) -> anyhow::Result<()> {
+    let path = config.join(CODEX_GUIDE_RECORD);
+    if install && !super::old_entries::is_present(&path) {
+        std::fs::create_dir_all(config)?;
+        safe_fs::write_atomic(&path, CODEX_GUIDE_RECORD_TEXT, None)?;
+    } else if !install && has_codex_guide_record(config) {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+/// Find the old Crush guidance block without changing the file.
+pub(crate) fn old_crush_guidance_path(env: &DetectionEnv) -> Option<PathBuf> {
+    legacy_crush_target(env)
+        .filter(holds_block)
+        .map(|target| target.shown)
+}
+
+fn legacy_crush_target(env: &DetectionEnv) -> Option<GuidanceTarget> {
+    env.checked_override(AgentKind::Crush).ok()?;
+    let path = env.home_dir.as_ref()?.join(".crush/AGENTS.md");
+    let ResolvedPath { path, shown } = resolve_guidance_path(&path, &GuidanceScope::Global).ok()?;
+    if !agents_reading_file(&path, &GuidanceScope::Global, env).is_empty() {
+        return None;
+    }
+    Some(GuidanceTarget {
+        format: GuidanceFormat::for_path(&path, GuidanceHooks::NoHook),
+        path,
+        shown,
+    })
+}
+
+pub(super) fn clean_old_crush_guidance(
+    flags: &super::flags::InitFlags,
+    env: &DetectionEnv,
+) -> anyhow::Result<bool> {
+    if flags.project || flags.agent.is_some_and(|agent| agent != AgentKind::Crush) {
+        return Ok(false);
+    }
+    let Some(target) = legacy_crush_target(env).filter(holds_block) else {
+        return Ok(false);
+    };
+    if flags.dry_run {
+        println!(
+            "  [dry-run] Would remove guidance from {}",
+            display_path(&target.shown)
+        );
+    } else {
+        remove_from(&target, &[])?;
+    }
+    Ok(true)
+}
+
+/// Explain why Codex skips the global AGENTS.md. Do not open the override file.
+pub(crate) fn codex_override_note(env: &DetectionEnv) -> Option<String> {
+    let file = env
+        .resolve(AgentKind::CodexCli, false)
+        .ok()?
+        .join("AGENTS.override.md");
+    let target = resolve_guidance_path(&file, &GuidanceScope::Global).ok()?;
+    let meta = target.path.metadata().ok()?;
+    (meta.is_file() && meta.len() > 0).then(|| {
+        format!(
+            "  Note: Codex does not read AGENTS.md because {} is not empty.",
+            display_path(&file),
+        )
+    })
 }
 
 /// Remove skim guidance section from the agent's main instruction file.
@@ -430,7 +505,7 @@ pub(super) fn no_global_file_note(agent: AgentKind) -> String {
 pub(super) fn remove_guidance(
     agent: AgentKind,
     global: bool,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     shared_with: &[AgentKind],
 ) -> anyhow::Result<()> {
     let scope = GuidanceScope::for_flag(global)?;
