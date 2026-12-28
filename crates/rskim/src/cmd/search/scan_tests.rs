@@ -1714,6 +1714,70 @@ fn the_word_view_keeps_the_best_declaration_over_earlier_stronger_lines() {
 }
 
 #[test]
+fn the_word_view_pins_the_best_markdown_heading_without_changing_file_order() {
+    let tree = Tree::new();
+    tree.write("a.md", "fetch data lock\n".repeat(4));
+    tree.write(
+        "b.md",
+        "fetch data lock\n\nfetch data lock\n\n# fetch data lock\n",
+    );
+    let query = words(&["fetch", "data", "lock"]);
+    let out = scan(&tree, &query, Limits::default(), 0);
+    let markdown = file(&out, "b.md");
+    let best = markdown.best_declaration.as_ref().expect("best heading");
+    assert_eq!(best.site.name, "fetch data lock");
+    assert_eq!(best.def_words, 0);
+    assert!(best.doc_words.is_empty());
+    assert_eq!(
+        markdown.records.iter().map(|r| r.line).collect::<Vec<_>>(),
+        [1, 5]
+    );
+
+    let output = render(
+        &Report {
+            query: &QueryInfo {
+                text: "fetch data lock".to_owned(),
+                words: query.words,
+                mode: MatchMode::Words,
+                ignore_case: false,
+            },
+            scan: &out,
+            layout: Layout::default(),
+            duration_ms: 0,
+        },
+        Format::Json,
+    );
+    let value: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(value["files"][0]["path"], "a.md");
+    assert_eq!(value["files"][1]["path"], "b.md");
+}
+
+#[test]
+fn the_word_view_budget_keeps_a_two_word_code_body_beside_a_three_word_heading() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn fetch_data() {}\n");
+    tree.write("guide.md", "# fetch data lock\n\nMarkdown body.\n");
+    let query = words(&["fetch", "data", "lock"]);
+    let config = ScanConfig {
+        definition_mode: DefinitionMode::Budgeted,
+        ..config(&tree.root, &query, Limits::default(), 0)
+    };
+    let out = count(&config, list_universe(&tree.root).unwrap())
+        .unwrap()
+        .label();
+    let store = &out.budget_definitions;
+    assert_eq!(store.weaker_sites, 0);
+    assert_eq!(store.sites.len(), 1);
+    assert_eq!(store.sites[0].name, "fetch_data");
+    assert!(store.sites[0].body.is_ok());
+    let heading = file(&out, "guide.md")
+        .best_declaration
+        .as_ref()
+        .expect("best heading beside the body");
+    assert_eq!(heading.site.name, "fetch data lock");
+}
+
+#[test]
 fn the_word_view_needs_a_verified_code_parse_for_its_best_declaration() {
     let tree = Tree::new();
     let source = "fn fetch_data() {}\n";

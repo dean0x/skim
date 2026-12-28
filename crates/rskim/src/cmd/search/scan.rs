@@ -310,7 +310,7 @@ pub(super) struct NameLinks {
     pub(super) called_dropped: u64,
     /// Callable sites beyond the per-file or all-files cap, counted once.
     pub(super) defs_dropped: u64,
-    /// Eligible callee occurrences and declaration sites above the byte cap.
+    /// Eligible callee occurrences, declaration sites and headings above the byte cap.
     pub(super) long_names: u64,
 }
 
@@ -358,7 +358,7 @@ pub(super) struct FileScan {
     /// Call lines per shape mask, including lines outside the stored quota.
     pub(super) call_shape_counts: [u32; CallShapeMask::COUNT],
     pub(super) links: NameLinks,
-    /// Word-view declaration from the verified phase-B parse, if it scores at least two.
+    /// Word-view declaration or heading from the verified parse, with at least two words.
     pub(super) best_declaration: Option<BestDeclaration>,
     /// Definition lines, up to [`Limits::max_def_sites_per_file`].
     pub(super) defs: Vec<Record>,
@@ -1505,7 +1505,7 @@ fn name_links(
     query: &ScanQuery,
     prior: FilePrior,
     limits: Limits,
-    long_declarations: u64,
+    long_word_names: u64,
 ) -> NameLinks {
     let test = |name: &str| query.words.iter().any(|word| name_holds_word(name, word));
     let called = if prior == FilePrior::Source {
@@ -1527,15 +1527,15 @@ fn name_links(
             bytes: limits.max_name_bytes,
         },
     );
-    // The scorer already counts overlong callable declarations. Count each
-    // declaration once, separately from occurrences at call sites.
-    debug_assert!(long_declarations >= defs.long_names);
+    // The scorer already counts each long declaration and heading. Count each
+    // once, separately from occurrences at call sites.
+    debug_assert!(long_word_names >= defs.long_names);
     NameLinks {
         called: called.kept,
         defs: defs.kept,
         called_dropped: called.dropped,
         defs_dropped: defs.dropped,
-        long_names: called.long_names + long_declarations,
+        long_names: called.long_names + long_word_names,
     }
 }
 

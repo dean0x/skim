@@ -623,6 +623,28 @@ fn markdown_search_names_the_innermost_section_for_full_and_partial_hits() {
 }
 
 #[test]
+fn markdown_heading_inline_hits_omit_their_prefix_but_code_keeps_its_prefix() {
+    let repo = SearchRepo::new();
+    let heading = "> # `spanhit` <!-- htmlhit --> [linkhit](desthit) partialhits";
+    repo.write("guide.md", format!("{heading}\n"));
+    repo.write("main.rs", "fn outer() { let _ = \"spanhit\"; }\n");
+    repo.track_all();
+
+    let expected = format!("guide.md:1: {heading}");
+    for query in ["spanhit", "htmlhit", "linkhit", "desthit", "partialhit"] {
+        let run = repo.search(&[query, "--all", "--full"]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.lines().contains(&expected.as_str()), "{}", run.stdout);
+        if query == "spanhit" {
+            assert!(
+                run.lines()
+                    .contains(&"main.rs:1: [outer] fn outer() { let _ = \"spanhit\"; }")
+            );
+        }
+    }
+}
+
+#[test]
 fn markdown_search_json_keeps_the_holder_on_body_and_heading_lines() {
     let repo = SearchRepo::new();
     repo.write(
@@ -667,6 +689,42 @@ fn markdown_sections_are_not_definition_bodies() {
     assert_eq!(budget.code, 0, "{}", budget.stderr);
     assert!(budget.stderr.contains("no qualifying definition"));
     assert!(budget.lines().contains(&"def: none in labelled files"));
+}
+
+#[test]
+fn a_markdown_heading_does_not_add_a_definition_of_the_same_name() {
+    let repo = SearchRepo::new();
+    repo.write("guide.md", "# Setup\n\n## Setup guide\n\nOnly Markdown.\n");
+    repo.write("main.rs", "fn Setup() {\n    ready();\n}\n");
+    repo.track_all();
+
+    for args in [&["Setup", "--def"][..], &["-w", "Setup", "--def"]] {
+        let run = repo.search(args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stderr.is_empty(), "{}", run.stderr);
+        assert!(
+            run.stdout
+                .contains("def main.rs:1-3:\nfn Setup() {\n    ready();\n}\n")
+        );
+        assert!(!run.stdout.contains("Only Markdown."));
+    }
+    let word = json_of(&repo.search(&["Setup guide", "--json"]));
+    assert_eq!(word["files"][0]["definition"]["name"], "Setup guide");
+}
+
+#[test]
+fn a_three_word_heading_does_not_make_a_two_word_code_body_weaker() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn fetch_data() {}\n");
+    repo.write("guide.md", "# fetch data lock\n\nOnly Markdown.\n");
+    repo.track_all();
+
+    let run = repo.search(&["fetch data lock", "--def", "--tokens", "1000"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("def a.rs:1-1:\nfn fetch_data() {}\n"));
+    assert!(!run.stdout.contains("Only Markdown.") && !run.stdout.contains("weaker"));
+    let word = json_of(&repo.search(&["fetch data lock", "--json"]));
+    assert_eq!(word["files"][0]["definition"]["name"], "fetch data lock");
 }
 
 #[test]

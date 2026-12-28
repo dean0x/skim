@@ -265,7 +265,7 @@ pub(super) struct WordDeclaration {
     pub(super) end_line: u32,
 }
 
-/// The best declaration in a file. Its score is at least two.
+/// The declaration or heading with the best match in a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BestDeclaration {
     pub(super) site: WordDeclaration,
@@ -278,11 +278,16 @@ pub(super) struct BestDeclaration {
 
 #[derive(Default)]
 pub(super) struct WordDefinitions<'a> {
-    tree: Option<&'a Tree>,
+    source: Option<WordViewSource<'a>>,
     pub(super) matches: Vec<WordDefinition<'a>>,
     pub(super) distinct_words: Vec<&'a str>,
     pub(super) long_names: u64,
     best_name_count: usize,
+}
+
+enum WordViewSource<'a> {
+    Code(&'a Tree),
+    Heading(&'a Declaration),
 }
 
 pub(super) struct WordDefinition<'a> {
@@ -324,10 +329,63 @@ impl<'a> WordDefinition<'a> {
     }
 }
 
-impl WordDefinitions<'_> {
+impl<'a> WordDefinitions<'a> {
+    /// Headings only supply a word-view site, not rank or body evidence.
+    fn for_headings(headings: &'a [Declaration], words: &[&str], max_name_bytes: usize) -> Self {
+        let mut best: Option<(&Declaration, u32)> = None;
+        let mut long_names = 0;
+        // A clipped heading with its byte marker still exceeds this cap.
+        let max_name_bytes = max_name_bytes.min(MAX_NAME_BYTES);
+        for heading in headings {
+            if heading.name.len() > max_name_bytes {
+                long_names += 1;
+                continue;
+            }
+            if words.len() < 2 {
+                continue;
+            }
+            let count = word_mask(words, &heading.name).count_ones();
+            if count >= 2
+                && best.is_none_or(|(current, best_count)| {
+                    count > best_count
+                        || (count == best_count
+                            && heading.byte_range.start > current.byte_range.start
+                            && heading.byte_range.end <= current.byte_range.end)
+                })
+            {
+                best = Some((heading, count));
+            }
+        }
+        Self {
+            source: best.map(|(heading, _)| WordViewSource::Heading(heading)),
+            long_names,
+            ..Self::default()
+        }
+    }
+
     /// Byte order is name position order. Look up the point only for the winner.
     pub(super) fn best_word_declaration(&self) -> Option<BestDeclaration> {
-        let tree = self.tree?;
+        let tree = match self.source.as_ref()? {
+            WordViewSource::Code(tree) => tree,
+            WordViewSource::Heading(heading) => {
+                let name_column = heading
+                    .name_bytes
+                    .start
+                    .checked_sub(heading.byte_range.start)?;
+                let first_line = row_to_line(heading.first_row);
+                return Some(BestDeclaration {
+                    site: WordDeclaration {
+                        name: heading.name.clone(),
+                        line: first_line,
+                        first_line,
+                        end_line: row_to_line(heading.last_row),
+                    },
+                    def_words: 0,
+                    doc_words: Vec::new(),
+                    name_column,
+                });
+            }
+        };
         let best = self.matches.iter().min_by_key(|candidate| {
             (
                 Reverse(candidate.score()),
@@ -348,6 +406,16 @@ impl WordDefinitions<'_> {
             name_column: point.column,
         })
     }
+}
+
+fn distinct_query_words(words: &[impl AsRef<str>]) -> Vec<&str> {
+    let mut distinct: Vec<&str> = Vec::new();
+    for word in words.iter().map(AsRef::as_ref) {
+        if !distinct.iter().any(|seen| seen.eq_ignore_ascii_case(word)) {
+            distinct.push(word);
+        }
+    }
+    distinct
 }
 
 fn word_definition_kind(decl: &Declaration) -> bool {
@@ -865,7 +933,7 @@ impl Labels {
         decls.iter().filter(move |decl| is_name(&decl.name))
     }
 
-    /// Score eligible names once for both the word view and budgeted bodies.
+    /// Score code once for the word view and bodies. Headings serve only the word view.
     pub(super) fn word_definitions<'a>(
         &'a self,
         source: &str,
@@ -880,21 +948,23 @@ impl Labels {
             ..
         } = &self.parts
         else {
-            return WordDefinitions::default();
+            return match &self.parts {
+                Parts::Fields {
+                    sections: Some(MarkdownSections::Indexed { headings, .. }),
+                    ..
+                } => WordDefinitions::for_headings(
+                    headings,
+                    &distinct_query_words(words),
+                    max_name_bytes,
+                ),
+                _ => WordDefinitions::default(),
+            };
         };
         let mut result = WordDefinitions {
-            tree: Some(tree),
+            source: Some(WordViewSource::Code(tree)),
+            distinct_words: distinct_query_words(words),
             ..WordDefinitions::default()
         };
-        for word in words.iter().map(AsRef::as_ref) {
-            if !result
-                .distinct_words
-                .iter()
-                .any(|seen| seen.eq_ignore_ascii_case(word))
-            {
-                result.distinct_words.push(word);
-            }
-        }
         let eligible =
             |decl: &Declaration| word_definition_kind(decl) && decl.name.len() <= max_name_bytes;
         // The classifier can rule out a walk but cannot locate a distinct comment opener.

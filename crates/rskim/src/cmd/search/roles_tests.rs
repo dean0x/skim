@@ -1436,21 +1436,79 @@ fn markdown_sections_use_nested_setext_headings_but_ignore_fenced_headings() {
 }
 
 #[test]
+fn markdown_word_heading_prefers_a_nested_tie_but_keeps_the_first_peer() {
+    for source in [
+        "# Alpha beta parent\n\n## Alpha beta first\n\n## Alpha beta peer\n",
+        "# Alpha beta parent\n\n## Alpha beta first\n",
+    ] {
+        let labels = Labels::new(source, Language::Markdown, "md").unwrap();
+        let best = labels
+            .word_definitions(source, &["alpha", "beta"], super::MAX_NAME_BYTES)
+            .best_word_declaration()
+            .unwrap();
+        assert_eq!(
+            (best.site.name.as_str(), best.site.line),
+            ("Alpha beta first", 3)
+        );
+    }
+}
+
+#[test]
+fn markdown_word_heading_prefers_more_words_to_a_nested_section() {
+    let source = "# AlphaBetaGamma\n\n## AlphaBeta\n\nbody\n";
+    let labels = Labels::new(source, Language::Markdown, "md").unwrap();
+    let best = labels
+        .word_definitions(source, &["alpha", "beta", "gamma"], super::MAX_NAME_BYTES)
+        .best_word_declaration()
+        .unwrap();
+    assert_eq!(best.site.name, "AlphaBetaGamma");
+}
+
+#[test]
+fn markdown_word_heading_needs_two_distinct_whole_name_words() {
+    let source = "# Alpha alphabet betamax\n\n# AlphaBeta\n";
+    let labels = Labels::new(source, Language::Markdown, "md").unwrap();
+    for (words, expected) in [
+        (["alpha", "ALPHA"], None),
+        (["alpha", "beta"], Some("AlphaBeta")),
+    ] {
+        let best = labels
+            .word_definitions(source, &words, super::MAX_NAME_BYTES)
+            .best_word_declaration();
+        assert_eq!(best.as_ref().map(|best| best.site.name.as_str()), expected);
+    }
+}
+
+#[test]
 fn markdown_sections_drop_all_names_for_shared_rows_in_both_level_orders() {
-    let source = "# First\n\n## Lower\n# Higher\n\nbody\n";
+    let query = ["alpha", "beta"];
+    let source = "# First alpha beta\n\n## Lower\n# Higher\n\nbody\n";
     let labels = Labels::new(source, Language::Markdown, "md").unwrap();
     assert_eq!(
         labels.holder(source.find("body").unwrap()).unwrap().name,
         "Higher"
     );
 
+    assert!(
+        labels
+            .word_definitions(source, &query, super::MAX_NAME_BYTES)
+            .best_word_declaration()
+            .is_some()
+    );
     for pair in ["## Lower\r# Higher", "# Higher\r## Lower"] {
-        let source = format!("# First\n\n{pair}\n\nbody\n");
+        let source = format!("# First alpha beta\n\n{pair}\n\nbody\n");
         let labels = Labels::new(&source, Language::Markdown, "md").unwrap();
         assert_eq!(labels.role(&(2..7)), Role::Text);
         assert!(labels.holder(2).is_none(), "{pair:?}");
         assert!(
             labels.holder(source.find("body").unwrap()).is_none(),
+            "{pair:?}"
+        );
+        assert!(
+            labels
+                .word_definitions(&source, &query, super::MAX_NAME_BYTES)
+                .best_word_declaration()
+                .is_none(),
             "{pair:?}"
         );
     }
