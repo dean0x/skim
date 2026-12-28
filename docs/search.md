@@ -40,7 +40,7 @@ For the first five files, skim sorts by the number of words matched first. It th
 
 From place six, skim sorts full matches by word counts. It gives a penalty to changelogs and generated files. For a tie, skim sorts by path. Partial matches keep the same sort keys as the first five files.
 
-A file that skim does not parse gets no rank benefit from definition names. Comment and heading matches count as ordinary text for file order.
+A file that skim does not parse gets no rank benefit from definition names. Comment and heading matches count as ordinary text for file order. Skim reserves stored match lines for the first page before it gives the remaining space to other files.
 
 ### Best definition in a code file
 
@@ -60,13 +60,15 @@ In C and C++, function comments give words to the function, not to its return ty
 
 In Python, skim uses only the docstring for evidence apart from the name. The first statement of a function or class must be one string literal. A bytes literal, an f-string or joined strings do not qualify. Skim checks at most the first 40 lines and 4,096 bytes of a comment group or docstring. It does not count a word that the byte limit cuts.
 
-Each file shows its best definition first. If the line with the definition's full name is not listed, skim prints `def PATH:FIRST-LAST: NAME`. If only the comment or docstring holds a counted word, skim prints the pointer even when the name line is visible. The pointer lists these words after `doc:`. If a limit cuts the comment or docstring, the pointer or body header shows `[doc limited]`. JSON gives the same result in `definition`. It adds `doc_words` when those words exist and `doc_limited: true` when a limit cuts the evidence.
+Each file keeps the line of its best name match. The name must hold at least two counted query words. The most words win, then the earliest name. If a limit clips the name, `def PATH:FIRST-LAST: NAME` identifies it. If no literal match occurs on the name line, skim also shows the source line. It does not count that line as a match.
+
+A comment or docstring can add a `def` pointer. It does not replace the best name line. The pointer lists words that only the comment supplies after `doc:`. A limit that cuts the evidence adds `[doc limited]`. JSON keeps the definition pointer in `definition`, with `doc_words` and `doc_limited` when applicable. The optional `name_match` identifies a separate name match. It also supplies `text` for a name line that is not a literal match.
 
 The `called:` block lists callable definitions that the listed source files call when the definition name holds a query word. Each definition appears once, with its source range and first caller. Skim skips definitions in listed files and function variables inside blocks. The block uses only files that skim already parsed. It links by name and does not resolve imports or calls. Bounds give exact counts and a remedy.
 
 ### Markdown sections
 
-Each match under a Markdown heading has a `[NAME]` prefix for its innermost section. The heading line itself and lines above the first heading have no section prefix. In the word view, skim can also show the best heading, even when the heading line does not match. Skim never prints a Markdown section as a body.
+Each match under a Markdown heading has a `[NAME]` prefix for its innermost section. The heading line itself and lines above the first heading have no section prefix. In the word view, skim can also show the best heading, even when the heading line does not match. A heading does not take a place from the best match lines. Skim never prints a Markdown section as a body.
 
 For example, `skim search "retry delay"` gives this result:
 
@@ -111,12 +113,9 @@ Text output uses LF line ends and escapes control characters and bidirectional t
 
 `--tokens N` without `--def` sets a ceiling on the usual text result. Skim keeps whole output groups, such as a file block in the word view or a line of call numbers. It gives exact counts for the results it leaves out. If skim cuts the result of a bare identifier, regex or exact text, the `total:` line says `not all listed or counted`. It also counts the summary lines that skim cut, such as `other:` or a note. If the usual result fits, it does not change. The limit does not change the exit code.
 
-With `--def --tokens N`, skim tries whole definition bodies, best first. For a list of words, skim counts the distinct query words in each definition name or its comment. In Python it uses the docstring instead of the comment.
-The highest count must be at least two. If counts are equal, definitions with the most words in their names qualify.
-Only definitions with both highest counts qualify. If the comment adds words, skim gives the `doc:` reason in the body header. The `bodies:` list, if present, also names those words.
-For a bare identifier, the whole name must match the query. Skim stops at this set of definitions, even if space remains. `--limit` does not limit this set. A file with no declarations gives no body.
+With `--def --tokens N`, skim tries the best name body that fits. If a body is above a limit, skim tries the next name match. It then tries the comment answer and the other name matches at the selected name count, in base order. A comment-only body needs all counted query words. If only weaker comment evidence exists, the file list stays. For a bare identifier, the whole name must match the query. `--limit` does not limit the body set.
 
-Before the first body, skim lists the bodies it prints and gives exact counts by reason for bodies it leaves out. One body with no omissions needs no list. Skim never cuts a body. When space permits, it names up to 20 bodies that the budget, line cap, byte cap, file cap or body limit leaves out. Use `skim FILE --symbol NAME` to read such a body. The cut marker does not add the bodies left out to the match lines. It names a larger N only if a larger N can show more. If only the site caps leave bodies out, narrow the query or use `-g GLOB`. The limits are 200 lines and 24,000 bytes per body, 24,000 body bytes per file, and 20 bodies. The byte limits apply after text escapes.
+Skim never cuts a body. The note on stderr names up to three omitted bodies by path, range and name. It gives the exact count of the rest. This note does not use the stdout budget. The `bodies:` list gives counts by reason. When space permits, it names up to 20 omitted bodies. Use `skim FILE --symbol NAME` to read an omitted body. The cut marker does not add omitted bodies to match lines. It names a larger N only if a larger N can show more. If only the site caps cut bodies, narrow the query or use `-g GLOB`. The limits are 200 lines and 24,000 bytes per body, 24,000 body bytes per file, and 20 bodies. The byte limits apply after text escapes.
 
 For a list of words, if a body prints, no usual match line prints. Skim counts the matching lines of all files outside the printed bodies. It directs you to the same search without `--def`. For a bare identifier, skim keeps the usual lines that fit after the bodies. If no body prints, skim keeps the usual output groups that fit.
 

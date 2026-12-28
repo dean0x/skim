@@ -15,6 +15,8 @@ fn site(path: &str, first: u32, last: u32, text: &str) -> DefinitionSite {
         first_line: first,
         last_line: last,
         word_count: 2,
+        name_words: 2,
+        comment_answer: false,
         doc_words: Vec::new(),
         doc_limited: false,
         body: Ok(WholeDefText::fixture(text)),
@@ -45,6 +47,8 @@ fn scan(lines: &[&str]) -> ScanOutput {
         call_shape_counts: Default::default(),
         links: Default::default(),
         best_declaration: None,
+        best_name: None,
+        unmatched_name_line: None,
         rank_name_words: 0,
         defs: Vec::new(),
         def_declarations: 0,
@@ -657,7 +661,7 @@ fn only_twenty_names_print_and_keep_the_final_site_order() {
         );
     }
     assert!(output.stdout.starts_with("bodies: 0 of 22; 22 line cap\n"));
-    assert!(output.stderr[0].contains("first body left out: src.rs:1-1 north_lamp"));
+    assert!(output.stderr[0].contains("bodies left out: src.rs:1-1 north_lamp"));
 }
 
 #[test]
@@ -694,7 +698,7 @@ fn a_retry_reclassifies_a_capped_site_after_its_outer_body_is_dropped() {
             .contains("  src.rs:2-2 north_lamp: file cap; use skim FILE --symbol NAME\n")
     );
     assert!(!output.stdout.contains("inside a printed body"));
-    assert!(output.stderr[0].contains("first body left out: src.rs:1-3 north_lamp"));
+    assert!(output.stderr[0].contains("bodies left out: src.rs:1-3 north_lamp"));
 }
 
 #[test]

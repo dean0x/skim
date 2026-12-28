@@ -65,6 +65,8 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         call_shape_counts: Default::default(),
         links: Default::default(),
         best_declaration: None,
+        best_name: None,
+        unmatched_name_line: None,
         rank_name_words: 0,
         defs,
         def_declarations: 0,
@@ -161,6 +163,8 @@ fn printed_bodies_remove_calls_before_packing_but_keep_the_counts() {
         first_line: 1,
         last_line: 10,
         word_count: 1,
+        name_words: 1,
+        comment_answer: false,
         doc_words: Vec::new(),
         doc_limited: false,
         body: Ok(super::super::scan::WholeDefText::fixture(
@@ -1694,7 +1698,7 @@ fn doc_only_words_show_a_pointer_even_when_the_name_line_is_listed() {
     let output = text(&query, &scan);
 
     assert!(
-        output.contains("\ndef a.rs:2-2: fetch, doc: data\na.rs:2: [fetch] fn fetch() {}\n"),
+        output.contains("\ndef a.rs:2-2: fetch, doc: data\na.rs:1: [top] // fetch data\na.rs:2: [fetch] fn fetch() {}\n"),
         "{output}"
     );
 }

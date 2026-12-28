@@ -11,6 +11,7 @@ use crate::output::{elision_marker_with_remedy, escape_text, quote_path};
 
 const MAX_COUNTED_BODIES: usize = 20;
 const MAX_OMISSION_NAMES: usize = 20;
+const MAX_NOTICE_NAMES: usize = 3;
 const MAX_DROP_RETRIES: usize = 3;
 /// The longest byte sequence in the cl100k vocabulary is 128 bytes.
 /// This lower bound rules out large views without passing them to the counter.
@@ -200,14 +201,47 @@ impl<'a> Bodies<'a> {
             .filter_map(|(index, site)| site.body.is_ok().then_some(index))
     }
 
-    fn full(&self) -> Vec<usize> {
+    /// Give the first name that fits priority over the comment and the other names.
+    fn select(&self, include_comment: bool, mut fits: impl FnMut(&[usize]) -> bool) -> Vec<usize> {
         let mut kept = Vec::new();
-        for index in self.available() {
-            if !self.covered(index, &kept) {
-                kept.push(index);
+        let best = self
+            .available()
+            .find(|&index| self.sites[index].source.name_words > 0 && fits(&[index]));
+        if let Some(index) = best {
+            kept.push(index);
+        }
+        if include_comment
+            && let Some(index) = self
+                .available()
+                .find(|&i| self.sites[i].source.comment_answer)
+        {
+            self.try_body(index, &mut kept, &mut fits);
+        }
+        if let Some(best) = best {
+            let words = self.sites[best].source.name_words;
+            for index in self
+                .available()
+                .filter(|&i| self.sites[i].source.name_words == words)
+            {
+                self.try_body(index, &mut kept, &mut fits);
             }
         }
         kept
+    }
+
+    fn try_body(
+        &self,
+        index: usize,
+        kept: &mut Vec<usize>,
+        fits: &mut impl FnMut(&[usize]) -> bool,
+    ) {
+        if kept.contains(&index) || self.covered(index, kept) {
+            return;
+        }
+        kept.push(index);
+        if !fits(kept) {
+            kept.pop();
+        }
     }
 
     fn covered(&self, index: usize, kept: &[usize]) -> bool {
@@ -223,8 +257,20 @@ impl<'a> Bodies<'a> {
     fn choice<'b>(&'b self, kept: &'b [usize]) -> BodyChoice<'b, 'a> {
         let mut omitted = self.fixed;
         let mut named = Vec::new();
+        let mut named_total = 0;
+        let mut weaker = self.weaker;
+        let best_words = kept
+            .iter()
+            .map(|&i| self.sites[i].source.name_words)
+            .max()
+            .unwrap_or(0);
         for (index, site) in self.sites.iter().enumerate() {
             if kept.contains(&index) {
+                continue;
+            }
+            let lower = site.source.name_words < best_words && !site.source.comment_answer;
+            if lower && site.body.is_ok() {
+                weaker += 1;
                 continue;
             }
             let reason = if self.covered(index, kept) {
@@ -233,20 +279,21 @@ impl<'a> Bodies<'a> {
                 site.body.as_ref().err().copied().unwrap_or(Reason::Budget)
             };
             omitted.add(reason, 1);
-            if named.len() < MAX_OMISSION_NAMES
-                && matches!(
-                    reason,
-                    Reason::Budget
-                        | Reason::LineCap
-                        | Reason::ByteCap
-                        | Reason::FileCap
-                        | Reason::BodyLimit
-                )
-            {
-                named.push(NamedOmission {
-                    site: site.source,
-                    reason,
-                });
+            if matches!(
+                reason,
+                Reason::Budget
+                    | Reason::LineCap
+                    | Reason::ByteCap
+                    | Reason::FileCap
+                    | Reason::BodyLimit
+            ) {
+                named_total += 1;
+                if named.len() < MAX_OMISSION_NAMES {
+                    named.push(NamedOmission {
+                        site: site.source,
+                        reason,
+                    });
+                }
             }
         }
         BodyChoice {
@@ -254,6 +301,8 @@ impl<'a> Bodies<'a> {
             kept,
             omitted,
             named,
+            named_total,
+            weaker,
         }
     }
 }
@@ -263,14 +312,18 @@ struct BodyChoice<'b, 'a> {
     kept: &'b [usize],
     omitted: Omissions,
     named: Vec<NamedOmission<'a>>,
+    named_total: usize,
+    weaker: usize,
 }
 
 impl BodyChoice<'_, '_> {
-    fn write(&self, text: &mut String, names: usize) {
+    fn write(&self, text: &mut String, names: Option<usize>) {
         let shown = self.kept.len();
         let omitted = self.omitted.total();
         let unparsed = self.bodies.unparsed;
-        if shown > 1 || omitted > 0 || (shown > 0 && unparsed > 0) {
+        if let Some(names) = names
+            && (shown > 1 || omitted > 0 || (shown > 0 && unparsed > 0))
+        {
             let _ = write!(text, "bodies: {shown} of {}", shown + omitted);
             for reason in Reason::ALL {
                 let count = self.omitted.count(reason);
@@ -278,8 +331,8 @@ impl BodyChoice<'_, '_> {
                     let _ = write!(text, "; {count} {}", reason.label());
                 }
             }
-            if self.bodies.weaker > 0 {
-                let _ = write!(text, "; {} weaker", self.bodies.weaker);
+            if self.weaker > 0 {
+                let _ = write!(text, "; {} weaker", self.weaker);
             }
             if unparsed > 0 {
                 let _ = write!(text, "; {unparsed} unparsed files");
@@ -294,6 +347,35 @@ impl BodyChoice<'_, '_> {
         }
         for body in self.printed() {
             text.push_str(&body.text);
+        }
+    }
+
+    fn omits_comment(&self) -> bool {
+        self.bodies
+            .sites
+            .iter()
+            .enumerate()
+            .any(|(index, site)| site.source.comment_answer && !self.kept.contains(&index))
+    }
+
+    fn append_notice_names(&self, notice: &mut String) {
+        let count = self.named_total;
+        if count == 0 {
+            return;
+        }
+        notice.push_str(if count == 1 {
+            "; first body left out: "
+        } else {
+            "; bodies left out: "
+        });
+        for (index, omission) in self.named.iter().take(MAX_NOTICE_NAMES).enumerate() {
+            if index > 0 {
+                notice.push_str("; ");
+            }
+            notice.push_str(&identity(omission.site));
+        }
+        if count > MAX_NOTICE_NAMES {
+            let _ = write!(notice, "; +{} more", count - MAX_NOTICE_NAMES);
         }
     }
 
@@ -419,6 +501,21 @@ impl Frame<'_> {
         names: usize,
         trailer_only: bool,
     ) -> Rendered {
+        self.join_detail(bodies, prefix, Some(names), trailer_only)
+    }
+
+    fn compact(&self, bodies: &BodyChoice<'_, '_>) -> Option<Rendered> {
+        (self.word_body(bodies) && bodies.omits_comment())
+            .then(|| self.join_detail(Some(bodies), 0, None, false))
+    }
+
+    fn join_detail(
+        &self,
+        bodies: Option<&BodyChoice<'_, '_>>,
+        prefix: usize,
+        names: Option<usize>,
+        trailer_only: bool,
+    ) -> Rendered {
         let mut stdout = String::new();
         let word_body = bodies.filter(|b| self.word_body(b));
         let mut stderr = if word_body.is_some() {
@@ -452,11 +549,13 @@ impl Frame<'_> {
         }
         if let Some(marker) = self.marker(bodies, prefix) {
             let mut notice = format!("skim search: {marker}");
-            if let Some(first) = bodies.and_then(|b| b.named.first()) {
-                let _ = write!(notice, "; first body left out: {}", identity(first.site));
+            if let Some(bodies) = bodies {
+                bodies.append_notice_names(&mut notice);
             }
             stderr.insert(0, notice);
-            let _ = writeln!(stdout, "{marker}");
+            if names.is_some() {
+                let _ = writeln!(stdout, "{marker}");
+            }
         }
         let cut = self.usual.summary_lines_cut(prefix);
         let _ = writeln!(stdout, "{}", render::total_line(self.report, cut));
@@ -510,7 +609,7 @@ pub(super) fn render(
     let usual = render::usual_view(report, &[]);
     let bodies = report.layout.def.then(|| Bodies::new(report.scan));
     let qualified = bodies.as_ref().filter(|b| b.qualifying_count() > 0);
-    let full_indices = qualified.map_or_else(Vec::new, Bodies::full);
+    let full_indices = qualified.map_or_else(Vec::new, |b| b.select(true, |_| true));
     let full_bodies = qualified.map(|b| b.choice(&full_indices));
     let filtered = full_bodies.as_ref().and_then(|b| usual_for(report, b));
     let full_view = filtered.as_ref().unwrap_or(&usual);
@@ -569,12 +668,26 @@ fn fill_or_full(
         return (answer, false);
     }
     let none = bodies.map(|b| b.choice(&[]));
-    let min = Frame { report, usual }.join(none.as_ref(), 0, 0, true);
-    if measure.fits(&full.stdout, measure.cost(&min.stdout)) {
-        (full, true)
-    } else {
-        (min, false)
+    let frame = Frame { report, usual };
+    let min = frame.join(none.as_ref(), 0, 0, true);
+    let min_cost = measure.cost(&min.stdout);
+    if measure.fits(&full.stdout, min_cost) {
+        return (full, true);
     }
+    // The single name body can be smaller than the minimum frame. Do not
+    // change that fallback just because there is also a comment to report.
+    if let Some(bodies) = bodies
+        && bodies.sites.iter().any(|site| site.source.comment_answer)
+    {
+        let names = bodies.select(false, |_| true);
+        if names.len() == 1
+            && let Some(answer) = frame.compact(&bodies.choice(&names))
+            && measure.fits(&answer.stdout, min_cost)
+        {
+            return (answer, false);
+        }
+    }
+    (min, false)
 }
 
 /// Reserve the frame first. A failed body does not end the walk. Usual groups
@@ -588,19 +701,15 @@ fn fill(
     measure: Measure<'_>,
 ) -> Option<Rendered> {
     let base = Frame { report, usual };
-    let mut kept = Vec::new();
-    if let Some(bodies) = bodies {
-        for index in bodies.available() {
-            if bodies.covered(index, &kept) {
-                continue;
-            }
-            kept.push(index);
-            let trial = bodies.choice(&kept);
-            if !measure.fits(&base.join(Some(&trial), 0, 0, false).stdout, limit) {
-                kept.pop();
-            }
-        }
-    }
+    let mut kept = bodies.map_or_else(Vec::new, |bodies| {
+        bodies.select(true, |kept| {
+            let trial = bodies.choice(kept);
+            measure.fits(&base.join(Some(&trial), 0, 0, false).stdout, limit)
+                || base
+                    .compact(&trial)
+                    .is_some_and(|answer| measure.fits(&answer.stdout, limit))
+        })
+    });
     let choice = bodies.map(|b| b.choice(&kept));
     let mut filtered = choice.as_ref().and_then(|b| usual_for(report, b));
     let view = Frame {
@@ -635,6 +744,13 @@ fn fill(
         let joined = retry_view.join(choice.as_ref(), prefix, names, false);
         if measure.fits_whole(&joined.stdout, limit) {
             return Some(joined);
+        }
+        if let Some(compact) = choice
+            .as_ref()
+            .and_then(|bodies| retry_view.compact(bodies))
+            && measure.fits_whole(&compact.stdout, limit)
+        {
+            return Some(compact);
         }
         if prefix > 0 {
             prefix -= 1;

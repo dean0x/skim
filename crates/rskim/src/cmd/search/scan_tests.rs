@@ -1714,7 +1714,7 @@ fn the_word_view_keeps_the_best_declaration_over_earlier_stronger_lines() {
 }
 
 #[test]
-fn the_word_view_pins_the_best_markdown_heading_without_changing_file_order() {
+fn the_word_view_shows_the_best_markdown_heading_without_pinning_its_line() {
     let tree = Tree::new();
     tree.write("a.md", "fetch data lock\n".repeat(4));
     tree.write(
@@ -1730,7 +1730,7 @@ fn the_word_view_pins_the_best_markdown_heading_without_changing_file_order() {
     assert!(best.doc_words.is_empty());
     assert_eq!(
         markdown.records.iter().map(|r| r.line).collect::<Vec<_>>(),
-        [1, 5]
+        [1, 3]
     );
 
     let output = render(
@@ -2186,7 +2186,7 @@ fn the_word_tail_lists_the_dense_file_first_but_parses_the_sparse_file() {
 }
 
 #[test]
-fn budgeted_sites_follow_the_word_tail_order_once_both_files_are_parsed() {
+fn budgeted_name_sites_keep_the_base_order_once_both_files_are_parsed() {
     let tree = word_tail_tree();
     let limits = Limits {
         parse_files: 7,
@@ -2198,7 +2198,7 @@ fn budgeted_sites_follow_the_word_tail_order_once_both_files_are_parsed() {
         .iter()
         .map(|site| site.path.as_path())
         .collect();
-    assert_eq!(tail, [Path::new("dense.rs"), Path::new("alpha_sparse.rs")]);
+    assert_eq!(tail, [Path::new("alpha_sparse.rs"), Path::new("dense.rs")]);
 }
 
 #[test]
@@ -2231,9 +2231,9 @@ fn budgeted_sites_find_the_highest_score_before_either_site_cap() {
         (&*site.name, site.first_line, site.word_count),
         ("pack_item_now_e", 3, 3)
     );
-    assert_eq!(out.budget_definitions.weaker_sites, 4);
-    assert_eq!(out.budget_definitions.file_site_cap, 1);
-    assert_eq!(out.budget_definitions.global_site_cap, 0);
+    assert_eq!(out.budget_definitions.weaker_sites, 0);
+    assert_eq!(out.budget_definitions.file_site_cap, 4);
+    assert_eq!(out.budget_definitions.global_site_cap, 1);
 }
 
 #[test]
@@ -2572,4 +2572,26 @@ fn comment_selection_keeps_rank_evidence_from_other_names_only() {
             (name, count)
         );
     }
+}
+
+#[test]
+fn first_word_page_keeps_its_lines_before_lower_ranked_files() {
+    let tree = Tree::new();
+    for i in 0..20 {
+        tree.write(&format!("src/{i:02}.rs"), "// alpha beta\n// alpha beta\n");
+    }
+    tree.write("tests/dense.rs", "// alpha beta\n".repeat(7));
+    let limits = Limits {
+        max_stored_lines: 20,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &words(&["alpha", "beta"]), limits, 0);
+    assert_eq!(file(&out, "tests/dense.rs").records.len(), 2);
+    assert_eq!(
+        out.files
+            .iter()
+            .map(|file| file.records.len())
+            .sum::<usize>(),
+        20
+    );
 }

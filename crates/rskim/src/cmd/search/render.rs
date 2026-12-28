@@ -830,7 +830,7 @@ fn candidates<'r>(report: &Report<'_>, ranked: &'r [Ranked]) -> &'r [Ranked] {
 /// List the declaration line first when it matches. Fill the remaining slots
 /// with the lines that hold the most words, in source order as before.
 fn best_word_lines(file: &FileScan) -> Vec<&Record> {
-    let pinned = file.best_declaration.as_ref().map(|best| best.site.line);
+    let pinned = file.best_name.as_ref().map(|best| best.site.line);
     let mut lines: Vec<&Record> = file.defs.iter().chain(&file.records).collect();
     lines.sort_by_key(|r| {
         (
@@ -1514,6 +1514,19 @@ pub(super) fn append_doc_limit(out: &mut String, limited: bool) {
     }
 }
 
+fn word_pointer(path: &str, definition: &BestDeclaration) -> String {
+    let site = &definition.site;
+    let mut line = format!(
+        "def {path}:{}-{}: {}",
+        site.first_line,
+        site.end_line,
+        escape_text(&site.name)
+    );
+    append_doc_words(&mut line, ", ", &definition.doc_words);
+    append_doc_limit(&mut line, definition.doc_limited);
+    line
+}
+
 fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
     let scan = report.scan;
     let words_total = report.query.words.len();
@@ -1542,23 +1555,29 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
             word_counts(&report.query.words, file)
         ));
         let best = best_word_lines(file);
+        if let Some(name) = &file.best_name {
+            if !best.iter().any(|r| word_definition_is_shown(name, r))
+                && file
+                    .best_declaration
+                    .as_ref()
+                    .is_none_or(|best| best.site != name.site)
+            {
+                out.push_line(&word_pointer(&path, name));
+            }
+            if let Some((text, cut)) = &file.unmatched_name_line {
+                out.push_line(&format!(
+                    "{path}:{}: {}",
+                    name.site.line,
+                    shown_text(text, *cut, true)
+                ));
+            }
+        }
         if let Some(definition) = &file.best_declaration
             && (definition.doc_limited
                 || !definition.doc_words.is_empty()
-                || best
-                    .first()
-                    .is_none_or(|r| !word_definition_is_shown(definition, r)))
+                || !best.iter().any(|r| word_definition_is_shown(definition, r)))
         {
-            let site = &definition.site;
-            let mut line = format!(
-                "def {path}:{}-{}: {}",
-                site.first_line,
-                site.end_line,
-                escape_text(&site.name)
-            );
-            append_doc_words(&mut line, ", ", &definition.doc_words);
-            append_doc_limit(&mut line, definition.doc_limited);
-            out.push_line(&line);
+            out.push_line(&word_pointer(&path, definition));
         }
         shortfall.add(
             u64::from(file.lines).min(WORD_VIEW_BEST_LINES as u64),
@@ -1684,6 +1703,10 @@ fn rounded(score: f64) -> f64 {
     (score * 10.0).round() / 10.0
 }
 
+fn word_site_json(site: &WordDeclaration) -> Value {
+    json!({ "name": site.name, "line": site.line, "first_line": site.first_line, "end_line": site.end_line })
+}
+
 fn file_json(
     report: &Report<'_>,
     file: &FileScan,
@@ -1710,13 +1733,7 @@ fn file_json(
     if view == View::Words {
         map.insert("word_counts".to_owned(), json!(file.word_lines));
         if let Some(best) = &file.best_declaration {
-            let site = &best.site;
-            let mut definition = json!({
-                "name": site.name,
-                "line": site.line,
-                "first_line": site.first_line,
-                "end_line": site.end_line,
-            });
+            let mut definition = word_site_json(&best.site);
             if !best.doc_words.is_empty() {
                 definition["doc_words"] = json!(best.doc_words);
             }
@@ -1725,6 +1742,23 @@ fn file_json(
             }
             map.insert("definition".to_owned(), definition);
         }
+    }
+    if view == View::Words
+        && let Some(name) = &file.best_name
+        && (file.unmatched_name_line.is_some()
+            || file
+                .best_declaration
+                .as_ref()
+                .is_none_or(|best| best.site != name.site))
+    {
+        let mut site = word_site_json(&name.site);
+        if let Some((text, cut)) = &file.unmatched_name_line {
+            site["text"] = json!(text);
+            if *cut > 0 {
+                site["truncated_bytes"] = json!(cut);
+            }
+        }
+        map.insert("name_match".to_owned(), site);
     }
     map.insert("line_count".to_owned(), json!(file.lines));
     map.insert("roles".to_owned(), roles_json(file));

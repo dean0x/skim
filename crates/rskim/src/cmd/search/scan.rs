@@ -48,8 +48,8 @@ use rskim_core::{Declaration, Language};
 
 use super::matcher::{Matcher, name_holds_word};
 use super::rank::{
-    FilePrior, LabelledInput, WORD_VIEW_BEST_LINES, WordInput, file_name_hit, file_prior,
-    rank_labelled, rank_word_view, rank_words,
+    FilePrior, LabelledInput, WORD_VIEW_BEST_LINES, WORD_VIEW_DEFAULT_LIMIT, WordInput,
+    file_name_hit, file_prior, rank_labelled, rank_word_view, rank_words,
 };
 use super::roles::{
     BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts,
@@ -360,6 +360,10 @@ pub(super) struct FileScan {
     pub(super) links: NameLinks,
     /// Word-view declaration or heading from the verified parse, with at least two words.
     pub(super) best_declaration: Option<BestDeclaration>,
+    /// Name evidence is independent of the definition or heading pointer.
+    pub(super) best_name: Option<BestDeclaration>,
+    /// A declaration line without a literal hit is not an occurrence.
+    pub(super) unmatched_name_line: Option<(String, u32)>,
     /// Unfiltered definition-name evidence for rank, even without a selected definition.
     pub(super) rank_name_words: usize,
     /// Definition lines, up to [`Limits::max_def_sites_per_file`].
@@ -501,6 +505,8 @@ pub(super) struct DefinitionSite {
     pub(super) first_line: u32,
     pub(super) last_line: u32,
     pub(super) word_count: usize,
+    pub(super) name_words: usize,
+    pub(super) comment_answer: bool,
     /// Query words supplied only by the comment, in query order.
     pub(super) doc_words: Vec<String>,
     pub(super) doc_limited: bool,
@@ -822,7 +828,7 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
     let path = |m: &Matched| counted.candidates[m.candidate].rel.as_path();
 
     let mut order: Vec<usize> = (0..matched.len()).collect();
-    let select = match &counted.config.query.plan {
+    let word_inputs = match &counted.config.query.plan {
         QueryPlan::Pattern(_) => {
             order.sort_by(|&a, &b| {
                 let (a, b) = (&matched[a], &matched[b]);
@@ -839,7 +845,7 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
                         path(b),
                     ))
             });
-            Select::First
+            None
         }
         QueryPlan::Words(_) => {
             let inputs: Vec<WordInput<'_>> = matched
@@ -856,7 +862,7 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
             // Keep the base parse order so the word-view tail cannot change
             // which files get labels under the parse budget.
             order = rank_words(&inputs).into_iter().map(|r| r.index).collect();
-            Select::BestWords
+            Some(inputs)
         }
     };
 
@@ -883,10 +889,7 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
                 Plan::Parse
             }
         };
-        let wanted = match select {
-            Select::First => m.lines as usize,
-            Select::BestWords => (m.lines as usize).min(WORD_VIEW_BEST_LINES),
-        };
+        let wanted = wanted_records(m, word_inputs.is_some());
         let record_quota = wanted.min(stored_left);
         stored_left -= record_quota;
         jobs.push(Job {
@@ -895,7 +898,57 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
             record_quota,
         });
     }
+    if stored_left == 0
+        && let Some(inputs) = word_inputs
+    {
+        reserve_word_page(&mut jobs, &inputs, matched, limits.max_stored_lines);
+    }
     (jobs, budget_hit)
+}
+
+fn wanted_records(file: &Matched, word_view: bool) -> usize {
+    let count = file.lines as usize;
+    if word_view {
+        count.min(WORD_VIEW_BEST_LINES)
+    } else {
+        count
+    }
+}
+
+/// Reserve records before phase B. Only a parsed file can rise due to a
+/// definition, and that promotion can displace an initial head file into the
+/// tail. Hold both initial ranks' candidates before spending the rest.
+fn reserve_word_page(jobs: &mut [Job], inputs: &[WordInput<'_>], matched: &[Matched], cap: usize) {
+    if jobs
+        .iter()
+        .all(|job| job.record_quota == wanted_records(&matched[job.matched], true))
+    {
+        return;
+    }
+    let mut priority = vec![None; jobs.len()];
+    for (rank, file) in rank_word_view(inputs)
+        .into_iter()
+        .take(WORD_VIEW_DEFAULT_LIMIT + super::rank::WORD_VIEW_HEAD)
+        .enumerate()
+    {
+        priority[file.index] = Some(rank);
+    }
+    for (rank, job) in jobs.iter().take(WORD_VIEW_DEFAULT_LIMIT).enumerate() {
+        priority[job.matched]
+            .get_or_insert(rank + WORD_VIEW_DEFAULT_LIMIT + super::rank::WORD_VIEW_HEAD);
+    }
+    let mut by_priority: Vec<_> = jobs.iter_mut().collect();
+    by_priority.sort_by_key(|job| {
+        (
+            priority[job.matched].unwrap_or(usize::MAX),
+            job.plan != Plan::Parse,
+        )
+    });
+    let mut remaining = cap;
+    for job in by_priority {
+        job.record_quota = wanted_records(&matched[job.matched], true).min(remaining);
+        remaining -= job.record_quota;
+    }
 }
 
 // ============================================================================
@@ -1085,6 +1138,8 @@ fn file_scan(
         call_shape_counts: [0; CallShapeMask::COUNT],
         links: NameLinks::default(),
         best_declaration: None,
+        best_name: None,
+        unmatched_name_line: None,
         rank_name_words: 0,
         defs: Vec::new(),
         def_declarations: 0,
@@ -1164,6 +1219,7 @@ fn phase_b_file(
             labels.word_definitions(&text, &config.query.words, config.limits.max_name_bytes);
         file.rank_name_words = scored.rank_name_words;
         file.best_declaration = scored.best_word_declaration();
+        file.best_name = scored.best_name_declaration();
         file.links = name_links(
             &text,
             labels,
@@ -1217,9 +1273,8 @@ fn whole_name_match(matcher: &Matcher, name: &str) -> bool {
     matcher.matches(name).any(|range| range == (0..name.len()))
 }
 
-/// One file's best score and sites, including counts when the site cap is zero.
+/// One file's retained sites and counts, even when the site cap is zero.
 struct FileDefinitions {
-    score: (usize, usize),
     weaker_sites: usize,
     site_cap: usize,
     sites: Vec<DefinitionSite>,
@@ -1233,10 +1288,10 @@ fn file_budget_definitions(
     word_definitions: Option<WordDefinitions<'_>>,
 ) -> Option<FileDefinitions> {
     let limits = config.limits;
-    let (mut candidates, distinct_words) = match &config.query.plan {
+    let (mut candidates, distinct_words, counted_words) = match &config.query.plan {
         QueryPlan::Words(_) => {
             let scored = word_definitions?;
-            (scored.matches, scored.distinct_words)
+            (scored.matches, scored.distinct_words, scored.counted_words)
         }
         QueryPlan::Pattern(matcher) => (
             labels
@@ -1244,17 +1299,27 @@ fn file_budget_definitions(
                 .map(WordDefinition::exact)
                 .collect(),
             Vec::new(),
+            1,
         ),
     };
-    let score = candidates.iter().map(WordDefinition::score).max()?;
+    let comment = candidates
+        .iter()
+        .filter(|site| {
+            site.adds_comment_words() && (site.is_name_match() || site.score().0 == counted_words)
+        })
+        .min_by_key(|site| (Reverse(site.score()), site.declaration.name_bytes.start))
+        .map(|site| site.declaration.name_bytes.start);
     let all_sites = candidates.len();
-    candidates.retain(|site| site.score() == score);
+    candidates.retain(|site| {
+        counted_words == 1
+            || site.is_name_match()
+            || Some(site.declaration.name_bytes.start) == comment
+    });
     let weaker_sites = all_sites - candidates.len();
-    // Put the longest range first for sites that start on the same line.
-    // Each shorter view is a prefix, so the file stores those bytes only once.
     candidates.sort_by_key(|site| {
-        let decl = site.declaration.as_ref();
+        let decl = &site.declaration;
         (
+            Reverse(budget_name_words(site, counted_words)),
             decl.first_row,
             Reverse(decl.last_row),
             decl.name_bytes.start,
@@ -1279,7 +1344,9 @@ fn file_budget_definitions(
                 name: decl.name.clone(),
                 first_line: decl.first_row as u32 + 1,
                 last_line: decl.last_row as u32 + 1,
-                word_count: score.0,
+                word_count: site.score().0,
+                name_words: budget_name_words(&site, counted_words),
+                comment_answer: comment == Some(decl.name_bytes.start),
                 doc_words: site.doc_words(&distinct_words),
                 doc_limited: site.doc_limited,
                 body,
@@ -1288,11 +1355,18 @@ fn file_budget_definitions(
         })
         .collect();
     Some(FileDefinitions {
-        score,
         weaker_sites,
         site_cap,
         sites,
     })
+}
+
+fn budget_name_words(site: &WordDefinition<'_>, counted_words: usize) -> usize {
+    if counted_words == 1 || site.is_name_match() {
+        site.score().1
+    } else {
+        0
+    }
 }
 
 /// Slice full lines from one verified buffer. Charge each stored allocation once.
@@ -1348,9 +1422,8 @@ impl<'a> FileBodyStore<'a> {
         let text = if let Some((_, previous)) = self
             .previous
             .as_ref()
-            .filter(|(row, _)| *row == decl.first_row)
+            .filter(|(row, text)| *row == decl.first_row && text.starts_with(&view.text))
         {
-            debug_assert!(previous.starts_with(&view.text));
             Arc::clone(previous)
         } else {
             self.bytes_left = self
@@ -1375,25 +1448,10 @@ fn merge_budget_definitions(
     config: &ScanConfig<'_>,
 ) -> BudgetDefinitions {
     let mut store = BudgetDefinitions::default();
-    let Some(best) = definitions.iter().map(|(_, file)| file.score).max() else {
-        return store;
-    };
-    definitions.retain(|(_, file)| {
-        store.weaker_sites += file.weaker_sites;
-        if file.score < best {
-            // A weak file's sites have one reason, also past its local site cap.
-            store.weaker_sites += file.sites.len() + file.site_cap;
-            false
-        } else {
-            store.file_site_cap += file.site_cap;
-            true
-        }
-    });
-
     // Use the rank of the complete view, before page selection. File prior
     // comes first for bodies, even when a word view ranks a non-source file higher.
     let ranked = match config.query.plan {
-        QueryPlan::Words(_) => rank_word_view(
+        QueryPlan::Words(_) => rank_words(
             &files
                 .iter()
                 .map(|file| WordInput {
@@ -1423,11 +1481,48 @@ fn merge_budget_definitions(
     }
     definitions.sort_by_key(|&(index, _)| (files[index].prior, ranks[index]));
     for (_, file) in definitions {
-        let room = config.limits.max_word_defs - store.sites.len();
-        store.global_site_cap += file.sites.len().saturating_sub(room);
-        store.sites.extend(file.sites.into_iter().take(room));
+        store.file_site_cap += file.site_cap;
+        store.weaker_sites += file.weaker_sites;
+        store.sites.extend(file.sites);
     }
+    order_budget_sites(&mut store, config.limits.max_word_defs);
     store
+}
+
+fn order_budget_sites(store: &mut BudgetDefinitions, cap: usize) {
+    let comment = store
+        .sites
+        .iter()
+        .enumerate()
+        .filter(|(_, site)| site.comment_answer)
+        .min_by_key(|(index, site)| {
+            (
+                Reverse((site.word_count, site.name_words)),
+                site.first_line,
+                *index,
+            )
+        })
+        .map(|(index, _)| index);
+    let mut index = 0;
+    store.sites.retain_mut(|site| {
+        site.comment_answer = Some(index) == comment;
+        index += 1;
+        let keep = site.name_words > 0 || site.comment_answer;
+        store.weaker_sites += usize::from(!keep);
+        keep
+    });
+    store.sites.sort_by_key(|site| Reverse(site.name_words));
+    if let Some(index) = store
+        .sites
+        .iter()
+        .position(|site| site.comment_answer && site.name_words == 0)
+        && index > 1
+        && cap > 1
+    {
+        store.sites[1..=index].rotate_right(1);
+    }
+    store.global_site_cap += store.sites.len().saturating_sub(cap);
+    store.sites.truncate(cap);
 }
 
 /// Keep at most one body per parsed file, from the same bytes as its labels.
@@ -1589,7 +1684,7 @@ fn collect_lines(
     let mut caps = CapsHit::default();
     let mut other_lines = 0usize;
     let mut scoped_defs = Vec::new();
-    let pinned_line = file.best_declaration.as_ref().map(|best| best.site.line);
+    let pinned_line = file.best_name.as_ref().map(|best| best.site.line);
     let target = match (&query.plan, query.identifier, labelling) {
         (QueryPlan::Pattern(matcher), true, Labelling::Labelled(labels)) => {
             labels.single_callable_def(|name| matcher.matches(name).any(|r| r == (0..name.len())))
@@ -1616,6 +1711,9 @@ fn collect_lines(
             }
         };
         let Some(hit) = hit else {
+            if pinned_line == Some(number) {
+                file.unmatched_name_line = Some(clip_line(line, LINE_WIDTH_CAP));
+            }
             continue;
         };
         file.roles.add(hit.role);

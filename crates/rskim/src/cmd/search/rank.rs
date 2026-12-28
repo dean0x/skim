@@ -54,7 +54,7 @@ const WORD_SCORE_STEP: f64 = 20_000.0;
 const WORD_SCORE_CAP: f64 = 99.0;
 
 /// Files that keep their base rank at the head of the word view.
-const WORD_VIEW_HEAD: usize = 5;
+pub(super) const WORD_VIEW_HEAD: usize = 5;
 
 /// Enough to put the highest tail key below the lowest full base score.
 const WORD_TAIL_SCORE_OFFSET: f64 = 100.0;
@@ -254,7 +254,7 @@ pub(super) struct WordInput<'a> {
     pub(super) prior: FilePrior,
     /// Matching lines of each word, in word order.
     pub(super) counts: &'a [u32],
-    /// Distinct query words in the best declaration name. Zero if none qualifies.
+    /// Most unfiltered query words in any eligible name. Zero if fewer than two.
     pub(super) def_words: usize,
     /// The file stem holds a query word as a whole name token.
     pub(super) name_hit: bool,

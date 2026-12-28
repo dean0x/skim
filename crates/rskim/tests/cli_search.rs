@@ -293,7 +293,9 @@ fn bodies_past_the_count_limit_are_named_with_a_remedy_that_helps() {
     );
     assert_eq!(
         run.stderr,
-        format!("skim search: {marker}; first body left out: a.rs:21-21 alpha_beta_21\n")
+        format!(
+            "skim search: {marker}; bodies left out: a.rs:21-21 alpha_beta_21; a.rs:22-22 alpha_beta_22; a.rs:23-23 alpha_beta_23; +2 more\n"
+        )
     );
 }
 
@@ -2195,7 +2197,7 @@ fn a_word_query_explains_a_comment_match_even_with_a_listed_name_line() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
-            .contains("\ndef src/a.rs:2-2: fetch, doc: data\nsrc/a.rs:2: [fetch] fn fetch() {}\n"),
+            .contains("\ndef src/a.rs:2-2: fetch, doc: data\nsrc/a.rs:1: [top] // fetch data\nsrc/a.rs:2: [fetch] fn fetch() {}\n"),
         "{}",
         run.stdout
     );
@@ -2307,12 +2309,15 @@ fn a_word_query_points_to_a_declaration_without_a_matching_name_line() {
 
     let run = repo.search(&["fetch data"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(run.stdout.contains("src/a.rs  fetch=1 data=1\ndef src/a.rs:2-4: FetchData\nsrc/a.rs:1: [top] // fetch data\n"), "{}", run.stdout);
+    assert!(run.stdout.contains("src/a.rs  fetch=1 data=1\nsrc/a.rs:2: struct FetchData {\ndef src/a.rs:2-4: FetchData\nsrc/a.rs:1: [top] // fetch data\n"), "{}", run.stdout);
     assert!(
         run.stdout.contains("total: 1 line in 1 file holds a word;"),
         "{}",
         run.stdout
     );
+    let json = json_of(&repo.search(&["fetch data", "--json"]));
+    assert_eq!(json["files"][0]["name_match"]["text"], "struct FetchData {");
+    assert_eq!(json["files"][0]["occurrences"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -3015,4 +3020,212 @@ fn a_usage_error_under_json_holds_the_same_command() {
     let run = run_in_shells(command, repo.root(), repo.home());
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(json_of(&run)["query"], "ProviderDeps");
+}
+
+#[test]
+fn protected_word_view_keeps_name_and_comment_in_one_file() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/dispatch.rs",
+        "fn transport_retry() {}\n\n// transport retry jitter\nfn diagnostic() {}\n",
+    );
+    repo.track_all();
+
+    let text = repo.search(&["transport retry jitter"]);
+    assert!(
+        text.stdout
+            .contains("src/dispatch.rs:1: [transport_retry] fn transport_retry() {}"),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout
+            .contains("diagnostic, doc: transport, retry, jitter"),
+        "{}",
+        text.stdout
+    );
+    let json = json_of(&repo.search(&["transport retry jitter", "--json"]));
+    assert_eq!(json["files"][0]["occurrences"][0]["line"], 1);
+    assert_eq!(json["files"][0]["definition"]["name"], "diagnostic");
+    assert_eq!(json["files"][0]["name_match"]["name"], "transport_retry");
+}
+
+#[test]
+fn protected_word_budget_does_not_charge_the_base_name_for_a_comment_omission() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "dispatch.rs",
+        "pub fn transport_retry() {}\n\n// transport retry jitter\npub fn diagnostic() {}\n",
+    );
+    repo.track_all();
+    let text = repo.search(&["transport retry jitter", "--def", "--tokens", "60"]);
+    assert!(
+        text.stdout.contains("\npub fn transport_retry() {}\n"),
+        "{}",
+        text.stdout
+    );
+    assert!(budget_tokens(&text.stdout) <= 60);
+    assert!(
+        text.stderr.contains("dispatch.rs:4-4 diagnostic"),
+        "{}",
+        text.stderr
+    );
+    let tiny = repo.search(&["transport retry jitter", "--def", "--tokens", "1"]);
+    assert_eq!(tiny.stdout, text.stdout);
+    assert!(
+        tiny.stderr.contains("dispatch.rs:4-4 diagnostic"),
+        "{}",
+        tiny.stderr
+    );
+}
+
+#[test]
+fn protected_word_view_keeps_the_two_full_lines_before_a_partial_heading() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "guide.md",
+        "# transport retry\n\ntransport retry jitter one\ntransport retry jitter two\n",
+    );
+    repo.track_all();
+
+    let json = json_of(&repo.search(&["transport retry jitter", "--json"]));
+    assert_eq!(json["files"][0]["occurrences"][0]["line"], 3);
+    assert_eq!(json["files"][0]["occurrences"][1]["line"], 4);
+}
+
+#[test]
+fn protected_word_budget_prefers_source_then_comment_then_an_equal_name() {
+    let repo = SearchRepo::new();
+    repo.write("src/a.rs", "// jitter\n\nfn transport_retry_first() {}\n");
+    repo.write("src/b.rs", "// jitter\n\nfn transport_retry_second() {}\n");
+    repo.write(
+        "tests/check.rs",
+        "// transport retry jitter\nfn diagnostic() {}\n",
+    );
+    repo.write(
+        "generated.rs",
+        "// @generated\n// transport retry jitter\n\nfn ignored() {}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    let bodies: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("fn "))
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            "fn transport_retry_first() {}",
+            "fn diagnostic() {}",
+            "fn transport_retry_second() {}"
+        ],
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn protected_word_budget_reports_long_definition_and_prints_a_short_one() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "dispatch.rs",
+        format!(
+            "fn transport_retry_jitter() {{\n{}}}\nfn transport_retry() {{}}\n",
+            "    // filler\n".repeat(205)
+        ),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "250"]);
+    assert!(
+        run.stdout.contains("\nfn transport_retry() {}\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stderr
+            .contains("dispatch.rs:1-207 transport_retry_jitter"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn protected_word_budget_tries_the_next_name_and_lists_omissions_at_one_token() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        format!(
+            "fn transport_retry_jitter() {{\n{}}}\n",
+            "    consume(17892, 89324, 45651);\n".repeat(100)
+        ),
+    );
+    repo.write("b.rs", "fn transport_retry() {}\n");
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "130"]);
+    assert!(
+        run.stdout.contains("\nfn transport_retry() {}\n"),
+        "{}",
+        run.stdout
+    );
+    let tiny = repo.search(&["transport retry jitter", "--def", "--tokens", "1"]);
+    assert!(
+        tiny.stderr.contains("a.rs:1-102 transport_retry_jitter"),
+        "{}",
+        tiny.stderr
+    );
+    assert!(
+        tiny.stderr.contains("b.rs:1-1 transport_retry"),
+        "{}",
+        tiny.stderr
+    );
+}
+
+#[test]
+fn protected_word_budget_keeps_the_file_list_for_a_weak_comment() {
+    let repo = SearchRepo::new();
+    repo.write("dispatch.rs", "// transport retry\nfn diagnostic() {}\n");
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    assert!(
+        run.stdout.contains("dispatch.rs  transport=1 retry=1"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout.contains("\nfn diagnostic() {}\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn protected_word_budget_keeps_the_source_name_before_a_generated_comment() {
+    let repo = SearchRepo::new();
+    repo.write("src/dispatch.rs", "pub fn transport_retry() {}\n");
+    repo.write(
+        "generated.rs",
+        "// @generated\n// transport retry jitter\npub fn generated_helper() {}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "300"]);
+    let bodies: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("pub fn "))
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            "pub fn transport_retry() {}",
+            "pub fn generated_helper() {}"
+        ],
+        "{}",
+        run.stdout
+    );
 }

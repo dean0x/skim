@@ -792,8 +792,8 @@ The PATTERN is a literal. It gives one of two views.
                        for changelogs and generated files.
                        If fewer than 3 files hold all words, files with fewer words follow.
                        The name test ignores case and matches whole tokens.
-                       Each file shows its best definition first. At least two query words
-                       must occur in its name or the comment directly above it.
+                       Each file keeps its best name line. A name needs two query words.
+                       A comment directly above a definition can add a pointer.
                        In Python, only the docstring supplies words apart from the name.
                        If its name line is not listed, a pointer shows it: def PATH:FIRST-LAST: NAME
                        If only the comment holds a word, the pointer lists it after doc:.
@@ -850,8 +850,9 @@ Output:
                           If the definitions are in different files, use -g FILE.
                           If one file has several, use skim FILE --symbol NAME.
                           For a list of words, --def needs --tokens N.
-                          --def --tokens N prints the whole source of the best definitions.
-                          It never cuts a body. It counts the bodies it leaves out.
+                          --def --tokens N prints whole bodies that fit.
+                          It tries the best name, the comment answer, then other names.
+                          A note names up to three bodies left out and counts the rest.
   --tokens N              Set a limit of N cl100k tokens (1 to 10000000).
                           This is an estimate. Other tokenizers count differently.
                           Cannot be used with -l, -c, -C, --full, --offset or --json.

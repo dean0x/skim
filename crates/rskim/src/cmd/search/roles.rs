@@ -283,6 +283,7 @@ pub(super) struct WordDefinitions<'a> {
     pub(super) distinct_words: Vec<&'a str>,
     pub(super) long_names: u64,
     pub(super) rank_name_words: usize,
+    pub(super) counted_words: usize,
 }
 
 enum WordViewSource<'a> {
@@ -314,6 +315,14 @@ impl<'a> WordDefinition<'a> {
             (self.name_mask | self.comment_mask).count_ones() as usize,
             self.name_mask.count_ones() as usize,
         )
+    }
+
+    pub(super) fn adds_comment_words(&self) -> bool {
+        self.comment_mask & !self.name_mask != 0
+    }
+
+    pub(super) fn is_name_match(&self) -> bool {
+        matches!(self.declaration, Cow::Borrowed(_)) && self.name_mask.count_ones() >= 2
     }
 
     /// Keep the first query spelling of each word supplied only by the comment.
@@ -469,6 +478,28 @@ impl<'a> WordDefinitions<'a> {
                 candidate.declaration.name_bytes.start,
             )
         })?;
+        self.code_site(tree, best, true)
+    }
+
+    /// Match names independently of comments. Supplemental C sites are comment-only.
+    pub(super) fn best_name_declaration(&self) -> Option<BestDeclaration> {
+        let WordViewSource::Code(tree) = self.source.as_ref()? else {
+            return None;
+        };
+        let best = self
+            .matches
+            .iter()
+            .filter(|site| site.is_name_match())
+            .min_by_key(|site| (Reverse(site.score().1), site.declaration.name_bytes.start))?;
+        self.code_site(tree, best, false)
+    }
+
+    fn code_site(
+        &self,
+        tree: &Tree,
+        best: &WordDefinition<'_>,
+        with_comment: bool,
+    ) -> Option<BestDeclaration> {
         let decl = best.declaration.as_ref();
         let point = node_at(tree, decl.name_bytes.start)?.start_position();
         Some(BestDeclaration {
@@ -478,8 +509,12 @@ impl<'a> WordDefinitions<'a> {
                 first_line: row_to_line(decl.first_row),
                 end_line: row_to_line(decl.last_row),
             },
-            doc_words: best.doc_words(&self.distinct_words),
-            doc_limited: best.doc_limited,
+            doc_words: if with_comment {
+                best.doc_words(&self.distinct_words)
+            } else {
+                Vec::new()
+            },
+            doc_limited: with_comment && best.doc_limited,
             name_column: point.column,
         })
     }
@@ -1092,6 +1127,7 @@ impl Labels {
             .as_ref()
             .map_or(&[][..], |evidence| evidence.matches.as_slice());
         let counted = definition_words(&result.distinct_words);
+        result.counted_words = (counted.count_ones() as usize).min(result.distinct_words.len());
         result.collect_code_matches(decls, comments, counted, max_name_bytes);
         if let Some(evidence) = evidence {
             for function in evidence.c_functions {
