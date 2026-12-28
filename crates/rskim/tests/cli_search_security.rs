@@ -698,11 +698,116 @@ fn markdown_search_limits_stored_heading_names_at_a_utf8_boundary() {
     assert_eq!(holder, &format!("{prefix}…[+7 bytes]"));
 
     let word = json_of(&repo.search(&["alpha beta", "--json"]));
-    assert!(word["notices"].as_array().unwrap().iter().any(|note| {
-        note.as_str()
-            .is_some_and(|note| note.starts_with("1 names exceed 256 bytes:"))
-    }));
-    assert_eq!(word["files"][0]["definition"], Value::Null);
+    let note = "1 names exceed 256 bytes: call names with a query word, and declaration names and headings with or without one. Read the files with skim FILE --mode=full.";
+    assert!(
+        word["notices"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from(note))
+    );
+    assert!(word["files"][0].get("definition").is_none());
+}
+
+#[test]
+fn markdown_search_bounds_the_output_of_a_long_heading_with_many_hits() {
+    const HEADING_BYTES: usize = 100_000;
+    const HITS: usize = 1_000;
+    let repo = SearchRepo::new();
+    let name = "x".repeat(HEADING_BYTES);
+    repo.write(
+        "guide.md",
+        format!("# {name}\n\n{}", "needle\n".repeat(HITS)),
+    );
+    repo.track_all();
+
+    let holder = format!("{}…[+99744 bytes]", &name[..256]);
+    let text = bounded_search(&repo, &["needle", "--all", "--full"]);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(text.stdout.len() < 320_000, "{} bytes", text.stdout.len());
+    assert_eq!(
+        text.stdout.matches(&format!("[{holder}] needle\n")).count(),
+        HITS
+    );
+
+    let json = bounded_search(&repo, &["needle", "--all", "--json"]);
+    assert_eq!(json.code, 0, "{}", json.stderr);
+    assert!(json.stdout.len() < 430_000, "{} bytes", json.stdout.len());
+    let value = json_of(&json);
+    let hits = value["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(hits.len(), HITS);
+    assert!(hits.iter().all(|hit| hit["holder"] == holder));
+}
+
+#[test]
+fn markdown_search_shows_sections_at_but_not_above_the_heading_cap() {
+    let repo = SearchRepo::new();
+    let headings = "# Part\n".repeat(9_999);
+    repo.write(
+        "at-cap.md",
+        format!("{headings}# Needle Guide\n\nneedle guide\n"),
+    );
+    repo.write(
+        "over-cap.md",
+        format!("{headings}# Extra\n# Needle Guide\n\nneedle guide\n"),
+    );
+    repo.track_all();
+
+    let note = "1 Markdown file has too many headings or headings that share a line; its sections are not shown";
+    for (query, flags) in [("needle", &["--all"][..]), ("needle guide", &[][..])] {
+        let mut args = vec![query];
+        args.extend_from_slice(flags);
+        let text = bounded_search(&repo, &args);
+        assert_eq!(text.code, 0, "{}", text.stderr);
+        assert_eq!(text.stderr, format!("skim search: {note}\n"));
+        let lines = text.lines();
+        assert!(lines.contains(&"at-cap.md:10002: [Needle Guide] needle guide"));
+        assert!(lines.contains(&"over-cap.md:10003: needle guide"));
+        assert!(!text.stdout.contains("def over-cap.md:"));
+
+        args.push("--json");
+        let json = bounded_search(&repo, &args);
+        assert_eq!(json.code, 0, "{}", json.stderr);
+        assert!(json.stderr.is_empty());
+        let value = json_of(&json);
+        assert_eq!(value["notices"], serde_json::json!([note]));
+        assert_eq!(value["parse"]["unlabelled_files"], 0);
+        let files = value["files"].as_array().unwrap();
+        let [at, over] = files.as_slice() else {
+            panic!("expected both Markdown files");
+        };
+        assert_eq!(at["path"], "at-cap.md");
+        assert_eq!(at["occurrences"][0]["holder"], "Needle Guide");
+        assert_eq!(over["path"], "over-cap.md");
+        assert_eq!(over["labelled"], true);
+        let hit = &over["occurrences"][0];
+        assert_eq!(hit["role"], "text");
+        assert_eq!(hit["holder"], Value::Null);
+        assert_eq!(hit["holder_range"], Value::Null);
+        if flags.is_empty() {
+            assert_eq!(at["definition"]["name"], "Needle Guide");
+            assert!(over.get("definition").is_none());
+        }
+    }
+}
+
+#[test]
+fn a_markdown_file_above_the_heading_cap_does_not_block_a_unique_code_body() {
+    let repo = SearchRepo::new();
+    let headings = "# Part\n".repeat(10_000);
+    repo.write("guide.md", format!("{headings}# work\n\nwork\n"));
+    repo.write("main.rs", "fn work() {\n    ready();\n}\n");
+    repo.track_all();
+
+    let run = bounded_search(&repo, &["work", "--def"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        "skim search: 1 Markdown file has too many headings or headings that share a line; its sections are not shown\n"
+    );
+    assert!(
+        run.stdout
+            .contains("def main.rs:1-3:\nfn work() {\n    ready();\n}\n")
+    );
 }
 
 #[test]
@@ -804,7 +909,7 @@ fn the_long_name_note_counts_matching_calls_and_all_long_declaration_names() {
     repo.track_all();
     let run = repo.search(&["alpha beta", "--limit", "1"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let note = "3 names exceed 256 bytes: call names with a query word, and declaration names with or without one. Read the files with skim FILE --mode=full.";
+    let note = "3 names exceed 256 bytes: call names with a query word, and declaration names and headings with or without one. Read the files with skim FILE --mode=full.";
     assert!(
         run.stdout.contains(&format!("note: {note}\n")),
         "{}",

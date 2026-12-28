@@ -2080,6 +2080,48 @@ fn each_definition_site_resolves_through_symbol_to_the_same_line_range() {
 // ============================================================================
 
 #[test]
+fn word_pages_are_slices_of_the_same_ranked_list_in_text_and_json() {
+    let repo = SearchRepo::new();
+    let expected = [
+        "a.rs",
+        "b.rs",
+        "c.rs",
+        "d.rs",
+        "e.rs",
+        "dense.md",
+        "middle.md",
+        "weak.rs",
+    ];
+    for (path, count) in expected.into_iter().zip([8, 7, 6, 5, 4, 3, 2, 1]) {
+        repo.write(path, "// fetch data\n".repeat(count));
+    }
+    repo.track_all();
+
+    for (flags, start, end) in [
+        (&[][..], 0, 8),
+        (&["--limit", "3"][..], 0, 3),
+        (&["--limit", "7"][..], 0, 7),
+        (&["--offset", "5"][..], 5, 8),
+    ] {
+        let mut args = vec!["fetch data"];
+        args.extend_from_slice(flags);
+        let text = repo.search(&args);
+        assert_eq!(text.code, 0, "{}", text.stderr);
+        assert_eq!(word_headers(&text.stdout), expected[start..end]);
+
+        args.push("--json");
+        let json = json_of(&repo.search(&args));
+        let files = json["files"].as_array().unwrap();
+        assert_eq!(files.len(), end - start);
+        assert_eq!(json["has_more"], end < expected.len());
+        for (i, file) in files.iter().enumerate() {
+            assert_eq!(file["path"], expected[start + i]);
+            assert_eq!(file["rank"], start + i + 1);
+        }
+    }
+}
+
+#[test]
 fn a_word_query_shows_the_best_declaration_before_earlier_comments() {
     let repo = SearchRepo::new();
     repo.write(
