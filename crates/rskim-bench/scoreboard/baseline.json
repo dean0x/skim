@@ -690,7 +690,7 @@
         "bytes.rg_text_median": 669.0,
         "bytes.rg_text_p90": 6308.0,
         "bytes.text_median": 1035.0,
-        "bytes.text_p90": 2946.0,
+        "bytes.text_p90": 3008.0,
         "concept.def_body_complete": 0.8333,
         "concept.def_graded": 6.0,
         "concept.def_in_answer": 0.6667,
@@ -729,10 +729,36 @@
         "ident.mrr.baseline_count": 0.4986,
         "refs.call_precision": 1.0,
         "roles.precision.python": 1.0,
-        "tokens.def_budget_median": 535.0,
+        "tokens.def_budget_median": 629.0,
         "tokens.def_two_call_median": 1108.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
+      },
+      "concept_question_states": {
+        "flask-C07": {
+          "def_in_answer": false,
+          "def_body_complete": true
+        },
+        "flask-C08": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "flask-C21": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "flask-C23": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "flask-C25": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "flask-C26": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        }
       }
     },
     "ripgrep": {
@@ -1395,12 +1421,12 @@
         "bytes.rg_first_correct_median": 622.0,
         "bytes.rg_text_median": 1439.0,
         "bytes.rg_text_p90": 16252.0,
-        "bytes.text_median": 1640.0,
-        "bytes.text_p90": 4063.0,
+        "bytes.text_median": 1650.0,
+        "bytes.text_p90": 4056.0,
         "clash.split_assigned": 4.0,
-        "concept.def_body_complete": 0.7,
+        "concept.def_body_complete": 0.8,
         "concept.def_graded": 10.0,
-        "concept.def_in_answer": 0.5,
+        "concept.def_in_answer": 0.6,
         "concept.first_right_mrr": 0.775,
         "concept.p10": 0.8556,
         "concept.p10.baseline_alpha": 0.7556,
@@ -1434,10 +1460,52 @@
         "ident.mrr.baseline_count": 0.6801,
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.7027,
-        "tokens.def_budget_median": 559.0,
-        "tokens.def_two_call_median": 1055.0,
+        "tokens.def_budget_median": 565.0,
+        "tokens.def_two_call_median": 1103.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
+      },
+      "concept_question_states": {
+        "ripgrep-C02": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "ripgrep-C04": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "ripgrep-C08": {
+          "def_in_answer": false,
+          "def_body_complete": true
+        },
+        "ripgrep-C09": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "ripgrep-C21": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "ripgrep-C22": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "ripgrep-C23": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        },
+        "ripgrep-C24": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        },
+        "ripgrep-C25": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "ripgrep-C26": {
+          "def_in_answer": false,
+          "def_body_complete": true
+        }
       }
     },
     "skim": {
@@ -2185,7 +2253,7 @@
         "bytes.rg_text_median": 1692.0,
         "bytes.rg_text_p90": 20251.0,
         "bytes.text_median": 1509.0,
-        "bytes.text_p90": 4608.0,
+        "bytes.text_p90": 4634.0,
         "concept.def_body_complete": 0.3333,
         "concept.def_graded": 9.0,
         "concept.def_in_answer": 0.5556,
@@ -2223,10 +2291,48 @@
         "ident.mrr.baseline_count": 0.7472,
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.9683,
-        "tokens.def_budget_median": 590.0,
-        "tokens.def_two_call_median": 1284.0,
+        "tokens.def_budget_median": 683.0,
+        "tokens.def_two_call_median": 1350.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
+      },
+      "concept_question_states": {
+        "skim-C01": {
+          "def_in_answer": true,
+          "def_body_complete": false
+        },
+        "skim-C03": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "skim-C07": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "skim-C09": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        },
+        "skim-C21": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        },
+        "skim-C22": {
+          "def_in_answer": true,
+          "def_body_complete": false
+        },
+        "skim-C23": {
+          "def_in_answer": true,
+          "def_body_complete": true
+        },
+        "skim-C24": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        },
+        "skim-C25": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        }
       }
     },
     "zod": {
@@ -2910,7 +3016,7 @@
         "bytes.rg_text_median": 1582.0,
         "bytes.rg_text_p90": 26252.0,
         "bytes.text_median": 1519.0,
-        "bytes.text_p90": 3891.0,
+        "bytes.text_p90": 4335.0,
         "clash.split_assigned": 9.0,
         "concept.def_body_complete": 0.2857,
         "concept.def_graded": 7.0,
@@ -2955,6 +3061,36 @@
         "tokens.def_two_call_median": 1231.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
+      },
+      "concept_question_states": {
+        "zod-C03": {
+          "def_in_answer": false,
+          "def_body_complete": true
+        },
+        "zod-C08": {
+          "def_in_answer": false,
+          "def_body_complete": true
+        },
+        "zod-C21": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        },
+        "zod-C23": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        },
+        "zod-C24": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        },
+        "zod-C25": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        },
+        "zod-C26": {
+          "def_in_answer": false,
+          "def_body_complete": false
+        }
       }
     }
   },
@@ -2965,11 +3101,11 @@
     "bytes.rg_text_median": 1284.0,
     "bytes.rg_text_p90": 16146.0,
     "bytes.text_median": 1504.0,
-    "bytes.text_p90": 4063.0,
+    "bytes.text_p90": 4091.0,
     "clash.split_assigned": 13.0,
-    "concept.def_body_complete": 0.5313,
+    "concept.def_body_complete": 0.5625,
     "concept.def_graded": 32.0,
-    "concept.def_in_answer": 0.4375,
+    "concept.def_in_answer": 0.4688,
     "concept.first_right_mrr": 0.7693,
     "concept.p10": 0.7684,
     "concept.p10.baseline_alpha": 0.6408,
@@ -3013,7 +3149,7 @@
     "roles.precision.python": 1.0,
     "roles.precision.rust": 0.87,
     "roles.precision.typescript": 1.0,
-    "tokens.def_budget_median": 590.0,
+    "tokens.def_budget_median": 630.0,
     "tokens.def_two_call_median": 1231.0,
     "universe.delta": 0.0,
     "universe.skipped_by_reason_mismatch": 0.0
@@ -3834,6 +3970,17 @@
         "flask/tokens.def_budget_median: 531 -> 535",
         "flask/tokens.def_two_call_median: 1085 -> 1108",
         "zod/tokens.def_two_call_median: 1212 -> 1231"
+      ]
+    },
+    {
+      "reason": "A list of words can now show the best name match and the comment answer together, so an answer can have one more line and one more body (review of #793). No graded question lost its definition or its body.",
+      "regressions": [
+        "skim/tokens.def_budget_median: 590 -> 683",
+        "skim/tokens.def_two_call_median: 1284 -> 1350",
+        "ripgrep/tokens.def_budget_median: 559 -> 565",
+        "ripgrep/tokens.def_two_call_median: 1055 -> 1103",
+        "flask/tokens.def_budget_median: 535 -> 629",
+        "zod/bytes.text_p90: 3891 -> 4335"
       ]
     }
   ]

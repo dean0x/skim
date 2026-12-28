@@ -25,9 +25,12 @@ Use the same `--agent` and `--project` options as the first time.
 - On concept questions with a known right definition, the answer showed it for 24 of 64 on the first set (before: 16 of 64).
   It showed it for 14 of 48 on a second set (before: 3 of 48) and 4 of 20 unseen questions (before: 2 of 20).
   Many of these questions still find no right definition.
-- For searches with several words, median answers grew by about 12% on skim and 9% on zod.
-  Over all searches on skim, nine of ten answers had at most about 4.0 KB before and have at most about 4.6 KB now (14% more). A fixed token limit can leave room for fewer files.
-  Across four repositories, the largest average increase in CPU instructions for search was 4.5%.
+- Answers to searches with several words are longer: the median grew by about 13% on skim, 7% on flask and 7% on zod, and fell by 2% on ripgrep.
+  Over all searches, nine of ten answers had at most about 4.0 KB before and have at most about 4.6 KB now on skim (3.9 KB and 4.3 KB on zod).
+  With `--def --tokens 1500`, the median answer on questions with a known right definition went from 531 to 629 tokens on flask and from 663 to 683 on skim.
+  It went down from 732 to 565 on ripgrep and from 652 to 615 on zod.
+  A fixed token limit can leave room for fewer files.
+  Across four repositories, the largest average increase in CPU instructions for search was 3.4%.
 
 ## [3.17.0] - 2026-12-25
 
