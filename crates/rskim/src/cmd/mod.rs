@@ -94,6 +94,7 @@ mod rewrite;
 mod safe_fs;
 pub(crate) use safe_fs::{FileCopyError, copy_file_raw};
 mod search;
+pub(crate) use search::roles::is_partial as is_partial_identifier;
 mod session;
 pub(crate) mod session_sidecar;
 mod stats;

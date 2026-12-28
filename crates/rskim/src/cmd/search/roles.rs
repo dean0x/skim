@@ -2426,7 +2426,7 @@ impl Labelling {
 }
 
 /// Whether the match has an identifier character right before or after it.
-pub(super) fn is_partial(line: &str, range: &Range<usize>) -> bool {
+pub(crate) fn is_partial(line: &str, range: &Range<usize>) -> bool {
     line[..range.start]
         .chars()
         .next_back()

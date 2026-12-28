@@ -1945,8 +1945,8 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
 /// carries the stderr notice, so a warm read prints what the cold read printed.
 /// Only a read that succeeded writes an entry. The result is not a
 /// [`ProcessResult`] because the caller records no analytics row for it.
-/// Markdown needs no new cache schema. A prior Markdown refusal wrote no
-/// entry, and code reads keep the same output and notice.
+/// The parser can expose Rust macro items, but selection and output always
+/// use the original file bytes.
 ///
 /// The Markdown nesting check uses exit 3 because a section is unavailable
 /// without a parse. The whole-file reader can still serve the original bytes.
@@ -1990,10 +1990,10 @@ pub(crate) fn process_symbol_file(
         .ok_or_else(|| symbol::unknown_language(path))?;
     symbol::require_supported(language, path)?;
 
-    use rskim_core::{MARKDOWN_NESTING_WHAT, SkimError, markdown_sections};
+    use rskim_core::{MARKDOWN_NESTING_WHAT, SkimError, markdown_sections, parse_macro_items};
 
-    let tree = Parser::new_for_path(language, path)?
-        .parse(&contents)
+    let mut parser = Parser::new_for_path(language, path)?;
+    let parsed = parse_macro_items(&mut parser, &contents)
         .map_err(|error| match error {
             SkimError::ComplexityLimit {
                 what: MARKDOWN_NESTING_WHAT,
@@ -2004,13 +2004,14 @@ pub(crate) fn process_symbol_file(
             other => other.into(),
         })?;
     let (scan, query) = if language == Language::Markdown {
-        (markdown_sections(&tree, &contents), name.trim())
+        (markdown_sections(&parsed.tree, &contents), name.trim())
     } else {
-        (declarations(&tree, &contents, language), name)
+        (declarations(&parsed.tree, &contents, language), name)
     };
     let matches = symbol::select(&scan.decls, query);
     if matches.is_empty() {
-        return Err(symbol::not_found(path, query, &scan, language).into());
+        let unread = symbol::unread_macro_blocks_with_name(&contents, &parsed.not_read, query);
+        return Err(symbol::not_found(path, query, &scan, language, unread).into());
     }
 
     let selected = if language == Language::Markdown {

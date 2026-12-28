@@ -316,6 +316,7 @@ Print the source lines of a named declaration or Markdown section. Use it when y
 - The name must equal the declaration name. The match is exact and case-sensitive.
 - Write `Type::name` or `Type.name` to select a declaration inside one container, such as an impl block or a class. Only one level of container is possible.
 - The kinds of declaration depend on the language. They include functions, methods, classes, structs, enums, interfaces, traits, type aliases, modules, constants and fields.
+- For Rust, skim can find plain items in brace macro blocks in item position. It does not expand macros. For a file above 1 MiB, it uses only the first parse. If no declaration matches, the error counts unread blocks that contain the name.
 
 **Combine with other options:**
 - `--max-lines N` and `--last-lines N` apply to the selected lines. The elision marker counts toward the limit.

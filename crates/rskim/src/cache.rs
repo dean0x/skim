@@ -325,7 +325,8 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// with no block body and on the first line of a Ruby method (#742). A batch read
 /// does not key on the notice size, so a v16 entry can hold the old view.
 /// v18: symbol reads include TypeScript and JavaScript function variables inside blocks (#657).
-const CACHE_SCHEMA_VERSION: u32 = 18;
+/// v19: symbol reads include Rust declarations inside macro blocks.
+const CACHE_SCHEMA_VERSION: u32 = 19;
 
 struct CacheKey {
     hash: String,
@@ -1181,8 +1182,8 @@ mod tests {
             .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 18,
-            "symbol reads that include function variables inside blocks require cache schema 18"
+            CACHE_SCHEMA_VERSION, 19,
+            "symbol reads that include Rust items in macro blocks require cache schema 19"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.
@@ -1208,6 +1209,50 @@ mod tests {
              Bump CACHE_SCHEMA_VERSION in the same commit that changes \
              what transform() emits."
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_schema_version_18_symbol_entry_is_not_served() {
+        let _cache_dir = TestCacheDir::new();
+        let file = NamedTempFile::new().unwrap();
+        let params = CacheWriteParams {
+            key: CacheKeyParams {
+                source: "fn old_view() {}\n",
+                language: Some(Language::Rust),
+                symbol: Some(SymbolKey {
+                    name: "old_view",
+                    explicit_lang: None,
+                }),
+                ..key_params(file.path(), Mode::Full, TruncationOptions::default())
+            },
+            content: "fn old_view() {}\n",
+            original_tokens: None,
+            transformed_tokens: None,
+            effective_mode: None,
+            parse_tier: None,
+            view_differs: true,
+            notice: Some("[skim] --symbol \"old_view\": cached notice"),
+            bound: None,
+        };
+        write_cache(&params).unwrap();
+        assert_eq!(read_cache(&params.key).unwrap().content, params.content);
+
+        let dir = get_cache_dir().unwrap();
+        let key = cache_key(&params.key).unwrap();
+        let legacy_input = format!(
+            "cache_schema_v18|symbol:8:old_view|{}|{}|Full|none|none|none|0|0|language:rust",
+            file.path().canonicalize().unwrap().display(),
+            key.source_sha256,
+        );
+        let legacy_hash = Sha256::digest(legacy_input.as_bytes());
+        fs::rename(
+            dir.join(format!("{}.json", key.hash)),
+            dir.join(format!("{legacy_hash:x}.json")),
+        )
+        .unwrap();
+
+        assert!(read_cache(&params.key).is_none(), "schema 18 must miss");
     }
 
     /// The hook-rewritten read and the hand-typed read of the SAME file must

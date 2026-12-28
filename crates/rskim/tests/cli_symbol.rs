@@ -304,6 +304,101 @@ fn two_declarations_with_one_name_print_both_with_k_of_n_headers() {
 }
 
 #[test]
+fn two_macro_blocks_print_both_definitions_in_source_order() {
+    let home = TempDir::new().unwrap();
+    let source = "cfg_rt! {\n    fn box_send() { first(); }\n}\n\
+                  cfg_rt! {\n    fn box_send() { second(); }\n}\n";
+    put(home.path(), "lib.rs", source);
+
+    let out = run(home.path(), &["lib.rs", "--symbol", "box_send"]);
+
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        format!(
+            "==> lib.rs:2-2 box_send (1 of 2) <==\n{}\n==> lib.rs:5-5 box_send (2 of 2) <==\n{}",
+            lines(source, 2, 2),
+            lines(source, 5, 5),
+        )
+    );
+}
+
+#[test]
+fn a_declaration_that_contains_a_read_macro_prints_its_original_bytes() {
+    let home = TempDir::new().unwrap();
+    let source = "outer! {\r\n    pub mod selected {\r\n        inner! {\r\n            fn work() { /* café */ }\r\n        }\r\n    }\r\n}\r\n";
+    put(home.path(), "lib.rs", source);
+
+    let out = run(home.path(), &["lib.rs", "--symbol", "selected"]);
+
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, lines(source, 2, 6));
+
+    let method = run(home.path(), &["lib.rs", "--symbol", "selected::work"]);
+    assert_eq!(method.code, Some(0), "{}", method.stderr);
+    assert_eq!(method.stdout, lines(source, 4, 4));
+}
+
+#[test]
+fn a_symbol_miss_counts_each_unread_block_with_the_whole_name_once() {
+    let home = TempDir::new().unwrap();
+    let source = "fn visible() {}\nbad! { needle => needle }\n\
+                  bad! { needle => ignored }\nbad! { needle_extra => Needle }\n";
+    put(home.path(), "lib.rs", source);
+
+    let out = run(home.path(), &["lib.rs", "--symbol", "needle"]);
+
+    assert_eq!(out.code, Some(1));
+    assert_eq!(out.stdout, "");
+    assert_eq!(
+        out.stderr,
+        "skim: no declaration named \"needle\" in \"lib.rs\"; declarations: \"visible\"; 2 macro blocks not read\n"
+    );
+}
+
+#[test]
+fn an_unread_block_with_only_a_partial_name_keeps_the_old_miss_text() {
+    let home = TempDir::new().unwrap();
+    put(home.path(), "lib.rs", "bad! { needle_extra => Needle }\n");
+
+    let out = run(home.path(), &["lib.rs", "--symbol", "needle"]);
+
+    assert_eq!(out.code, Some(1));
+    assert_eq!(out.stdout, "");
+    assert_eq!(
+        out.stderr,
+        "skim: no declaration named \"needle\" in \"lib.rs\"; declarations: (none)\n"
+    );
+}
+
+#[test]
+fn a_file_above_the_macro_size_limit_keeps_plain_definitions_and_reports_a_miss() {
+    const MACRO_FILE_BYTE_LIMIT: usize = 1024 * 1024;
+    let home = TempDir::new().unwrap();
+    let source = format!(
+        "fn visible() {{}}\nreadable! {{ fn needle() {{}} }}\n//{}\n",
+        " ".repeat(MACRO_FILE_BYTE_LIMIT)
+    );
+    put(home.path(), "lib.rs", &source);
+
+    let known = run(home.path(), &["lib.rs", "--symbol", "visible"]);
+    assert_eq!(known.code, Some(0), "{}", known.stderr);
+    assert_eq!(known.stdout, "fn visible() {}\n");
+    assert_eq!(
+        known.stderr,
+        "[skim] --symbol \"visible\": lines 1-1 of 3 shown (0 above, 2 below not shown) — omit --symbol for the whole file\n"
+    );
+
+    let out = run(home.path(), &["lib.rs", "--symbol", "needle"]);
+    assert_eq!(out.code, Some(1));
+    assert_eq!(out.stdout, "");
+    assert_eq!(
+        out.stderr,
+        "skim: no declaration named \"needle\" in \"lib.rs\"; declarations: \"visible\"; 1 macro block not read\n"
+    );
+}
+
+#[test]
 fn a_local_arrow_prints_its_exact_source_lines_in_ts_tsx_and_js() {
     let home = TempDir::new().unwrap();
     for (path, value) in [("a.ts", "1"), ("a.tsx", "<div />"), ("a.js", "2")] {
