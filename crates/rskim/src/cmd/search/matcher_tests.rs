@@ -368,7 +368,7 @@ fn a_whole_word_search_of_a_long_line_gives_the_same_answer_as_a_short_one() {
 fn matcher_production_code() -> String {
     let source = include_str!("matcher.rs");
     let end = source
-        .find("#[cfg(test)]")
+        .find("#[cfg(test)]\n#[path = \"matcher_tests.rs\"]")
         .expect("matcher.rs ends with its test module");
     source[..end]
         .lines()

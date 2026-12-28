@@ -360,6 +360,8 @@ pub(super) struct FileScan {
     pub(super) links: NameLinks,
     /// Word-view declaration or heading from the verified parse, with at least two words.
     pub(super) best_declaration: Option<BestDeclaration>,
+    /// Unfiltered definition-name evidence for rank, even without a selected definition.
+    pub(super) rank_name_words: usize,
     /// Definition lines, up to [`Limits::max_def_sites_per_file`].
     pub(super) defs: Vec<Record>,
     /// Matching declarations in the verified parse, only counted for `--def`.
@@ -501,6 +503,7 @@ pub(super) struct DefinitionSite {
     pub(super) word_count: usize,
     /// Query words supplied only by the comment, in query order.
     pub(super) doc_words: Vec<String>,
+    pub(super) doc_limited: bool,
     pub(super) body: Result<WholeDefText, BodyOmission>,
     /// The 1-based matching lines in the range of a stored body, in order. Empty
     /// for a query that is not a list of words.
@@ -1082,6 +1085,7 @@ fn file_scan(
         call_shape_counts: [0; CallShapeMask::COUNT],
         links: NameLinks::default(),
         best_declaration: None,
+        rank_name_words: 0,
         defs: Vec::new(),
         def_declarations: 0,
         def_body: None,
@@ -1158,6 +1162,7 @@ fn phase_b_file(
     {
         let scored =
             labels.word_definitions(&text, &config.query.words, config.limits.max_name_bytes);
+        file.rank_name_words = scored.rank_name_words;
         file.best_declaration = scored.best_word_declaration();
         file.links = name_links(
             &text,
@@ -1276,6 +1281,7 @@ fn file_budget_definitions(
                 last_line: decl.last_row as u32 + 1,
                 word_count: score.0,
                 doc_words: site.doc_words(&distinct_words),
+                doc_limited: site.doc_limited,
                 body,
                 match_lines,
             }
@@ -1394,10 +1400,7 @@ fn merge_budget_definitions(
                     path: &file.path,
                     prior: file.prior,
                     counts: &file.word_lines,
-                    def_words: file
-                        .best_declaration
-                        .as_ref()
-                        .map_or(0, |best| best.def_words),
+                    def_words: file.rank_name_words,
                     name_hit: file.name_hit,
                 })
                 .collect::<Vec<_>>(),

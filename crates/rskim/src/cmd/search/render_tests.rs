@@ -65,6 +65,7 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         call_shape_counts: Default::default(),
         links: Default::default(),
         best_declaration: None,
+        rank_name_words: 0,
         defs,
         def_declarations: 0,
         def_body: None,
@@ -161,6 +162,7 @@ fn printed_bodies_remove_calls_before_packing_but_keep_the_counts() {
         last_line: 10,
         word_count: 1,
         doc_words: Vec::new(),
+        doc_limited: false,
         body: Ok(super::super::scan::WholeDefText::fixture(
             "fn north_lamp() {}\n",
         )),
@@ -1625,8 +1627,8 @@ fn a_word_definition_pointer_adds_metadata_but_not_an_occurrence() {
             first_line: 4,
             end_line: 7,
         },
-        def_words: 2,
         doc_words: Vec::new(),
+        doc_limited: false,
         name_column: 7,
     });
     let scan = scan_of(vec![file]);
@@ -1669,8 +1671,8 @@ fn the_word_definition_pointer_shows_when_the_name_line_is_not_listed() {
                 first_line: 1,
                 end_line: 2,
             },
-            def_words: 2,
             doc_words: Vec::new(),
+            doc_limited: false,
             name_column: 7,
         });
         let scan = scan_of(vec![file]);

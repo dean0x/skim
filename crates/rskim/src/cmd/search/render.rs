@@ -779,7 +779,7 @@ fn word_inputs(files: &[FileScan]) -> Vec<WordInput<'_>> {
             path: &f.path,
             prior: f.prior,
             counts: &f.word_lines,
-            def_words: f.best_declaration.as_ref().map_or(0, |best| best.def_words),
+            def_words: f.rank_name_words,
             name_hit: f.name_hit,
         })
         .collect()
@@ -1508,6 +1508,12 @@ pub(super) fn append_doc_words(out: &mut String, separator: &str, doc_words: &[S
     }
 }
 
+pub(super) fn append_doc_limit(out: &mut String, limited: bool) {
+    if limited {
+        out.push_str(" [doc limited]");
+    }
+}
+
 fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
     let scan = report.scan;
     let words_total = report.query.words.len();
@@ -1537,7 +1543,8 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
         ));
         let best = best_word_lines(file);
         if let Some(definition) = &file.best_declaration
-            && (!definition.doc_words.is_empty()
+            && (definition.doc_limited
+                || !definition.doc_words.is_empty()
                 || best
                     .first()
                     .is_none_or(|r| !word_definition_is_shown(definition, r)))
@@ -1550,6 +1557,7 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
                 escape_text(&site.name)
             );
             append_doc_words(&mut line, ", ", &definition.doc_words);
+            append_doc_limit(&mut line, definition.doc_limited);
             out.push_line(&line);
         }
         shortfall.add(
@@ -1711,6 +1719,9 @@ fn file_json(
             });
             if !best.doc_words.is_empty() {
                 definition["doc_words"] = json!(best.doc_words);
+            }
+            if best.doc_limited {
+                definition["doc_limited"] = json!(true);
             }
             map.insert("definition".to_owned(), definition);
         }

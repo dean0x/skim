@@ -1726,7 +1726,7 @@ fn the_word_view_pins_the_best_markdown_heading_without_changing_file_order() {
     let markdown = file(&out, "b.md");
     let best = markdown.best_declaration.as_ref().expect("best heading");
     assert_eq!(best.site.name, "fetch data lock");
-    assert_eq!(best.def_words, 0);
+    assert_eq!(markdown.rank_name_words, 0);
     assert!(best.doc_words.is_empty());
     assert_eq!(
         markdown.records.iter().map(|r| r.line).collect::<Vec<_>>(),
@@ -1808,7 +1808,10 @@ fn the_word_view_needs_a_verified_code_parse_for_its_best_declaration() {
 
     let out = scan(&tree, &query, Limits::default(), 0);
     let best = file(&out, "a.rs").best_declaration.as_ref().unwrap();
-    assert_eq!((best.site.name.as_str(), best.def_words), ("fetch_data", 2));
+    assert_eq!(
+        (best.site.name.as_str(), file(&out, "a.rs").rank_name_words),
+        ("fetch_data", 2)
+    );
     assert!(file(&out, "b.txt").best_declaration.is_none());
 
     let limits = Limits {
@@ -2564,6 +2567,9 @@ fn comment_selection_keeps_rank_evidence_from_other_names_only() {
     );
     for (path, name, count) in [("a.rs", "a", 2), ("b.rs", "b", 0)] {
         let best = file(&out, path).best_declaration.as_ref().unwrap();
-        assert_eq!((&*best.site.name, best.def_words), (name, count));
+        assert_eq!(
+            (&*best.site.name, file(&out, path).rank_name_words),
+            (name, count)
+        );
     }
 }

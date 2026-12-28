@@ -175,6 +175,7 @@ impl<'a> Bodies<'a> {
                     count += 1;
                     let mut text = format!("def {}:", place(source));
                     render::append_doc_words(&mut text, " ", &source.doc_words);
+                    render::append_doc_limit(&mut text, source.doc_limited);
                     text.push('\n');
                     text.push_str(body.as_str());
                     Ok(Body {
@@ -359,6 +360,7 @@ fn place(site: &DefinitionSite) -> String {
 fn identity(site: &DefinitionSite) -> String {
     let mut text = format!("{} {}", place(site), escape_text(&site.name));
     render::append_doc_words(&mut text, ", ", &site.doc_words);
+    render::append_doc_limit(&mut text, site.doc_limited);
     text
 }
 

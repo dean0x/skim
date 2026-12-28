@@ -40,7 +40,7 @@ use tree_sitter::{Node, Tree, TreeCursor};
 use crate::output::counted_form;
 
 use super::classifier::{classify_data_format, classify_tree};
-use super::doc_comment::{CommentedFunction, word_mask, word_masks};
+use super::doc_comment::{CommentMatch, CommentedFunction, word_mask, word_masks};
 use super::field::SearchField;
 use super::scan::{MAX_NAME_BYTES, clip_line};
 
@@ -269,9 +269,9 @@ pub(super) struct WordDeclaration {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BestDeclaration {
     pub(super) site: WordDeclaration,
-    pub(super) def_words: usize,
     /// The winner's comment evidence that its name does not supply.
     pub(super) doc_words: Vec<String>,
+    pub(super) doc_limited: bool,
     /// Zero-based byte offset of the name on its line.
     pub(super) name_column: usize,
 }
@@ -282,7 +282,7 @@ pub(super) struct WordDefinitions<'a> {
     pub(super) matches: Vec<WordDefinition<'a>>,
     pub(super) distinct_words: Vec<&'a str>,
     pub(super) long_names: u64,
-    best_name_count: usize,
+    pub(super) rank_name_words: usize,
 }
 
 enum WordViewSource<'a> {
@@ -294,6 +294,7 @@ pub(super) struct WordDefinition<'a> {
     pub(super) declaration: Cow<'a, Declaration>,
     name_mask: u16,
     comment_mask: u16,
+    pub(super) doc_limited: bool,
 }
 
 impl<'a> WordDefinition<'a> {
@@ -303,6 +304,7 @@ impl<'a> WordDefinition<'a> {
             declaration: Cow::Borrowed(declaration),
             name_mask: 1,
             comment_mask: 0,
+            doc_limited: false,
         }
     }
 
@@ -333,7 +335,8 @@ impl<'a> WordDefinitions<'a> {
     fn collect_code_matches(
         &mut self,
         decls: &'a [Declaration],
-        comment_masks: &[u16],
+        comments: &[CommentMatch],
+        counted: u16,
         max_name_bytes: usize,
     ) {
         for (index, decl) in decls.iter().enumerate() {
@@ -347,14 +350,19 @@ impl<'a> WordDefinitions<'a> {
             if self.distinct_words.len() < 2 {
                 continue;
             }
+            let name_mask = word_mask(&self.distinct_words, &decl.name);
+            let name_words = name_mask.count_ones() as usize;
+            if name_words >= 2 {
+                self.rank_name_words = self.rank_name_words.max(name_words);
+            }
+            let comment = comments.get(index).copied().unwrap_or_default();
             let candidate = WordDefinition {
                 declaration: Cow::Borrowed(decl),
-                name_mask: word_mask(&self.distinct_words, &decl.name),
-                comment_mask: comment_masks.get(index).copied().unwrap_or_default(),
+                name_mask: name_mask & counted,
+                comment_mask: comment.mask & counted,
+                doc_limited: comment.limited,
             };
-            let (total, name) = candidate.score();
-            if total >= 2 {
-                self.best_name_count = self.best_name_count.max(if name >= 2 { name } else { 0 });
+            if candidate.score().0 >= 2 {
                 self.matches.push(candidate);
             }
         }
@@ -365,6 +373,7 @@ impl<'a> WordDefinitions<'a> {
         &mut self,
         source: &str,
         function: CommentedFunction<'_>,
+        counted: u16,
         max_name_bytes: usize,
     ) {
         let name_bytes = function.name.byte_range();
@@ -375,8 +384,9 @@ impl<'a> WordDefinitions<'a> {
             self.long_names += 1;
             return;
         }
-        let name_mask = word_mask(&self.distinct_words, name);
-        if (function.mask | name_mask).count_ones() < 2 || function.mask & !name_mask == 0 {
+        let name_mask = word_mask(&self.distinct_words, name) & counted;
+        let mask = function.comment.mask & counted;
+        if (mask | name_mask).count_ones() < 2 || mask & !name_mask == 0 {
             return;
         }
         let node = function.node;
@@ -392,7 +402,8 @@ impl<'a> WordDefinitions<'a> {
                 scope: None,
             }),
             name_mask,
-            comment_mask: function.mask,
+            comment_mask: mask,
+            doc_limited: function.comment.limited,
         });
     }
 
@@ -446,8 +457,8 @@ impl<'a> WordDefinitions<'a> {
                         first_line,
                         end_line: row_to_line(heading.last_row),
                     },
-                    def_words: 0,
                     doc_words: Vec::new(),
+                    doc_limited: false,
                     name_column,
                 });
             }
@@ -467,8 +478,8 @@ impl<'a> WordDefinitions<'a> {
                 first_line: row_to_line(decl.first_row),
                 end_line: row_to_line(decl.last_row),
             },
-            def_words: self.best_name_count,
             doc_words: best.doc_words(&self.distinct_words),
+            doc_limited: best.doc_limited,
             name_column: point.column,
         })
     }
@@ -482,6 +493,29 @@ fn distinct_query_words(words: &[impl AsRef<str>]) -> Vec<&str> {
         }
     }
     distinct
+}
+
+// Common words never change the line or rank inputs. If fewer than two
+// distinct words remain, use the original query for definition selection too.
+const COMMON_WORDS: &str = "a an the is are was were be been do does did can could will would should \
+    has have had how what when where which who why it its this that these those and or but if so \
+    of in on at by for from to with into as i me my we our you your they their there here";
+
+fn definition_words(words: &[&str]) -> u16 {
+    let mut counted: u16 = 0;
+    for (index, word) in words.iter().enumerate() {
+        if !COMMON_WORDS
+            .split_ascii_whitespace()
+            .any(|common| common.eq_ignore_ascii_case(word))
+        {
+            counted |= 1 << index;
+        }
+    }
+    if counted.count_ones() < 2 {
+        u16::MAX
+    } else {
+        counted
+    }
 }
 
 fn word_definition_kind(decl: &Declaration) -> bool {
@@ -1054,13 +1088,14 @@ impl Labels {
             && (matches!(lang, Language::C | Language::Cpp) || decls.iter().any(eligible))
             && fields.iter().any(|(_, field)| *field == evidence_field))
         .then(|| word_masks(tree, source, *lang, decls, &result.distinct_words, eligible));
-        let comment_masks = evidence
+        let comments = evidence
             .as_ref()
-            .map_or(&[][..], |evidence| evidence.masks.as_slice());
-        result.collect_code_matches(decls, comment_masks, max_name_bytes);
+            .map_or(&[][..], |evidence| evidence.matches.as_slice());
+        let counted = definition_words(&result.distinct_words);
+        result.collect_code_matches(decls, comments, counted, max_name_bytes);
         if let Some(evidence) = evidence {
             for function in evidence.c_functions {
-                result.add_commented_function(source, function, max_name_bytes);
+                result.add_commented_function(source, function, counted, max_name_bytes);
             }
         }
         result

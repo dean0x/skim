@@ -357,12 +357,13 @@ fn best_word_declaration_counts_named_code_declarations() {
     ];
     for (lang, ext, source, expected) in cases {
         let labels = Labels::new(source, lang, ext).unwrap();
-        let best = labels
-            .word_definitions(source, &["fetch", "DATA"], super::MAX_NAME_BYTES)
-            .best_word_declaration()
-            .expect(source);
+        let scored = labels.word_definitions(source, &["fetch", "DATA"], super::MAX_NAME_BYTES);
+        let best = scored.best_word_declaration().expect(source);
 
-        assert_eq!((best.site.name.as_str(), best.def_words), (expected, 2));
+        assert_eq!(
+            (best.site.name.as_str(), scored.rank_name_words),
+            (expected, 2)
+        );
     }
 }
 
@@ -406,21 +407,19 @@ fn best_word_declaration_counts_case_variants_once_and_needs_two_words() {
         );
     }
     let found = labels.word_definitions(source, &["fetch", "FETCH", "data"], super::MAX_NAME_BYTES);
-    assert_eq!(found.best_word_declaration().unwrap().def_words, 2);
+    assert_eq!(found.rank_name_words, 2);
 }
 
 #[test]
 fn best_word_declaration_uses_most_words_then_earliest_name_line() {
     let source = "fn fetch_data() {}\nfn\nfetch_data_lock() {}\nfn data_lock_fetch() {}\n";
     let labels = Labels::new(source, Language::Rust, "rs").unwrap();
-    let best = labels
-        .word_definitions(source, &["fetch", "data", "lock"], super::MAX_NAME_BYTES)
-        .best_word_declaration()
-        .unwrap();
+    let scored = labels.word_definitions(source, &["fetch", "data", "lock"], super::MAX_NAME_BYTES);
+    let best = scored.best_word_declaration().unwrap();
     assert_eq!(
         (
             best.site.name.as_str(),
-            best.def_words,
+            scored.rank_name_words,
             best.site.first_line,
             best.site.line,
             best.site.end_line
@@ -3986,19 +3985,159 @@ fn comment_selection_accepts_only_the_first_plain_python_string() {
 }
 
 #[test]
-fn comment_selection_ignores_lint_rows_without_ending_the_group() {
-    for order in ["eslint-disable", "@ts-ignore", "rustfmt::skip"] {
-        for source in [
-            format!("// fetch\n// {order} lock\n// data\nfn run() {{}}"),
-            format!("/* fetch\n * {order} lock\n * data */\nfn run() {{}}"),
+fn comment_selection_uses_content_words_in_full_questions() {
+    for (query, name, decoy) in [
+        (
+            "where is the symlink loop check",
+            "check_symlink_loop",
+            "where_is_the_check",
+        ),
+        (
+            "what is the hyperlink format",
+            "HyperlinkFormat",
+            "what_is_the_format",
+        ),
+    ] {
+        let source = format!("// {decoy}\nfn {decoy}() {{}}\nfn {name}() {{}}");
+        let words = query.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(
+            comment_winner(&source, Language::Rust, "rs", &words).as_deref(),
+            Some(name)
+        );
+    }
+}
+
+#[test]
+fn comment_selection_uses_the_fixed_common_word_list() {
+    let words: std::collections::HashSet<_> =
+        super::COMMON_WORDS.split_ascii_whitespace().collect();
+    assert_eq!(words.len(), 60);
+    for word in words {
+        assert_eq!(
+            super::definition_words(&[word, "fetch", "data"]),
+            0b110,
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn comment_selection_keeps_all_words_when_fewer_than_two_content_words_remain() {
+    assert_eq!(
+        comment_winner("fn from_str() {}", Language::Rust, "rs", &["from", "str"]).as_deref(),
+        Some("from_str")
+    );
+}
+
+#[test]
+fn comment_selection_reports_only_counted_doc_words() {
+    let source = "// The DATA comes FROM the fetch step.\nfn fetch() {}";
+    let query = ["The", "DATA", "FROM", "fetch"];
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let best = labels
+        .word_definitions(source, &query, super::MAX_NAME_BYTES)
+        .best_word_declaration()
+        .unwrap();
+    assert_eq!(best.doc_words, ["DATA"]);
+}
+
+#[test]
+fn comment_selection_skips_complete_lint_spans_without_ending_the_group() {
+    for order in [
+        "eslint-disable-next-line",
+        "eslint quotes:",
+        "prettier-ignore",
+        "biome-ignore",
+        "@ts-ignore",
+        "@ts-expect-error",
+        "@ts-nocheck",
+        "noqa:",
+        "type: ignore",
+        "pylint:",
+        "mypy:",
+        "clippy::",
+        "rustfmt::skip",
+        "nolint:",
+        "NOLINTNEXTLINE(",
+        "rubocop:disable",
+        "shellcheck disable=",
+        "ktlint-disable",
+        "swiftlint:disable",
+        "CHECKSTYLE:OFF",
+        "noinspection",
+        "ReSharper disable",
+        "clang-format off",
+        "fmt: off",
+    ] {
+        for span in [
+            format!("// {order} lock"),
+            format!("/*\n * {order}\n * lock\n */"),
         ] {
+            let source = format!("// fetch\n{span}\n// data\nfn run() {{}}");
             let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
             let scored = labels.word_definitions(&source, DOC_QUERY, super::MAX_NAME_BYTES);
-            assert_eq!(scored.matches.len(), 1, "{source}");
-            // "fetch" and "data" count from both sides of the order; "lock" does not.
             assert_eq!(scored.matches[0].comment_mask, 0b011, "{source}");
         }
     }
+}
+
+#[test]
+fn comment_selection_keeps_prose_and_skips_only_a_whole_disabled_call() {
+    assert_eq!(rust_comment_winner("// fetch_data();\nfn run() {}"), None);
+    for comment in [
+        "// TODO: fetch data with eslint-disable",
+        "// eslint-disablement can hide fetch data",
+        "/* See the steps below.\n * eslint-disable helps fetch data here. */",
+        "// TODO: use fetch_data(); after the check.",
+        "/// fetch_data();",
+    ] {
+        let source = format!("{comment}\nfn run() {{}}");
+        assert_eq!(
+            rust_comment_winner(&source).as_deref(),
+            Some("run"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn comment_selection_tokenizes_a_long_block_once() {
+    use super::super::matcher::NAME_TOKEN_PASSES;
+    let query = [
+        "alfa", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet",
+        "kilo", "lima", "mike", "november", "oscar", "papa",
+    ];
+    let pad = "metadata ".repeat(200);
+    let source = format!("/* {pad}Alfa\n * {pad}Papa */\nfn run() {{}}");
+    let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+    NAME_TOKEN_PASSES.with(|passes| passes.set(0));
+    let best = labels
+        .word_definitions(&source, &query, super::MAX_NAME_BYTES)
+        .best_word_declaration()
+        .unwrap();
+    assert_eq!(best.doc_words, ["alfa", "papa"]);
+    assert_eq!(NAME_TOKEN_PASSES.with(std::cell::Cell::get), 2); // Block and name.
+}
+
+#[test]
+fn comment_selection_keeps_exact_tokens_for_sixteen_words_on_long_lines() {
+    let words = [
+        "fetch", "data", "lock", "busy", "read", "write", "cache", "http", "port", "42", "URL",
+        "proxy", "Café", "café", "setup", "teardown",
+    ];
+    let pad = "metadata ".repeat(185);
+    let source = format!(
+        "/* {pad}FetchData, CACHE HTTPPort42; Café.\n * {pad}URLProxy (read_write). metateardown */\nfn lock() {{}}"
+    );
+    let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+    let scored = labels.word_definitions(&source, &words, super::MAX_NAME_BYTES);
+    assert_eq!(scored.matches.len(), 1);
+    assert_eq!(
+        scored.matches[0].doc_words(&scored.distinct_words),
+        [
+            "fetch", "data", "read", "write", "cache", "http", "port", "42", "URL", "proxy", "Café"
+        ]
+    );
 }
 
 #[test]

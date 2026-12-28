@@ -345,15 +345,20 @@ Callable kinds include Rust functions and signatures; TS/JS functions, generator
 Python functions; Go functions and methods; and function or method kinds in other languages. A function variable inside a block is not a link target and uses no link quota. Fields, variants and type aliases do not count.
 **Word-view code sites.** `Labels::word_definitions` uses `WordDefinition::score`: count distinct query words in the union
 of the name and its comment evidence. Require at least two. For ties, `best_word_declaration` prefers more name words,
-then the first name by byte position. `doc_words` keeps comment-only words in the order and spelling of the query.
+then the first name by byte position. `COMMON_WORDS` removes common terms from both evidence masks and `doc_words`.
+If fewer than two distinct words remain, use all terms. `doc_words` keeps the order and spelling of the query.
+`rank_name_words` uses the unfiltered name mask. It does not depend on a selected definition. Line matches and file word counts are unchanged.
 `word_definition_kind` excludes fields, enum variants, modules and namespaces. Types and top-level constants can count.
 The core scan misses TypeScript namespace names, the tested SQL table and function forms, C and C++ functions, Python variables and Go type aliases. The word view adds a C or C++ function site only when the comment adds a query word. The site has a compound body and a name from the bounded declarator walk. The site does not change hit roles, name-only matches or file rank. A return type, prototype or other type use with no body gets no comment evidence from the enclosing function or declaration.
 
 `doc_comment::word_masks` walks the existing tree. It takes touching comment rows that start before code and end at the syntax anchor. Attributes and decorators continue a group, even on the definition row. A bounded declaration prefix scan also reads comments after annotations in Java, Kotlin, JavaScript and TypeScript. It does not read the body. A later comment on the same row gives no words but keeps the group. Blank rows outside a comment, other code and Rust inner doc comments break it.
 
 A wrapper can pass evidence to its first child at the same byte. Explicit wrappers include exports, C aggregate typedefs, C++ templates and Ruby method modifiers. A JavaScript or TypeScript variable uses the list comment only if no comment touches the variable. A Go group does not pass its outer comment to its members.
-`LINT_ORDERS` rows give no evidence. `MAX_COMMENT_LINES` and `MAX_COMMENT_BYTES` bound the text before `word_mask` tests
-whole name tokens without regard to ASCII case. A byte cut drops the incomplete word.
+`skip_comment` checks the first text of each comment span for a known linter or formatter directive. It skips the full span.
+It also skips a plain `//` comment that contains only a bare ASCII identifier followed by `();`. Other disabled code can count.
+`MAX_COMMENT_LINES` and `MAX_COMMENT_BYTES` bound the evidence. A byte cut drops the incomplete word.
+`word_mask` splits each kept span once and compares whole name tokens without regard to ASCII case.
+The scan carries a true `doc_limited` flag to the pointer and body header. JSON uses `definition.doc_limited`.
 
 For Python, `python_docstring` uses only a single string literal as the first statement in a function or class body.
 Only an empty prefix, `r` or `u` qualifies, in either case. Joined strings, bytes literals and f-strings do not qualify.

@@ -7,13 +7,12 @@ use rskim_core::{AstWalkConfig, Declaration, Language};
 use tree_sitter::{Node, Tree};
 
 use super::classifier::is_comment_kind;
-use super::matcher::name_holds_word;
+use super::matcher::name_tokens;
 use super::rank::MAX_WORDS;
 use super::scan::clip_line;
 
 const MAX_COMMENT_LINES: usize = 40;
 const MAX_COMMENT_BYTES: usize = 4_096;
-const LINT_ORDERS: &[&str] = &["eslint-disable", "@ts-ignore", "rustfmt::skip"];
 const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 const _: () = assert!(MAX_WORDS <= u16::BITS as usize);
 
@@ -21,24 +20,32 @@ pub(super) fn word_mask(words: &[&str], text: &str) -> u16 {
     debug_assert!(words.len() <= MAX_WORDS);
     #[cfg(test)]
     record_work(0, text.len(), words.len());
-    words.iter().enumerate().fold(0, |bits, (index, word)| {
-        if name_holds_word(text, word) {
-            bits | (1 << index)
-        } else {
-            bits
+    let mut bits = 0;
+    for token in name_tokens(text) {
+        for (index, word) in words.iter().enumerate() {
+            if token.eq_ignore_ascii_case(word) {
+                bits |= 1 << index;
+            }
         }
-    })
+    }
+    bits
 }
 
 pub(super) struct CommentEvidence<'tree> {
-    pub masks: Vec<u16>,
+    pub matches: Vec<CommentMatch>,
     pub c_functions: Vec<CommentedFunction<'tree>>,
 }
 
 pub(super) struct CommentedFunction<'tree> {
     pub node: Node<'tree>,
     pub name: Node<'tree>,
+    pub comment: CommentMatch,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct CommentMatch {
     pub mask: u16,
+    pub limited: bool,
 }
 
 /// Map comments in declaration order. Wrapper siblings reuse the same mask.
@@ -52,7 +59,7 @@ pub(super) fn word_masks<'tree>(
     eligible: impl Fn(&Declaration) -> bool,
 ) -> CommentEvidence<'tree> {
     let mut evidence = CommentEvidence {
-        masks: vec![0; decls.len()],
+        matches: vec![CommentMatch::default(); decls.len()],
         c_functions: Vec::new(),
     };
     let c_family = matches!(lang, Language::C | Language::Cpp);
@@ -85,24 +92,30 @@ pub(super) fn word_masks<'tree>(
                 reads_doc || kind == "export_statement",
             )
         };
-        let mut group_bits =
-            || group.map_or(0, |id| comments.evidence.groups[id].bits(source, words));
+        let mut comment_match = || {
+            group.map_or_else(CommentMatch::default, |id| {
+                comments.evidence.groups[id].evidence(source, words)
+            })
+        };
         if reads_doc {
-            evidence.masks[next..next + count].fill(if lang == Language::Python {
-                python_docstring(node, source)
-                    .map_or(0, |text| Evidence::default().read(text, words, false))
+            evidence.matches[next..next + count].fill(if lang == Language::Python {
+                python_docstring(node, source).map_or_else(CommentMatch::default, |text| {
+                    Evidence::default().read(text, words, false)
+                })
             } else {
-                group_bits()
+                comment_match()
             });
         } else if c_family
             && kind == "function_definition"
             && group.is_some()
             && let Some(name) = c_function_name(node)
-            && let mask @ 1.. = group_bits()
+            && let comment @ CommentMatch { mask: 1.., .. } = comment_match()
         {
-            evidence
-                .c_functions
-                .push(CommentedFunction { node, name, mask });
+            evidence.c_functions.push(CommentedFunction {
+                node,
+                name,
+                comment,
+            });
         }
         next += count;
         if !c_family && next == decls.len() {
@@ -554,7 +567,8 @@ struct Group {
     rows: usize,
     last_row: usize,
     after_transparent: bool,
-    cached: Option<u16>,
+    cached: Option<CommentMatch>,
+    omitted_span: bool,
 }
 
 impl Group {
@@ -565,6 +579,7 @@ impl Group {
             last_row: self.last_row,
             after_transparent: self.after_transparent,
             cached: None,
+            omitted_span: self.omitted_span,
         }
     }
 
@@ -592,15 +607,24 @@ impl Group {
                 };
             }
             self.spans.push(range);
+        } else {
+            self.omitted_span = true;
         }
     }
 
-    fn bits(&mut self, source: &str, words: &[&str]) -> u16 {
+    fn evidence(&mut self, source: &str, words: &[&str]) -> CommentMatch {
         *self.cached.get_or_insert_with(|| {
             let mut evidence = Evidence::default();
-            self.spans.iter().fold(0, |bits, span| {
-                bits | evidence.read(&source[span.clone()], words, true)
-            })
+            let mut result = CommentMatch {
+                limited: self.omitted_span,
+                ..CommentMatch::default()
+            };
+            for span in &self.spans {
+                let part = evidence.read(&source[span.clone()], words, true);
+                result.mask |= part.mask;
+                result.limited |= part.limited;
+            }
+            result
         })
     }
 }
@@ -671,12 +695,16 @@ impl Default for Evidence {
 }
 
 impl Evidence {
-    fn read(&mut self, text: &str, words: &[&str], is_comment: bool) -> u16 {
+    fn read(&mut self, text: &str, words: &[&str], is_comment: bool) -> CommentMatch {
         if self.bytes == 0 || self.lines == 0 {
-            return 0;
+            return CommentMatch {
+                mask: 0,
+                limited: !text.is_empty(),
+            };
         }
+        let byte_cut = text.len() > self.bytes;
         let clipped;
-        let kept = if text.len() > self.bytes {
+        let kept = if byte_cut {
             clipped = clip_line(text, self.bytes).0;
             complete_prefix(text, &clipped)
         } else {
@@ -685,14 +713,24 @@ impl Evidence {
         self.bytes = self.bytes.saturating_sub(text.len());
         #[cfg(test)]
         record_work(0, kept.len(), 0);
-        let mut bits = 0;
+        let mut end = 0;
+        let mut rows = 0;
         for line in kept.split_inclusive('\n').take(self.lines) {
-            self.lines -= 1;
-            if !is_comment || !lint_order(line) {
-                bits |= word_mask(words, line);
-            }
+            end += line.len();
+            rows += 1;
         }
-        bits
+        self.lines -= rows;
+        let limited = byte_cut || end < kept.len();
+        let text = &kept[..end];
+        let mask = if text.is_empty() || is_comment && skip_comment(text, !limited) {
+            0
+        } else {
+            // Keep the work counter in word tests per row, independent of token passes.
+            #[cfg(test)]
+            record_work(0, 0, (rows - 1) * words.len());
+            word_mask(words, text)
+        };
+        CommentMatch { mask, limited }
     }
 }
 
@@ -709,10 +747,114 @@ fn complete_prefix<'a>(text: &str, kept: &'a str) -> &'a str {
     &kept[..end]
 }
 
-fn lint_order(line: &str) -> bool {
-    let text = line
-        .trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '/' | '*' | '#' | '-'));
-    LINT_ORDERS.iter().any(|order| text.starts_with(order))
+fn skip_comment(text: &str, complete: bool) -> bool {
+    let (body, block) = if let Some(body) = text.strip_prefix("/*") {
+        (body.trim_end().strip_suffix("*/").unwrap_or(body), true)
+    } else if let Some(body) = text.strip_prefix("=begin") {
+        (body, true)
+    } else {
+        (text.trim_start_matches(['/', '#', '-']), false)
+    };
+    let first = body
+        .lines()
+        .map(|line| line.trim_start_matches(|ch: char| ch.is_whitespace() || block && ch == '*'))
+        .find(|line| !line.is_empty());
+    first.is_some_and(lint_order) || (complete && disabled_call(text))
+}
+
+/// A directive must start the comment and end at a directive separator.
+fn lint_order(text: &str) -> bool {
+    let end = text
+        .find(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '(' | '='))
+        .unwrap_or(text.len());
+    let (head, tail) = text.split_at(end);
+    if standalone_directive(head) {
+        return true;
+    }
+    if matches!(head, "shellcheck" | "clang-format" | "ReSharper") {
+        let order = tail
+            .split(|ch: char| ch.is_whitespace() || ch == '=')
+            .find(|part| !part.is_empty());
+        return matches!(
+            (head, order),
+            (
+                "shellcheck",
+                Some(
+                    "disable" | "enable" | "source" | "source-path" | "shell" | "external-sources"
+                )
+            ) | ("clang-format", Some("off" | "on"))
+                | ("ReSharper", Some("disable" | "restore"))
+        );
+    }
+    if head == "eslint" {
+        return tail.contains(':');
+    }
+    let Some(value) = tail.strip_prefix(':') else {
+        return false;
+    };
+    match head {
+        "type" => value
+            .trim_start()
+            .strip_prefix("ignore")
+            .is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(|ch: char| ch.is_whitespace() || ch == '[')
+            }),
+        "fmt" => matches!(
+            value.split_ascii_whitespace().next(),
+            Some("off" | "on" | "skip")
+        ),
+        "pylint" | "mypy" | "pyright" | "pytype" | "ruff" | "isort" | "yapf" | "clippy"
+        | "rustfmt" | "rubocop" | "swiftlint" | "swiftformat" => true,
+        _ => head.eq_ignore_ascii_case("checkstyle"),
+    }
+}
+
+fn standalone_directive(head: &str) -> bool {
+    matches!(
+        head,
+        "eslint-disable"
+            | "eslint-enable"
+            | "eslint-disable-line"
+            | "eslint-disable-next-line"
+            | "eslint-env"
+            | "prettier-ignore"
+            | "prettier-ignore-start"
+            | "prettier-ignore-end"
+            | "biome-ignore"
+            | "biome-ignore-all"
+            | "biome-ignore-start"
+            | "biome-ignore-end"
+            | "@ts-ignore"
+            | "@ts-expect-error"
+            | "@ts-check"
+            | "@ts-nocheck"
+            | "deno-lint-ignore"
+            | "deno-lint-ignore-file"
+            | "noqa"
+            | "nolint"
+            | "NOLINT"
+            | "NOLINTNEXTLINE"
+            | "NOLINTBEGIN"
+            | "NOLINTEND"
+            | "noinspection"
+            | "ktlint-disable"
+            | "ktlint-enable"
+    )
+}
+
+/// Skip only a bare zero-argument call in an ordinary `//` comment.
+fn disabled_call(text: &str) -> bool {
+    let Some(name) = text
+        .strip_prefix("//")
+        .and_then(|body| body.trim().strip_suffix("();"))
+    else {
+        return false;
+    };
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == b'_')
+        && bytes.all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
 }
 
 #[cfg(test)]

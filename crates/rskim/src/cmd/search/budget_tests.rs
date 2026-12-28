@@ -16,6 +16,7 @@ fn site(path: &str, first: u32, last: u32, text: &str) -> DefinitionSite {
         last_line: last,
         word_count: 2,
         doc_words: Vec::new(),
+        doc_limited: false,
         body: Ok(WholeDefText::fixture(text)),
         match_lines: Vec::new(),
     }
@@ -44,6 +45,7 @@ fn scan(lines: &[&str]) -> ScanOutput {
         call_shape_counts: Default::default(),
         links: Default::default(),
         best_declaration: None,
+        rank_name_words: 0,
         defs: Vec::new(),
         def_declarations: 0,
         def_body: None,

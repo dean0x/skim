@@ -2202,6 +2202,87 @@ fn a_word_query_explains_a_comment_match_even_with_a_listed_name_line() {
 }
 
 #[test]
+fn word_query_reports_comment_and_docstring_limits_with_the_definition() {
+    let cases = [
+        (
+            "src/a.rs",
+            format!("// fetch data\n{}fn run() {{}}\n", "// text\n".repeat(40)),
+        ),
+        (
+            "src/a.py",
+            format!(
+                "def run():\n    \"\"\"fetch data {}locksmith\"\"\"\n",
+                " ".repeat(4_081)
+            ),
+        ),
+    ];
+    for (path, source) in cases {
+        let repo = SearchRepo::new();
+        repo.write(path, source);
+        repo.track_all();
+        let run = repo.search(&["fetch data lock"]);
+        assert!(
+            run.stdout.contains("doc: fetch, data [doc limited]"),
+            "{}",
+            run.stdout
+        );
+        assert!(!run.stderr.contains("doc limited"), "{}", run.stderr);
+        let json = json_of(&repo.search(&["fetch data lock", "--json"]));
+        let definition = &json["files"][0]["definition"];
+        assert_eq!(definition["doc_limited"], true);
+        assert_eq!(
+            definition["doc_words"],
+            serde_json::json!(["fetch", "data"])
+        );
+    }
+}
+
+#[test]
+fn budgeted_definition_reports_a_limited_comment_even_with_a_name_match() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/a.rs",
+        format!("{}fn fetch_data() {{}}\n", "// text\n".repeat(41)),
+    );
+    repo.track_all();
+    let plain = repo.search(&["fetch data"]);
+    assert!(
+        plain.stdout.contains("fetch_data [doc limited]"),
+        "{}",
+        plain.stdout
+    );
+    let body = repo.search(&["fetch data", "--def", "--tokens", "800"]);
+    assert!(
+        body.stdout
+            .contains("def src/a.rs:42-42: [doc limited]\nfn fetch_data() {}"),
+        "{}",
+        body.stdout
+    );
+}
+
+#[test]
+fn word_query_uses_unfiltered_name_words_to_rank_files() {
+    let repo = SearchRepo::new();
+    let text = "// from the fetch data\n\n";
+    repo.write("src/a.rs", format!("{text}// from_the\n"));
+    repo.write("src/b.rs", format!("{text}fn from_the() {{}}\n"));
+    repo.track_all();
+    let run = repo.search(&["from the fetch data", "--json"]);
+    let value = json_of(&run);
+    assert_eq!(value["files"][0]["path"], "src/b.rs");
+    assert_eq!(value["files"][1]["path"], "src/a.rs");
+    assert_eq!(
+        value["files"][0]["word_counts"],
+        value["files"][1]["word_counts"]
+    );
+    assert!(
+        value["files"][0].get("definition").is_none(),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
 fn word_query_json_lists_only_comment_words_in_query_order() {
     let repo = SearchRepo::new();
     repo.write("src/a.rs", "// Phone Number fetch phone\nfn fetch() {}\n");
