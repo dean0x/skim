@@ -5,7 +5,7 @@ description: "Use when changing hook install, pinning, rewrite dispatch, force-r
 category: domain-knowledge
 directories: [crates/rskim/src/cmd/hooks, crates/rskim/src/cmd/init, crates/rskim/src/cmd/doctor, crates/rskim/src/cmd/rewrite, crates/rskim/src/cmd/permissions, crates/rskim/src/cmd/session, crates/rskim/src/cmd/safe_fs.rs, crates/rskim/src/cmd/security.rs, crates/rskim/src/main.rs, crates/rskim/src/runner.rs]
 created: 2026-07-04
-updated: 2026-12-25
+updated: 2026-12-29
 ---
 
 # Agent Hook Install, Binary Pinning & Handshake (+ Permissions Seeding)
@@ -377,9 +377,11 @@ An uninstall also deletes a Claude Code or Codex record that matches nothing. If
 
 **Guidance-only agents (`targets.rs`).** The `TARGETS` table holds name, `root` (shows the agent is installed), rules `dir` and file `skim.md`, plus optional frontmatter (Kiro `inclusion: always`, Windsurf `trigger: always_on` under `.devin`). Kiro honors `KIRO_HOME` and Cline honors `CLINE_DIR`. `.config/devin` also identifies a Windsurf/Devin install. A target runs only for auto-detect `skim init` and `skim init --uninstall`: not under `--agent`, `--project` or `--no-guidance`. They run before the "no agents found" early returns, so a user with only one of them still gets the file. A failed write or removal prints a line, counts in `TargetsRun.failed`, and makes the exit code FAILURE; the next target still runs. A policy refusal is a note, not a failure.
 
-**Codex guide.** Codex gets no hook. A nonempty `AGENTS.override.md` takes precedence. Init and doctor name it without a write. A project `.codex` folder keeps a shared `AGENTS.md` block when another agent is removed by name. Init makes no `.codex` folder for this. Doctor says that skim works through the guide only when the global guide holds a skim block and no override hides it.
+**Codex guide.** Codex gets no hook. A nonempty `AGENTS.override.md` takes precedence. `codex_override_note` checks the file beside the `AGENTS.md` of the scope. Init names it without a write, globally and with `--project`; doctor names only the global one. A project `.codex` folder keeps a shared `AGENTS.md` block when another agent is removed by name. Init makes no `.codex` folder for this. Doctor says that skim works through the guide only when the global guide holds a skim block and no override hides it.
 
 **Hookless uninstall.** When no hook registration or script exists for an agent in the scope, `uninstall_agent` goes to `uninstall_guidance_without_hook`: the same target policy and remover, and a shared file keeps its block (`KB-AP-7`). It also checks for skim allow entries. Without a block, other work or an incomplete cleanup it prints "skim hook not found. Nothing to uninstall." A hook uninstall calls `remove_guidance` with the agents that still use the file; "still set up" is read from each agent's hook state, and a state that cannot be read counts as set up.
+
+**Project uninstall without `--agent`.** A folder in the home does not show what a project holds. `run_uninstall` plans each agent of `AgentKind::all_supported()` and takes those with work or a note in the project; with none, it takes the detected agents. `is_kept_global_file` keeps a project file that is a link to the global file of any agent, for each asking agent. A project hook folder that leaves the project fails that agent, and the other agents still go.
 
 **Doctor report (`KB-INV-8`).** `guidance_report` visits the global file of each agent, then each installed target, then the project file of each agent (when the current folder is readable). It keys files by the canonical path of the deepest existing ancestor, so two agents or two config folders that name one file give one fact with several readers. States: `Current`, `Stale`, `Changed`, `Broken`, `NotChecked(reason)` (leaves the project, not regular, too large, not UTF-8, unreadable, relative variable, relative home). The remedy names the scope and the first agent reader (`skim init --agent X`, or `--project --agent X` in the folder); a guidance-only reader has plain `skim init`.
 

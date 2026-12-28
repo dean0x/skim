@@ -59,6 +59,7 @@ Auto-detect looks for folders. If a folder is absent, `--agent <name>` can use a
 Skim does not start the agent program.
 
 Skim works in Codex through the guide in `AGENTS.md`. If `AGENTS.override.md` is not empty, Codex ignores that guide.
+`skim init` then names the override file, in the Codex folder or, with `--project`, in the project.
 The public docs of Cursor do not say that the desktop app applies `~/.cursor/rules` to each project. For the app, or for a project outside the home folder, run `skim init --agent cursor --project` in the project.
 `CURSOR_CONFIG_DIR` does not move the Cursor rule file.
 
@@ -89,6 +90,7 @@ Use `skim init --wrappers` to install PATH wrappers.
 
 Use `--dry-run` to see the changes without a write.
 `skim init --uninstall` lists the changes, including old setup files, and asks once for the whole run.
+`skim init --uninstall --project` checks the project for each agent, also an agent with no folder in your home folder.
 If a variable moves an agent folder, uninstall also removes the skim guide and allow entries from the default folder.
 It keeps a guide that another agent reads, and allow entries that do not match the record of skim.
 `skim init` removes only the old Copilot allow entries there, and leaves the guide and the Codex allow entries.

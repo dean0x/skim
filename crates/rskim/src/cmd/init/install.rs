@@ -506,17 +506,17 @@ fn run_install_single(
             agent.display_name()
         );
     }
-    if !flags.project {
-        report.note = match agent {
-            AgentKind::CodexCli => super::codex_override_note(env),
-            AgentKind::Cursor if !flags.no_guidance => Some(CURSOR_APP_NOTE.to_owned()),
-            _ => None,
-        };
-        if flags.dry_run
-            && let Some(note) = &report.note
-        {
-            println!("{note}");
+    report.note = match agent {
+        AgentKind::CodexCli => super::codex_override_note(flags.project, env),
+        AgentKind::Cursor if !flags.project && !flags.no_guidance => {
+            Some(CURSOR_APP_NOTE.to_owned())
         }
+        _ => None,
+    };
+    if flags.dry_run
+        && let Some(note) = &report.note
+    {
+        println!("{note}");
     }
 
     if !protocol.registers_hook() {
