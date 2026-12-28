@@ -1932,6 +1932,52 @@ fn a_rust_macro_block_shows_the_original_definition_range_and_call_holder() {
         "{}",
         run.stdout
     );
+    assert_eq!(
+        run.stderr,
+        "skim search: definitions from macro blocks: cfg_rt!\n"
+    );
+    let json = json_of(&repo.search(&["task", "--json"]));
+    assert_eq!(json["definitions"]["sites"][0]["macro"], "cfg_rt");
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 0);
+}
+
+#[test]
+fn a_rejected_macro_block_reports_a_singular_definition_miss() {
+    let repo = SearchRepo::new();
+    repo.write("src/lib.rs", "bad! { needle => needle }\n");
+    repo.track_all();
+
+    let run = repo.search(&["needle"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(
+        run.stdout.lines().next(),
+        Some("def: none found; 1 macro block in 1 file not read")
+    );
+    let json = json_of(&repo.search(&["needle", "--json"]));
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 1);
+}
+
+#[test]
+fn an_unread_macro_block_does_not_suppress_a_known_definition_body() {
+    let repo = SearchRepo::new();
+    repo.write("src/known.rs", "fn needle() {\n    println!(\"hi\");\n}\n");
+    repo.write("src/unknown.rs", "bad! { needle => ignored }\n");
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--def"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stdout
+            .starts_with("def src/known.rs:1-3:\nfn needle() {\n    println!(\"hi\");\n}\n")
+    );
+    assert_eq!(
+        run.stderr,
+        "skim search: 1 macro block in 1 file not read\n"
+    );
+
+    let json = json_of(&repo.search(&["needle", "--def", "--json"]));
+    assert_eq!(json["definitions"]["count"], 1);
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 1);
 }
 
 #[test]

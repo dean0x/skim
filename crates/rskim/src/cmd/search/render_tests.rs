@@ -470,12 +470,58 @@ fn a_definition_whose_name_is_not_on_its_first_line_says_where_the_name_is() {
 }
 
 #[test]
-fn a_result_with_no_definition_says_so() {
+fn a_result_with_no_definition_or_unread_block_keeps_its_text() {
     let scan = scan_of(vec![call_file("a.rs", FilePrior::Source, &[4])]);
+    let result = render_with(&pattern("run"), &scan, Layout::default(), Format::Text);
 
-    let output = text(&pattern("run"), &scan);
+    assert_eq!(lines(&result.stdout)[0], "def: none in labelled files");
+    assert!(result.stderr.is_empty());
+}
 
-    assert_eq!(lines(&output)[0], "def: none in labelled files");
+#[test]
+fn a_macro_definition_names_its_macro_in_json_and_one_escaped_notice() {
+    let name = "discard\u{202e}\u{7f}";
+    let def = Record {
+        def_macro: Some(name.into()),
+        ..definition(2, 2, 2, "run", "fn run() {}")
+    };
+    let scan = scan_of(vec![file("a.rs", FilePrior::Source, vec![def])]);
+    let query = pattern("run");
+
+    let result = render_with(&query, &scan, Layout::default(), Format::Text);
+    assert_eq!(lines(&result.stdout)[0], "def a.rs:2-2: fn run() {}");
+    assert_eq!(
+        result.stderr,
+        ["skim search: definitions from macro blocks: discard\\u{202e}\\x7F!"]
+    );
+
+    let result = render_with(&query, &scan, Layout::default(), Format::Json);
+    let json: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(json["definitions"]["sites"][0]["macro"], name);
+}
+
+#[test]
+fn a_macro_definition_miss_counts_unread_blocks_across_the_page_limit() {
+    let mut a = call_file("a.rs", FilePrior::Source, &[4]);
+    let mut b = call_file("b.rs", FilePrior::Source, &[1]);
+    a.macro_blocks_not_read = 1;
+    b.macro_blocks_not_read = 2;
+    let scan = scan_of(vec![a, b, call_file("c.rs", FilePrior::Source, &[2])]);
+    let query = pattern("run");
+    let layout = Layout {
+        limit: Some(1),
+        ..Layout::default()
+    };
+
+    let result = render_with(&query, &scan, layout, Format::Text);
+    assert_eq!(
+        lines(&result.stdout)[0],
+        "def: none found; 3 macro blocks in 2 files not read"
+    );
+
+    let result = render_with(&query, &scan, layout, Format::Json);
+    let json: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 3);
 }
 
 #[test]

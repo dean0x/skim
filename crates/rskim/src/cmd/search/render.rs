@@ -37,7 +37,7 @@
 //! and never infer a cause from the totals.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
@@ -1018,6 +1018,36 @@ fn definition_count(scan: &ScanOutput) -> u64 {
         .sum()
 }
 
+#[derive(Default)]
+struct UnreadMacroBlocks {
+    blocks: u64,
+    files: u64,
+}
+
+impl UnreadMacroBlocks {
+    /// Count every scanned file, independent of the result page.
+    fn count(scan: &ScanOutput) -> Self {
+        let mut count = Self::default();
+        for file in &scan.files {
+            if file.macro_blocks_not_read > 0 {
+                count.blocks += file.macro_blocks_not_read as u64;
+                count.files += 1;
+            }
+        }
+        count
+    }
+
+    fn note(&self) -> Option<String> {
+        (self.blocks > 0).then(|| {
+            format!(
+                "{} in {} not read",
+                plural(self.blocks, "macro block"),
+                plural(self.files, "file")
+            )
+        })
+    }
+}
+
 struct DefinitionAnswer<'a> {
     path: &'a Path,
     body: &'a DefBody,
@@ -1433,9 +1463,13 @@ fn labelled_text(
         .filter(|r| scan.files[r.index].roles.get(Role::Def) > 0)
         .collect();
     let (page, hidden) = Page::of(layout, View::Labelled).take(&def_files);
+    let mut macros = BTreeSet::new();
     for ranked_file in page {
         let file = &scan.files[ranked_file.index];
         for record in &file.defs {
+            if let Some(name) = record.def_macro.as_deref() {
+                macros.insert(name);
+            }
             if in_body(bodies, file, record.line) {
                 continue;
             }
@@ -1451,10 +1485,14 @@ fn labelled_text(
         out.line(&not_listed(hidden, "def"));
     }
 
-    // The clash note.
     let def_count = definition_count(scan);
+    let unread = UnreadMacroBlocks::count(scan).note();
     if def_count == 0 {
-        out.line("def: none in labelled files");
+        if let Some(note) = &unread {
+            out.line(&format!("def: none found; {note}"));
+        } else {
+            out.line("def: none in labelled files");
+        }
     } else if def_count >= 2 {
         let (assigned, calls) = scan.files.iter().fold((0, 0), |(assigned, calls), file| {
             (
@@ -1493,7 +1531,23 @@ fn labelled_text(
     for note in notices(report, shortfall, None) {
         out.line(&format!("note: {note}"));
     }
-    markers(report, shortfall)
+    let mut stderr = markers(report, shortfall);
+    if def_count > 0
+        && let Some(note) = unread
+    {
+        stderr.push(format!("skim search: {note}"));
+    }
+    if !macros.is_empty() {
+        let names = macros
+            .into_iter()
+            .map(|name| format!("{}!", escape_text(name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        stderr.push(format!(
+            "skim search: definitions from macro blocks: {names}"
+        ));
+    }
+    stderr
 }
 
 // ============================================================================
@@ -1863,6 +1917,9 @@ fn definitions_json(
                 "holder".to_owned(),
                 json!(record.holder.as_ref().map(|h| h.name.as_str())),
             );
+            if let Some(name) = record.def_macro.as_deref() {
+                site.insert("macro".to_owned(), json!(name));
+            }
             if let Some(body) = answer.and_then(|answer| answer.body_at(file)) {
                 site.insert("text".to_owned(), json!(body.text));
                 if body.lines_hidden > 0 {
@@ -1875,6 +1932,7 @@ fn definitions_json(
     json!({
         "count": count,
         "at_least": scan.parse.unlabelled_files > 0,
+        "macro_blocks_not_read": UnreadMacroBlocks::count(scan).blocks,
         "sites": sites,
     })
 }

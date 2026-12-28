@@ -98,7 +98,7 @@ pub(super) fn parse(
             definition(rows, sites, invocation.class(), row, def)?;
         } else if let Some(header) = Section::from_header(row.text) {
             section = Some(header);
-        } else if row.text == "def: none in labelled files" || notice(row.text) {
+        } else if no_definition(row.text) || notice(row.text) {
             // Bare-identifier notices state counts, not sites.
         } else if let Some(section) = section {
             if section.compact {
@@ -111,6 +111,33 @@ pub(super) fn parse(
         }
     }
     Err(rows.bad())
+}
+
+/// Both versions give counts or a miss, never a definition site.
+fn no_definition(text: &str) -> bool {
+    if text == "def: none in labelled files" {
+        return true;
+    }
+    unread_macro_counts(text).is_some()
+}
+
+fn unread_macro_counts(text: &str) -> Option<(u32, u32)> {
+    let counts = text.strip_prefix("def: none found; ")?;
+    let (blocks, tail) = counts.split_once(' ')?;
+    let blocks = number(blocks)?;
+    let tail = tail.strip_prefix(if blocks == 1 {
+        "macro block in "
+    } else {
+        "macro blocks in "
+    })?;
+    let (files, tail) = tail.split_once(' ')?;
+    let files = number(files)?;
+    let expected = if files == 1 {
+        "file not read"
+    } else {
+        "files not read"
+    };
+    (files <= blocks && tail == expected).then_some((blocks, files))
 }
 
 fn notice(text: &str) -> bool {

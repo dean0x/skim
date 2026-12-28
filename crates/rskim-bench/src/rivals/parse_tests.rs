@@ -626,6 +626,40 @@ fn skim_reads_compact_path_groups_and_requires_a_total() {
 }
 
 #[test]
+fn skim_accepts_counted_macro_definition_misses_without_a_site() {
+    let rest = "calls: 1 line in 1 file\na.rs:3: [top] foo()\ntotal: 1 line in 1 file, all listed or counted; 2 files searched, 0 left out\n";
+    for note in [
+        "1 macro block in 1 file not read",
+        "2 macro blocks in 1 file not read",
+        "3 macro blocks in 2 files not read",
+    ] {
+        let text = format!("def: none found; {note}\n{rest}");
+        let items = parse(Arm::Skim, Class::Clash, Some(0), &text, &[]).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].line, 3);
+    }
+}
+
+#[test]
+fn skim_rejects_malformed_macro_definition_misses() {
+    let rest = "total: 1 line in 1 file, all listed or counted; 1 files searched, 0 left out\n";
+    for note in [
+        "1 macro blocks in 1 file not read",
+        "2 macro blocks in 1 files not read",
+        "0 macro blocks in 0 files not read",
+        "1 macro block in 2 files not read",
+        "1 macro block in 1 file not read: extra text",
+    ] {
+        let text = format!("def: none found; {note}\n{rest}");
+        assert_eq!(
+            parse(Arm::Skim, Class::Clash, Some(0), &text, &[]),
+            Err(ArmError::Parse { byte: 0 }),
+            "{note}"
+        );
+    }
+}
+
+#[test]
 fn skim_total_cannot_be_smaller_than_the_listed_site_count() {
     let prefix = "def a.rs:1-1: fn foo()\ncalls: 1 line in 1 file\na.rs:3: [top] foo()\n";
     for (total, expected) in [
