@@ -50,6 +50,7 @@ pub use decl::{
     DeclScan, Declaration, declarations, enclosing_declaration, is_function_variable,
     scan_top_level_declarations,
 };
+pub use macro_items::{MacroItemCall, MacroItemParse, parse_macro_items};
 pub use markdown_section::{MarkdownSectionEnd, markdown_search_sections, markdown_sections};
 pub use parser::grammar_limits::MARKDOWN_NESTING_WHAT;
 
@@ -92,6 +93,7 @@ pub fn node_kind_priority(kind: &str) -> u8 {
 
 pub mod ast_walk;
 mod decl;
+mod macro_items;
 mod markdown_section;
 mod parser;
 mod transform;

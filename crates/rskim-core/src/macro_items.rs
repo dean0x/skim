@@ -1,0 +1,384 @@
+//! Opt-in parse of Rust macro bodies that consist of plain items.
+
+use std::{collections::HashSet, ops::Range};
+
+use tree_sitter::{Node, Tree};
+
+use crate::{AstWalkConfig, AstWalkIter, Language, Parser, Result};
+
+// Keep extra parse work small even when a file contains many macro calls.
+const MAX_FILE_BYTES: usize = 1024 * 1024;
+// Each level gets at most one file's worth of slice parses. The copy costs one more.
+const MAX_LEVELS: usize = 2;
+
+/// An opt-in parse and its macro metadata. Use `tree` with the **original**
+/// source: the temporary copy is not returned, and all offsets and rows
+/// refer to the input, including the ranges of declarations in `tree`.
+#[derive(Debug)]
+pub struct MacroItemParse {
+    pub tree: Tree,
+    /// Calls erased from `tree`, in source order.
+    pub calls: Vec<MacroItemCall>,
+    /// Ranges of brace macro calls left opaque, in source order.
+    /// If a walk is cut, this lists only the calls the walk reached.
+    pub not_read: Vec<Range<usize>>,
+    /// Bytes in all extra parses, even failed tries. Excludes the first parse.
+    pub extra_bytes: usize,
+}
+
+/// Original tokens of one replaced macro invocation. The last path component
+/// is a call; the other components are references.
+#[derive(Debug)]
+pub struct MacroItemCall {
+    pub name: String,
+    pub name_bytes: Range<usize>,
+    pub path_tokens: Vec<Range<usize>>,
+    /// Entire invocation from the start of its path through the closing brace.
+    pub byte_range: Range<usize>,
+}
+
+struct MacroBlock {
+    call: MacroItemCall,
+    path: Range<usize>,
+    bang: Range<usize>,
+    braces: Range<usize>,
+}
+
+impl MacroBlock {
+    fn body(&self) -> Range<usize> {
+        self.braces.start + 1..self.braces.end - 1
+    }
+
+    fn blank(&self, copy: &mut [u8]) -> Option<()> {
+        for range in [
+            self.path.clone(),
+            self.bang.clone(),
+            self.braces.start..self.braces.start + 1,
+            self.braces.end - 1..self.braces.end,
+        ] {
+            for byte in copy.get_mut(range)? {
+                if !is_line_end(*byte) {
+                    *byte = b' ';
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+type SyntaxIssue = (u16, bool, Range<usize>);
+
+fn syntax_issue(node: Node<'_>) -> Option<SyntaxIssue> {
+    (node.is_error() || node.is_missing())
+        .then(|| (node.kind_id(), node.is_missing(), node.byte_range()))
+}
+
+/// Parse normally, then expose plain Rust items in brace macros at item sites.
+/// This does not expand macros or evaluate configuration. Other languages
+/// get an ordinary parse with no macro metadata.
+///
+/// # Errors
+/// Returns the error from the first parse. If an extra parse cannot prove
+/// the repair is safe, it leaves the affected blocks opaque.
+pub fn parse_macro_items(parser: &mut Parser, source: &str) -> Result<MacroItemParse> {
+    let mut parsed = MacroItemParse {
+        tree: parser.parse(source)?,
+        calls: Vec::new(),
+        not_read: Vec::new(),
+        extra_bytes: 0,
+    };
+    if parser.language() != Language::Rust {
+        return Ok(parsed);
+    }
+
+    let mut old_issues = HashSet::new();
+    let mut pending = Vec::new();
+    let complete = walk_complete(parsed.tree.root_node(), |node, _| {
+        old_issues.extend(syntax_issue(node));
+        pending.extend(macro_block(node, source, 0));
+    });
+    // Until the final tree is accepted, only the first tree's ranges count.
+    parsed.not_read = pending
+        .iter()
+        .map(|block| block.call.byte_range.clone())
+        .collect();
+    if !complete || pending.is_empty() || source.len() > MAX_FILE_BYTES {
+        return Ok(parsed);
+    }
+
+    let mut applied = Vec::new();
+    let mut unread = Vec::new();
+    for _ in 0..MAX_LEVELS {
+        let level_limit = parsed.extra_bytes + source.len();
+        for block in std::mem::take(&mut pending) {
+            let body = block.body();
+            let Some(slice) = source.get(body.clone()) else {
+                return Ok(parsed);
+            };
+            if !charge(&mut parsed.extra_bytes, slice.len(), level_limit) {
+                return Ok(parsed);
+            }
+            let scan = parser.parse(slice).map_or(SliceScan::NotItems, |tree| {
+                scan_slice(tree.root_node(), source, body.start)
+            });
+            match scan {
+                SliceScan::Items(nested) => {
+                    pending.extend(nested);
+                    applied.push(block);
+                }
+                SliceScan::NotItems => unread.push(block.call.byte_range),
+                SliceScan::Cut => return Ok(parsed),
+            }
+        }
+    }
+    if applied.is_empty() {
+        return Ok(parsed);
+    }
+
+    let mut copy = source.as_bytes().to_vec();
+    if applied.iter().any(|block| block.blank(&mut copy).is_none()) {
+        return Ok(parsed);
+    }
+    let Ok(copy) = String::from_utf8(copy) else {
+        return Ok(parsed);
+    };
+    if parse_copy(parser, &mut parsed, source, &copy, &old_issues) {
+        parsed.calls = applied.into_iter().map(|block| block.call).collect();
+        parsed
+            .calls
+            .sort_unstable_by_key(|call| call.byte_range.start);
+        unread.extend(pending.into_iter().map(|block| block.call.byte_range));
+        unread.sort_unstable_by_key(|range| range.start);
+        parsed.not_read = unread;
+    }
+    Ok(parsed)
+}
+
+enum SliceScan {
+    Items(Vec<MacroBlock>),
+    NotItems,
+    Cut,
+}
+
+fn scan_slice(root: Node<'_>, source: &str, offset: usize) -> SliceScan {
+    if root.has_error() {
+        return SliceScan::NotItems;
+    }
+    let mut has_item = false;
+    let mut items_only = true;
+    let mut nested = Vec::new();
+    let complete = walk_complete(root, |node, depth| {
+        if depth == 1 && node.is_named() {
+            let item = is_item(node.kind());
+            has_item |= item;
+            items_only &= item || is_item_extra(node);
+        }
+        // The grammar accepts `static ref` for macro input, but Rust does not.
+        if node.kind() == "ref" && node.parent().is_some_and(|p| p.kind() == "static_item") {
+            items_only = false;
+        }
+        nested.extend(macro_block(node, source, offset));
+    });
+    if !complete {
+        SliceScan::Cut
+    } else if has_item && items_only {
+        SliceScan::Items(nested)
+    } else {
+        SliceScan::NotItems
+    }
+}
+
+fn is_item(kind: &str) -> bool {
+    // The Rust grammar admits statements at the file root. Keep only items.
+    matches!(
+        kind,
+        "const_item"
+            | "macro_definition"
+            | "mod_item"
+            | "foreign_mod_item"
+            | "struct_item"
+            | "union_item"
+            | "enum_item"
+            | "type_item"
+            | "function_item"
+            | "function_signature_item"
+            | "impl_item"
+            | "trait_item"
+            | "associated_type"
+            | "use_declaration"
+            | "extern_crate_declaration"
+            | "static_item"
+    )
+}
+
+fn is_item_extra(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "attribute_item"
+            | "inner_attribute_item"
+            | "line_comment"
+            | "block_comment"
+            | "macro_invocation"
+    ) || node.kind() == "expression_statement"
+        && node
+            .named_child(0)
+            .is_some_and(|child| child.kind() == "macro_invocation")
+}
+
+fn macro_block(node: Node<'_>, source: &str, offset: usize) -> Option<MacroBlock> {
+    if node.kind() != "macro_invocation" {
+        return None;
+    }
+    let mut parent = node.parent()?;
+    if parent.kind() == "expression_statement" {
+        parent = parent.parent()?;
+    }
+    if !matches!(parent.kind(), "source_file" | "declaration_list") {
+        return None;
+    }
+
+    let tokens = node.child(node.child_count().checked_sub(1)?)?;
+    let open = tokens.child(0)?;
+    let close = tokens.child(tokens.child_count().checked_sub(1)?)?;
+    if tokens.kind() != "token_tree"
+        || open.kind() != "{"
+        || close.kind() != "}"
+        || open.is_missing()
+        || close.is_missing()
+    {
+        return None;
+    }
+    let path = node.child_by_field_name("macro")?;
+    let bang = node
+        .children(&mut node.walk())
+        .take(AstWalkConfig::DEFAULT_MAX_NODES as usize)
+        .find(|child| child.kind() == "!" && !child.is_missing())?;
+    let name = path.child_by_field_name("name").unwrap_or(path);
+    let shifted = |range: Range<usize>| range.start + offset..range.end + offset;
+    let name_bytes = shifted(name.byte_range());
+    let mut path_tokens = Vec::new();
+    walk_complete(path, |part, _| {
+        let kind = part.kind();
+        if part != name
+            && part.child_count() == 0
+            && (kind.ends_with("identifier") || matches!(kind, "crate" | "self" | "super"))
+        {
+            path_tokens.push(shifted(part.byte_range()));
+        }
+    });
+    Some(MacroBlock {
+        call: MacroItemCall {
+            name: source.get(name_bytes.clone())?.to_owned(),
+            name_bytes,
+            path_tokens,
+            byte_range: shifted(node.byte_range()),
+        },
+        path: shifted(path.byte_range()),
+        bang: shifted(bang.byte_range()),
+        braces: shifted(open.start_byte()..close.end_byte()),
+    })
+}
+
+fn walk_complete(root: Node<'_>, mut visit: impl FnMut(Node<'_>, u32)) -> bool {
+    let cap = AstWalkConfig::default();
+    let probe = AstWalkConfig {
+        max_nodes: cap.max_nodes + 1,
+        ..cap
+    };
+    let mut complete = true;
+    for (index, item) in AstWalkIter::new(root.walk(), probe).enumerate() {
+        if index >= cap.max_nodes as usize {
+            return false;
+        }
+        if item.depth + 1 == cap.max_depth && item.node.child_count() > 0 {
+            complete = false;
+        }
+        visit(item.node, item.depth);
+    }
+    complete
+}
+
+fn charge(used: &mut usize, bytes: usize, limit: usize) -> bool {
+    let Some(total) = used.checked_add(bytes).filter(|&total| total <= limit) else {
+        return false;
+    };
+    *used = total;
+    true
+}
+
+fn is_line_end(byte: u8) -> bool {
+    matches!(byte, b'\r' | b'\n')
+}
+
+/// Replace the first tree only after all checks pass. A cut walk cannot
+/// prove the copy has no new ERROR or MISSING nodes.
+fn parse_copy(
+    parser: &mut Parser,
+    parsed: &mut MacroItemParse,
+    source: &str,
+    copy: &str,
+    old_issues: &HashSet<SyntaxIssue>,
+) -> bool {
+    if copy.len() != source.len()
+        || source
+            .bytes()
+            .zip(copy.bytes())
+            .any(|(before, after)| before != after && (is_line_end(before) || is_line_end(after)))
+        || !charge(
+            &mut parsed.extra_bytes,
+            copy.len(),
+            (MAX_LEVELS + 1) * source.len(),
+        )
+    {
+        return false;
+    }
+    let Ok(tree) = parser.parse(copy) else {
+        return false;
+    };
+    let mut new_issue = false;
+    let complete = walk_complete(tree.root_node(), |node, _| {
+        new_issue |= syntax_issue(node).is_some_and(|issue| !old_issues.contains(&issue));
+    });
+    if !complete || new_issue {
+        return false;
+    }
+    parsed.tree = tree;
+    true
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn assert_bad_copy_keeps_first_tree(source: &str, copy: &str) {
+        let mut parser = Parser::new(Language::Rust).unwrap();
+        let tree = parser.parse(source).unwrap();
+        let mut issues = HashSet::new();
+        assert!(walk_complete(tree.root_node(), |node, _| issues
+            .extend(syntax_issue(node))));
+        let first = tree.root_node().to_sexp();
+        let mut parsed = MacroItemParse {
+            tree,
+            calls: vec![],
+            not_read: vec![],
+            extra_bytes: 0,
+        };
+
+        assert!(!parse_copy(&mut parser, &mut parsed, source, copy, &issues));
+        assert_eq!(parsed.tree.root_node().to_sexp(), first);
+    }
+
+    #[test]
+    fn bad_copy_length_keeps_the_first_tree() {
+        assert_bad_copy_keeps_first_tree("wrap! { fn kept() {} }\n", "fn kept() {}\n");
+    }
+
+    #[test]
+    fn moved_line_end_keeps_the_first_tree() {
+        let source = "wrap! {\r\nfn kept() {} }\n";
+        let copy = "        \nfn kept() {}  \n";
+        assert_eq!(copy.len(), source.len());
+        assert_bad_copy_keeps_first_tree(source, copy);
+    }
+}
