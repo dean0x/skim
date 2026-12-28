@@ -9,7 +9,7 @@ use std::{fs, path::Path};
 use regex::Regex;
 
 const WORKFLOWS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.github/workflows");
-const CHECKOUT: &str = "uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0";
+const CHECKOUT: &str = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1";
 const FETCH: &str = r#"run: target/debug/rivals fetch --out "$RUNNER_TEMP/rivals-tools""#;
 const ROOT_KEYS: [&str; 5] = ["concurrency", "jobs", "name", "on", "permissions"];
 
@@ -123,8 +123,10 @@ fn checkout_does_not_persist_credentials_and_all_actions_use_versioned_shas() {
         Some(format!("{CHECKOUT}\n        with:\n          persist-credentials: false").as_str())
     );
     let uses = regex(r"(?m)^ *(?:- )?uses: (.*)$");
-    let pinned =
-        regex(r"\Aactions/(checkout|cache|upload-artifact)@[a-f0-9]{40} # v5\.[0-9]+\.[0-9]+\z");
+    let pinned = regex(concat!(
+        r"\Aactions/(?:(?:checkout|upload-artifact)@[a-f0-9]{40} # v7|cache@[a-f0-9]{40} # v6)",
+        r"\.[0-9]+\.[0-9]+\z",
+    ));
     let actions: Vec<_> = uses
         .captures_iter(&workflow)
         .map(|c| c[1].to_owned())
@@ -246,7 +248,7 @@ fn caches_use_only_rivals_keys_and_do_not_store_reports() {
         ),
     ];
     let cache = regex(
-        r"\Auses: actions/cache@[a-f0-9]{40} # v5\.[0-9]+\.[0-9]+\n        with:\n          ",
+        r"\Auses: actions/cache@[a-f0-9]{40} # v6\.[0-9]+\.[0-9]+\n        with:\n          ",
     );
     for (name, path, key) in caches {
         let body = step(&steps, name);
@@ -272,7 +274,7 @@ fn workflow_publishes_a_summary_and_retains_the_artifact_for_30_days() {
         "publish the summary even if the report is absent"
     );
     assert!(regex(concat!(
-        r"\Aif: always\(\)\n        uses: actions/upload-artifact@[a-f0-9]{40} # v5\.[0-9]+\.[0-9]+\n",
+        r"\Aif: always\(\)\n        uses: actions/upload-artifact@[a-f0-9]{40} # v7\.[0-9]+\.[0-9]+\n",
         r"        with:\n          name: rivals-report\n          path: target/rivals\n",
         r"          if-no-files-found: warn\n          retention-days: 30\z",
     )).is_match(step(&steps, "Upload the rivals report")), "upload only the report directory and retain it for 30 days");
