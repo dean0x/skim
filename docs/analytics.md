@@ -22,6 +22,8 @@ Only `skim stats --clear` writes to the database; other views open it read-only,
 
 Stats does not count `skim search`, `skim graph`, `--symbol` reads, or a run with `SKIM_PASSTHROUGH=1`.
 
+For `git log`, stats counts the default text of git for the listed commits. For a log of more than 1 MiB, the count is too low. With `format.pretty` or `log.abbrevCommit` in the git config, stats counts only the short view and shows no saving.
+
 Skim runs `pytest` with `--tb=short`, so the count of a failed run is a little low.
 
 If skim cannot save the count of a run, it prints one line on stderr with the cause and the database path. A usual cause is an agent sandbox with a read-only cache folder. The line shows at most once a day for each database path. The output and the exit code of the command stay the same.

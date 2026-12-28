@@ -40,7 +40,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::{ChildStdout, Command, Stdio};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use std::{io, thread};
@@ -314,6 +314,17 @@ impl CommandRunner {
         program: &str,
         args: &[&str],
     ) -> anyhow::Result<(CommandOutput, bool)> {
+        self.run_stdout_degrade_through(program, args, |stdout| stdout)
+    }
+
+    /// [`Self::run_stdout_degrade`] with a reader around stdout. The capture limit
+    /// applies to what `wrap` gives, not to what the child writes.
+    pub(crate) fn run_stdout_degrade_through<R: Read + Send + 'static>(
+        &self,
+        program: &str,
+        args: &[&str],
+        wrap: impl FnOnce(ChildStdout) -> R,
+    ) -> anyhow::Result<(CommandOutput, bool)> {
         let (
             CommandOutput {
                 stdout,
@@ -322,7 +333,7 @@ impl CommandRunner {
                 duration,
             },
             cut,
-        ) = self.run_stdout_bytes_degrade(program, args)?;
+        ) = self.run_stdout_bytes_through(program, args, wrap)?;
         Ok((
             CommandOutput {
                 stdout: lossy_utf8(stdout),
@@ -353,6 +364,15 @@ impl CommandRunner {
         program: &str,
         args: &[&str],
     ) -> anyhow::Result<(CommandOutput<Vec<u8>>, bool)> {
+        self.run_stdout_bytes_through(program, args, |stdout| stdout)
+    }
+
+    fn run_stdout_bytes_through<R: Read + Send + 'static>(
+        &self,
+        program: &str,
+        args: &[&str],
+        wrap: impl FnOnce(ChildStdout) -> R,
+    ) -> anyhow::Result<(CommandOutput<Vec<u8>>, bool)> {
         ensure_chain_open()?;
         let start = Instant::now();
 
@@ -379,8 +399,9 @@ impl CommandRunner {
 
         // stdout: degrade (partial data + flag) on cap.
         // stderr: hard-error on cap (same as run_with_env).
+        let stdout_reader = wrap(child_stdout);
         let stdout_handle =
-            thread::spawn(move || read_pipe_bytes_degrade(child_stdout, MAX_OUTPUT_BYTES));
+            thread::spawn(move || read_pipe_bytes_degrade(stdout_reader, MAX_OUTPUT_BYTES));
         let stderr_handle = thread::spawn(move || read_pipe(child_stderr));
 
         // Wait before joining: when stdout is truncated the reader thread drops

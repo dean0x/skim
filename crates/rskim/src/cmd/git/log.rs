@@ -1,7 +1,9 @@
 //! Git log compression — commit log formatting.
 
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use super::log_text::{HiddenText, LogReader, config_changes_default_text, with_hidden_parts};
 use crate::cmd::execution as exec;
 use crate::cmd::{OutputFormat, extract_output_format};
 use crate::output::canonical::GitResult;
@@ -64,22 +66,23 @@ pub(super) fn run_log(
     let (filtered_args, output_format) = extract_output_format(&stripped_args);
 
     let mut full_args: Vec<String> = global_flags.to_vec();
-    full_args.extend([
-        "log".to_string(),
-        injected_log_format(args, output_format).to_string(),
-    ]);
+    full_args.extend(["log".to_string(), injected_log_format(args, output_format)]);
     full_args.extend_from_slice(&filtered_args);
 
     let label = super::build_analytics_label("log", args, show_stats, rec.enabled);
 
-    // Use run_stdout_degrade so that output exceeding MAX_OUTPUT_BYTES yields
+    // Use a degrading run so that output exceeding MAX_OUTPUT_BYTES yields
     // partial data + elision marker instead of a hard error.  Stderr keeps
     // the hard cap: git log stderr is normally empty or short, and a flooded
     // stderr is a real problem worth surfacing.
     let runner = CommandRunner::new();
     let arg_refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
-    let (mut output, stdout_truncated) = runner.run_stdout_degrade("git", &arg_refs)?;
-    let marks = take_body_marks(&mut output.stdout);
+    let hidden = Arc::new(Mutex::new(HiddenText::default()));
+    let (output, stdout_truncated) =
+        runner.run_stdout_degrade_through("git", &arg_refs, |stdout| {
+            LogReader::new(stdout, Arc::clone(&hidden))
+        })?;
+    let hidden = std::mem::take(&mut *hidden.lock().unwrap_or_else(PoisonError::into_inner));
 
     // Forward real git errors (non-zero exit when WE did not truncate stdout).
     // When stdout was truncated, the child exited via SIGPIPE (our doing) and
@@ -199,18 +202,19 @@ pub(super) fn run_log(
         OutputFormat::Text => {
             // Before stdout: a harness can hide the end of a large output.
             // A closed stderr must not stop the log, so its status is not used.
-            if let Some(marker) = crate::output::hidden_bodies_marker(marks.bodies, marks.commits) {
+            if let Some(marker) = crate::output::hidden_bodies_marker(hidden.bodies, hidden.commits)
+            {
                 let _ = exec::write_line_to_stderr(&marker);
             }
             let s = result.to_string();
-            let tier_str: Option<&'static str> = if parse_tier.is_some_and(|t| t == "passthrough") {
+            if parse_tier.is_some_and(|t| t == "passthrough") {
                 // Already passthrough tier — skip guard, print as-is.
                 if exec::write_line_to_stdout(&s)? == exec::StdoutStatus::PipeClosed
                     || emit_elision(elision.as_ref())? == exec::StdoutStatus::PipeClosed
                 {
                     return Ok(exec::pipe_closed_exit());
                 }
-                parse_tier
+                (s, parse_tier)
             } else {
                 match exec::savings_decision(&raw, &s) {
                     exec::SavingsDecision::Keep => {
@@ -219,7 +223,7 @@ pub(super) fn run_log(
                         {
                             return Ok(exec::pipe_closed_exit());
                         }
-                        parse_tier
+                        (s, parse_tier)
                     }
                     exec::SavingsDecision::Passthrough => {
                         // Even when passthrough wins, if we truncated stdout
@@ -231,22 +235,33 @@ pub(super) fn run_log(
                         {
                             return Ok(exec::pipe_closed_exit());
                         }
-                        Some(tier)
+                        (super::shared::scrub_lines(&raw), Some(tier))
                     }
                 }
-            };
-            (s, tier_str)
+            }
         }
     };
 
+    // The view is a short form of the text that the user asked for, also when it
+    // is the text of the injected format as git printed it.
+    let typed = (show_stats || rec.enabled)
+        .then(|| hidden.typed_text(&raw))
+        .flatten()
+        .filter(|_| !config_changes_default_text(global_flags));
     // Scrub credentials before analytics recording (PF-024).
-    let analytics_raw = super::shared::scrub_lines(&raw);
+    let (analytics_raw, tier) = match &typed {
+        Some(text) => (
+            super::shared::scrub_credential_url(text).into_owned(),
+            parse_tier,
+        ),
+        None => (super::shared::scrub_lines(&raw), effective_tier),
+    };
     super::finalize_git_output_owned(
         analytics_raw,
         result_str,
         label,
         show_stats,
-        rec.with_tier_opt(effective_tier),
+        rec.with_tier_opt(tier),
         duration,
     );
 
@@ -340,13 +355,6 @@ fn only_selects_commits(args: &[String]) -> bool {
 /// One line per commit: abbreviated hash, subject, relative date, author.
 const LOG_FORMAT_DEFAULT: &str = "--format=%h %s (%cr) <%an>";
 
-/// [`LOG_FORMAT_DEFAULT`] with the first two columns of the body between NULs.
-///
-/// [`take_body_marks`] reads and removes this mark. Two columns are the least
-/// that git can give. The full body would use up the capture limit, and the log
-/// would then show fewer commits.
-const LOG_FORMAT_BODY_MARK: &str = "--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00";
-
 /// `--format` injected when the user asked for `--oneline`.
 ///
 /// `git log --oneline` is `--pretty=oneline --abbrev-commit`, i.e. the
@@ -382,45 +390,21 @@ fn is_oneline_flag(arg: &str) -> bool {
 ///
 /// This is deliberately not a second `git log` invocation (the `raw_override`
 /// treatment `git status` gets): `git log` is unbounded by history, so a second
-/// invocation can be arbitrarily expensive.
-fn injected_log_format(args: &[String], output_format: OutputFormat) -> &'static str {
+/// invocation can be arbitrarily expensive.  The text view carries git's default
+/// text in hidden parts instead: see [`super::log_text`].
+fn injected_log_format(args: &[String], output_format: OutputFormat) -> String {
+    let has = |flag: &str| {
+        args.iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == flag)
+    };
     if args.iter().any(|a| is_oneline_flag(a.as_str())) {
-        LOG_FORMAT_ONELINE
+        LOG_FORMAT_ONELINE.to_string()
     } else if output_format == OutputFormat::Text {
-        LOG_FORMAT_BODY_MARK
+        with_hidden_parts(LOG_FORMAT_DEFAULT, has("--abbrev-commit"))
     } else {
-        LOG_FORMAT_DEFAULT
+        LOG_FORMAT_DEFAULT.to_string()
     }
-}
-
-/// The commits that [`take_body_marks`] found, and those with a body.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct BodyMarks {
-    commits: usize,
-    bodies: usize,
-}
-
-/// Remove the marks of [`LOG_FORMAT_BODY_MARK`] and count the commits with a body.
-///
-/// A commit message has no NUL, so each second part of the text is a mark. All
-/// other text stays as git wrote it, also a line that git adds between two
-/// commits (`log.showSignature`).
-fn take_body_marks(stdout: &mut String) -> BodyMarks {
-    let mut marks = BodyMarks::default();
-    if !stdout.contains('\0') {
-        return marks;
-    }
-    let mut kept = String::with_capacity(stdout.len());
-    for (idx, part) in stdout.split('\0').enumerate() {
-        if idx % 2 == 0 {
-            kept.push_str(part);
-        } else {
-            marks.commits += 1;
-            marks.bodies += usize::from(!part.trim().is_empty());
-        }
-    }
-    *stdout = kept;
-    marks
 }
 
 /// Return `true` when `line` matches the `%h`-format commit-header shape:
@@ -587,38 +571,8 @@ mod tests {
         );
         assert_eq!(
             injected_log_format(&args, OutputFormat::Text),
-            LOG_FORMAT_BODY_MARK
+            with_hidden_parts(LOG_FORMAT_DEFAULT, false)
         );
-        assert!(LOG_FORMAT_BODY_MARK.starts_with(LOG_FORMAT_DEFAULT));
-    }
-
-    #[test]
-    fn body_marks_are_counted_and_removed() {
-        // The second commit has a line that git prints for `log.showSignature`.
-        let mut stdout = "a1 cut (1 day ago) <T>\0..\n\n\0\n\
-                          Good signature\r\n\
-                          b2 short (1 day ago) <T>\0a\nb\n\0\n\
-                          c3 none (1 day ago) <T>\0  \0\n\
-                          d4 one (1 day ago) <T>\0x\n \0\n"
-            .to_string();
-        let marks = BodyMarks {
-            commits: 4,
-            bodies: 3,
-        };
-        assert_eq!(take_body_marks(&mut stdout), marks);
-        assert_eq!(
-            stdout,
-            "a1 cut (1 day ago) <T>\nGood signature\r\nb2 short (1 day ago) <T>\n\
-             c3 none (1 day ago) <T>\nd4 one (1 day ago) <T>\n"
-        );
-    }
-
-    #[test]
-    fn text_without_body_marks_stays_as_it_is() {
-        let text = "a1 subject\r\nno newline at the end";
-        let mut stdout = text.to_string();
-        assert_eq!(take_body_marks(&mut stdout), BodyMarks::default());
-        assert_eq!(stdout, text);
     }
 
     /// Pin the density claim itself, not just the string: `git log --oneline`

@@ -944,6 +944,75 @@ fn test_git_log_without_bodies_has_no_notice() {
     assert!(!stdout.contains('\0'), "{stdout:?}");
 }
 
+/// Run `skim <args>` in `repo` and return the token counts that it records: the
+/// raw text and the served text.
+fn recorded_tokens(repo: &tempfile::TempDir, args: &[&str]) -> (i64, i64) {
+    let cache = tempfile::tempdir().unwrap();
+    let db = cache.path().join("analytics.db");
+    hermetic_skim()
+        .current_dir(repo.path())
+        .args(args)
+        .env_remove("SKIM_DISABLE_ANALYTICS")
+        .env("SKIM_CACHE_DIR", cache.path())
+        .env("SKIM_ANALYTICS_DB", &db)
+        .assert()
+        .success();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT raw_tokens, compressed_tokens FROM token_savings",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+}
+
+/// The raw count is the text of the typed command. `--format=medium` names git's
+/// default text, and skim records that run as git printed it.
+#[test]
+fn test_git_log_counts_the_text_of_the_typed_command() {
+    let repo = repo_with_messages(&[
+        "first subject",
+        "second subject\n\nThe reason for the change.\n\n- one\n- two",
+    ]);
+    let git = |args: &[&str]| hermetic_git_in(repo.path(), args);
+    git(&["checkout", "-b", "side"]);
+    std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    git(&["add", "a.txt"]);
+    git(&["commit", "-m", "add a file\n\nWith a body."]);
+    git(&["checkout", "main"]);
+    git(&["merge", "--no-ff", "-m", "merge the side", "side"]);
+
+    for selection in [
+        &[][..],
+        &["-n", "2"],
+        &["--abbrev-commit"],
+        &["--", "a.txt"],
+    ] {
+        let typed = [&["git", "log"], selection].concat();
+        let medium = [&["git", "log", "--format=medium"], selection].concat();
+        let (raw, served) = recorded_tokens(&repo, &typed);
+        assert_eq!(raw, recorded_tokens(&repo, &medium).0, "{selection:?}");
+        assert!(served < raw, "{selection:?}: {served} of {raw}");
+    }
+
+    let iso = ["git", "-c", "log.date=iso", "log"];
+    let iso_medium = ["git", "-c", "log.date=iso", "log", "--format=medium"];
+    assert_eq!(
+        recorded_tokens(&repo, &iso).0,
+        recorded_tokens(&repo, &iso_medium).0
+    );
+}
+
+/// With another default format in the git config, skim does not know the typed
+/// text and claims no saving.
+#[test]
+fn test_git_log_claims_no_saving_for_a_format_of_the_config() {
+    let repo = repo_with_messages(&["a subject\n\nA long body that the format does not show."]);
+    let (raw, served) = recorded_tokens(&repo, &["git", "-c", "format.pretty=oneline", "log"]);
+    assert_eq!(raw, served);
+}
+
 /// Fix 4 regression: `skim git log --oneline` on a repo with 25 commits shows
 /// ALL 25 — the old silent `-n 20` cap must no longer inject.
 #[test]
