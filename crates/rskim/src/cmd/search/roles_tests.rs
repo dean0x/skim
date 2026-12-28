@@ -3235,6 +3235,41 @@ fn comment_selection_checks_the_opener_not_the_closer_and_rejects_inner_docs() {
 }
 
 #[test]
+fn comment_selection_keeps_the_group_after_a_second_comment_on_the_row() {
+    for source in [
+        "/* fetch data */ /* lock */\nfn run() {}",
+        "/* fetch\ndata */ // lock\nfn run() {}",
+        "/* fetch data */ /* lock\nlock */\nfn run() {}",
+        "// fetch data\n#[inline] // lock\nfn run() {}",
+    ] {
+        let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+        let scored = labels.word_definitions(source, DOC_QUERY, super::MAX_NAME_BYTES);
+        assert_eq!(scored.matches.len(), 1, "{source}");
+        // Only the comment that starts the row gives words.
+        assert_eq!(scored.matches[0].comment_mask, 0b011, "{source}");
+    }
+    for source in [
+        "/* fetch data */ /* lock */ fn run() {}",
+        "/* fetch data */ /* lock */\n\nfn run() {}",
+        "/* fetch data */ //! lock\nfn run() {}",
+        "// fetch data\nuse std::fmt; // lock\nfn run() {}",
+    ] {
+        assert_eq!(rust_comment_winner(source), None, "{source}");
+    }
+}
+
+#[test]
+fn comment_selection_ignores_a_byte_order_mark_before_the_first_comment() {
+    let source = "\u{feff}/** fetch data */\nexport function run() {}\n";
+    assert_eq!(
+        comment_winner(source, Language::TypeScript, "ts", DOC_QUERY).as_deref(),
+        Some("run")
+    );
+    let source = "\u{feff}// fetch data\nfn run() {}\n";
+    assert_eq!(rust_comment_winner(source).as_deref(), Some("run"));
+}
+
+#[test]
 fn comment_selection_stops_at_a_blank_row_but_keeps_block_gaps_and_crlf() {
     assert_eq!(rust_comment_winner("// fetch data\n \t\nfn run() {}"), None);
     let source = "/* fetch\r\n\r\ndata */ \t\r\n/// lock \t\r\nfn run() {}";

@@ -14,6 +14,7 @@ use super::scan::clip_line;
 const MAX_COMMENT_LINES: usize = 40;
 const MAX_COMMENT_BYTES: usize = 4_096;
 const LINT_ORDERS: &[&str] = &["eslint-disable", "@ts-ignore", "rustfmt::skip"];
+const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 const _: () = assert!(MAX_WORDS <= u16::BITS as usize);
 
 pub(super) fn word_mask(words: &[&str], text: &str) -> u16 {
@@ -159,6 +160,13 @@ impl Comments {
                         });
                     self.groups[id].append(node, source);
                     parent.pending = Some(id);
+                } else if !inner
+                    && let Some(id) = previous.filter(|&id| self.groups[id].last_row == start.row)
+                {
+                    // Code on this row has already taken the group, so only its comments
+                    // or attributes come before. A later comment gives no words.
+                    self.groups[id].last_row = last_row(node);
+                    parent.pending = Some(id);
                 }
             } else if !node.is_missing() {
                 let touching = parent
@@ -250,6 +258,11 @@ fn first_on_row(node: Node<'_>, source: &str) -> bool {
     let prefix = &source.as_bytes()[start - column..start];
     #[cfg(test)]
     record_work(0, prefix.len(), 0);
+    let prefix = if start == column {
+        prefix.strip_prefix(BYTE_ORDER_MARK).unwrap_or(prefix)
+    } else {
+        prefix
+    };
     prefix.iter().all(u8::is_ascii_whitespace)
 }
 

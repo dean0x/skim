@@ -352,7 +352,7 @@ function forms, C and C++ functions, Python variables and Go type aliases.
 
 `doc_comment::word_masks` walks the existing tree once. It takes touching comment rows that start before code and end
 at the definition's syntax anchor. The outermost eligible wrapper sets the anchor. Attributes and decorators continue
-a group, even on the definition row. Blank rows outside a comment, other code and Rust inner doc comments break it.
+a group, even on the definition row. A later comment on the same row gives no words but keeps the group. Blank rows outside a comment, other code and Rust inner doc comments break it.
 A Go group does not pass its outer comment to its members. A wrapper can pass evidence to its first child at the same byte.
 `LINT_ORDERS` rows give no evidence. `MAX_COMMENT_LINES` and `MAX_COMMENT_BYTES` bound the text before `word_mask` tests
 whole name tokens without regard to ASCII case. A byte cut drops the incomplete word.
