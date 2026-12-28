@@ -3576,17 +3576,16 @@ fn comment_selection_accepts_only_the_first_plain_python_string() {
 #[test]
 fn comment_selection_ignores_lint_rows_without_ending_the_group() {
     for order in ["eslint-disable", "@ts-ignore", "rustfmt::skip"] {
-        let source = format!(
-            "/* fetch data\n * {order} lock\n */\nfn run() {{}}\nfn fetch_data_lock() {{}}"
-        );
-        assert_eq!(
-            rust_comment_winner(&source).as_deref(),
-            Some("fetch_data_lock")
-        );
-        let source = format!("/// fetch data\n/// {order} lock\nfn run() {{}}");
-        let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
-        let scored = labels.word_definitions(&source, DOC_QUERY, super::MAX_NAME_BYTES);
-        assert_eq!(scored.matches.len(), 1);
+        for source in [
+            format!("// fetch\n// {order} lock\n// data\nfn run() {{}}"),
+            format!("/* fetch\n * {order} lock\n * data */\nfn run() {{}}"),
+        ] {
+            let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+            let scored = labels.word_definitions(&source, DOC_QUERY, super::MAX_NAME_BYTES);
+            assert_eq!(scored.matches.len(), 1, "{source}");
+            // "fetch" and "data" count from both sides of the order; "lock" does not.
+            assert_eq!(scored.matches[0].comment_mask, 0b011, "{source}");
+        }
     }
 }
 

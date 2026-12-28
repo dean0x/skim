@@ -795,7 +795,7 @@ The PATTERN is a literal. It gives one of two views.
                        Each file shows its best definition first. At least two query words
                        must occur in its name or the comment directly above it.
                        In Python, only the docstring supplies words apart from the name.
-                       If no listed line shows the name, a pointer does: def PATH:FIRST-LAST: NAME
+                       If its name line is not listed, a pointer shows it: def PATH:FIRST-LAST: NAME
                        If only the comment holds a word, the pointer lists it after doc:.
                        Fields, enum variants, modules, C and C++ functions, Python variables
                        and Go type aliases do not count.
