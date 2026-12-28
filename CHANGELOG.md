@@ -19,7 +19,7 @@ Use the same `--agent` and `--project` options as the first time.
   In tests, places six to ten had more files about the subject.
 - In tests, `default buffer size` in ripgrep selected the wrong function. It selected the right one before.
   Median answers grew by about 12% on skim and 9% on zod. A fixed token limit can leave room for fewer files.
-  Search also used up to 6% more CPU instructions per repository on average in a trial.
+  Across four repositories, the largest average increase in CPU instructions for search was 4.5%.
 
 ## [3.17.0] - 2026-12-25
 
