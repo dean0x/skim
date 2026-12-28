@@ -558,27 +558,22 @@ fn distinct_query_words(words: &[impl AsRef<str>]) -> Vec<&str> {
     distinct
 }
 
-// Common words never change the line or rank inputs. If fewer than two
-// distinct words remain, use the original query for definition selection too.
 const COMMON_WORDS: &str = "a an the is are was were be been do does did can could will would should \
     has have had how what when where which who why it its this that these those and or but if so \
     of in on at by for from to with into as i me my we our you your they their there here";
 
-fn definition_words(words: &[&str]) -> u16 {
-    let mut counted: u16 = 0;
-    for (index, word) in words.iter().enumerate() {
-        if !COMMON_WORDS
+/// Select from distinct words in order. If fewer than two content words
+/// remain, keep all terms. Keep indices separate from the bounded masks so
+/// the query parser can apply the rule before it enforces the word limit.
+pub(super) fn definition_words<'a>(words: &'a [&str]) -> impl Iterator<Item = (usize, &'a str)> {
+    let content = |&(_, word): &(usize, &str)| {
+        !COMMON_WORDS
             .split_ascii_whitespace()
             .any(|common| common.eq_ignore_ascii_case(word))
-        {
-            counted |= 1 << index;
-        }
-    }
-    if counted.count_ones() < 2 {
-        u16::MAX
-    } else {
-        counted
-    }
+    };
+    let terms = words.iter().copied().enumerate();
+    let keep_all = terms.clone().filter(content).take(2).count() < 2;
+    terms.filter(move |term| keep_all || content(term))
 }
 
 fn word_definition_kind(decl: &Declaration) -> bool {
@@ -1371,8 +1366,9 @@ impl Labels {
         let comments = evidence
             .as_ref()
             .map_or(&[][..], |evidence| evidence.matches.as_slice());
-        let counted = definition_words(&result.distinct_words);
-        result.counted_words = (counted.count_ones() as usize).min(result.distinct_words.len());
+        let counted = definition_words(&result.distinct_words)
+            .fold(0u16, |mask, (index, _)| mask | (1 << index));
+        result.counted_words = counted.count_ones() as usize;
         result.collect_code_matches(decls, comments, counted, max_name_bytes);
         if let Some(evidence) = evidence {
             for function in evidence.c_functions {

@@ -5,6 +5,7 @@
 //! program. Parsing reads no file and starts no process: every usage error is
 //! found before the scan starts.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -12,6 +13,7 @@ use regex::Regex;
 
 use super::matcher::CaseMode;
 use super::rank::MAX_WORDS;
+use super::roles::definition_words;
 use crate::output::shown_text;
 
 /// Largest `-C` value.
@@ -116,8 +118,43 @@ pub(super) enum QueryShape {
         /// and the default view lists the calls and refs only.
         identifier: bool,
     },
-    /// Several plain words: the word view. No word repeats.
-    Words(Vec<String>),
+    /// Several plain words: the word view.
+    Words(WordQuery),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WordQuery {
+    /// An explicit case, boundary or definition rule keeps the original words.
+    Legacy(Vec<String>),
+    /// The default matches only the counted words, without case.
+    Counted {
+        words: Vec<String>,
+        typed: TypedWords,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TypedWords {
+    /// The original distinct words fit the exact group.
+    Exact(Vec<String>),
+    /// The original parser would refuse this list, so there is no exact group.
+    TooMany(Vec<String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WordRule {
+    Legacy,
+    Counted,
+}
+
+impl WordRule {
+    pub(super) fn for_flags(case_flag: bool, word: bool, def: bool) -> Self {
+        if case_flag || word || def {
+            Self::Legacy
+        } else {
+            Self::Counted
+        }
+    }
 }
 
 /// What `-l` and `-c` ask for.
@@ -603,7 +640,8 @@ impl Draft {
                 )));
             }
         }
-        let shape = query_shape(pattern, self.fixed || self.regex)?;
+        let rule = WordRule::for_flags(self.ignore_case || self.smart_case, self.word, self.def);
+        let shape = query_shape(pattern, self.fixed || self.regex, rule)?;
         if self.def {
             match &shape {
                 QueryShape::Words(_) if self.tokens.is_some() => {}
@@ -719,10 +757,15 @@ pub(in crate::cmd) fn is_bare_identifier(text: &str) -> bool {
 
 /// Decide how the pattern argument is read.
 ///
-/// A pattern given with `-E` or `-F` is one pattern as written. Otherwise an
-/// argument with ASCII whitespace is a list of words: split on whitespace, drop
-/// empty parts, keep the first copy of each. One word left is a pattern.
-pub(super) fn query_shape(pattern: &str, explicit: bool) -> Result<QueryShape, UsageError> {
+/// A pattern given with `-E` or `-F` is one pattern as written. Otherwise,
+/// split on ASCII whitespace and keep the first copy of each exact word.
+/// Decide the shape before applying the word rules so case variants still
+/// make a list, even when they count as one word.
+pub(super) fn query_shape(
+    pattern: &str,
+    explicit: bool,
+    rule: WordRule,
+) -> Result<QueryShape, UsageError> {
     if pattern.is_empty() {
         return Err(UsageError::new("the pattern is empty"));
     }
@@ -732,26 +775,55 @@ pub(super) fn query_shape(pattern: &str, explicit: bool) -> Result<QueryShape, U
             identifier: !explicit && is_bare_identifier(pattern),
         });
     }
-    let mut words: Vec<String> = Vec::new();
-    for part in pattern.split(|c: char| c.is_ascii_whitespace()) {
-        if !part.is_empty() && !words.iter().any(|w| w == part) {
-            if words.len() == MAX_WORDS {
-                return Err(UsageError::new(format!(
-                    "at most {MAX_WORDS} words; use -E for a longer pattern"
-                )));
-            }
-            words.push(part.to_owned());
+    let mut seen = HashSet::new();
+    let mut words = Vec::new();
+    for part in pattern
+        .split_ascii_whitespace()
+        .filter(|part| seen.insert(*part))
+    {
+        if rule == WordRule::Legacy && words.len() == MAX_WORDS {
+            return Err(UsageError::new(format!(
+                "at most {MAX_WORDS} words; use -E for a longer pattern"
+            )));
         }
+        words.push(part);
     }
-    match words.len() {
-        0 => Err(UsageError::new("the pattern is empty")),
-        1 => {
-            let text = words.remove(0);
-            let identifier = is_bare_identifier(&text);
-            Ok(QueryShape::Pattern { text, identifier })
-        }
-        _ => Ok(QueryShape::Words(words)),
+    match words.as_slice() {
+        [] => Err(UsageError::new("the pattern is empty")),
+        [word] => Ok(QueryShape::Pattern {
+            text: (*word).to_owned(),
+            identifier: is_bare_identifier(word),
+        }),
+        _ if rule == WordRule::Counted => counted_word_query(&words).map(QueryShape::Words),
+        _ => Ok(QueryShape::Words(WordQuery::Legacy(
+            words.into_iter().map(str::to_owned).collect(),
+        ))),
     }
+}
+
+fn counted_word_query(typed: &[&str]) -> Result<WordQuery, UsageError> {
+    let mut seen = HashSet::new();
+    let distinct: Vec<&str> = typed
+        .iter()
+        .copied()
+        .filter(|part| seen.insert(part.to_ascii_lowercase()))
+        .collect();
+    let words: Vec<String> = definition_words(&distinct)
+        .take(MAX_WORDS + 1)
+        .map(|(_, word)| word.to_owned())
+        .collect();
+    if words.len() > MAX_WORDS {
+        return Err(UsageError::new(format!(
+            "at most {MAX_WORDS} counted words; use -E for a longer pattern"
+        )));
+    }
+    let original = typed.iter().map(|part| (*part).to_owned()).collect();
+    let typed = if typed.len() <= MAX_WORDS {
+        TypedWords::Exact(original)
+    } else {
+        TypedWords::TooMany(original)
+    };
+    Ok(WordQuery::Counted { words, typed })
 }
 
 /// Full `skim search` help text.

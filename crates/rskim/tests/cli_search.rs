@@ -736,7 +736,7 @@ fn markdown_search_escapes_heading_delimiters_only_in_text_labels() {
     );
     repo.track_all();
 
-    let run = repo.search(&["retry delay"]);
+    let run = repo.search(&["-w", "retry delay"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let escaped = r"\x64ef names: Review [Retry], doc\x3A Delay\u{2028}A\u{2029}B";
     assert!(
@@ -744,6 +744,13 @@ fn markdown_search_escapes_heading_delimiters_only_in_text_labels() {
             .contains(&format!("def guide.md:1-4: {escaped}").as_str()),
         "{}",
         run.stdout
+    );
+
+    let run = repo.search(&["retry delay"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.lines()
+            .contains(&format!("guide.md:1: # {name}").as_str())
     );
     assert!(
         run.lines()
@@ -2294,6 +2301,44 @@ fn each_definition_site_resolves_through_symbol_to_the_same_line_range() {
 // ============================================================================
 
 #[test]
+fn default_words_find_capitals_that_a_single_name_does_not() {
+    let repo = SearchRepo::new();
+    repo.write("src/a.rs", "fn FetchData() {}\n");
+    repo.track_all();
+
+    let words = repo.search(&["fetch data"]);
+    assert_eq!(words.code, 0, "{}", words.stderr);
+    assert!(
+        words.stdout.contains("fn FetchData() {}"),
+        "{}",
+        words.stdout
+    );
+    let name = repo.search(&["fetchData"]);
+    assert_eq!(name.code, 1, "{}", name.stdout);
+}
+
+#[test]
+fn default_words_check_the_limit_after_removing_common_words() {
+    let repo = SearchRepo::new();
+    let terms = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa";
+    repo.write("src/a.rs", format!("// {terms}\nfn oscar_papa() {{}}\n"));
+    repo.track_all();
+
+    let phrase = format!("the of in {terms}");
+    let run = repo.search(&[&phrase]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("fn oscar_papa() {}"), "{}", run.stdout);
+
+    let over_limit = format!("{phrase} quebec");
+    let run = repo.search(&[&over_limit]);
+    assert_eq!(run.code, 2);
+    assert_eq!(
+        run.stderr,
+        "skim search: at most 16 counted words; use -E for a longer pattern\n"
+    );
+}
+
+#[test]
 fn word_pages_are_slices_of_the_same_ranked_list_in_text_and_json() {
     let repo = SearchRepo::new();
     let expected = [
@@ -2480,7 +2525,7 @@ fn word_query_json_lists_only_comment_words_in_query_order() {
 }
 
 #[test]
-fn a_word_query_points_to_a_declaration_without_a_matching_name_line() {
+fn default_words_list_a_name_that_whole_words_only_point_to() {
     let repo = SearchRepo::new();
     repo.write(
         "src/a.rs",
@@ -2488,17 +2533,37 @@ fn a_word_query_points_to_a_declaration_without_a_matching_name_line() {
     );
     repo.track_all();
 
-    let run = repo.search(&["fetch data"]);
+    let run = repo.search(&["-w", "fetch data"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("src/a.rs  fetch=1 data=1\nsrc/a.rs:2: struct FetchData {\ndef src/a.rs:2-4: FetchData\nsrc/a.rs:1: [top] // fetch data\n"), "{}", run.stdout);
+    let exact = json_of(&repo.search(&["-w", "fetch data", "--json"]));
+    assert_eq!(
+        exact["files"][0]["name_match"]["text"],
+        "struct FetchData {"
+    );
+    assert_eq!(
+        exact["files"][0]["occurrences"].as_array().unwrap().len(),
+        1
+    );
+
+    let run = repo.search(&["fetch data"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
-        run.stdout.contains("total: 1 line in 1 file holds a word;"),
+        run.stdout
+            .contains("src/a.rs:2: [FetchData] struct FetchData {"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("total: 2 lines in 1 file holds a word;"),
         "{}",
         run.stdout
     );
     let json = json_of(&repo.search(&["fetch data", "--json"]));
-    assert_eq!(json["files"][0]["name_match"]["text"], "struct FetchData {");
-    assert_eq!(json["files"][0]["occurrences"].as_array().unwrap().len(), 1);
+    let occurrences = json["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert!(occurrences.iter().any(|hit| hit["line"] == 2));
 }
 
 #[test]

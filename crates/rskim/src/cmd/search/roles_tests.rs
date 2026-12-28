@@ -4097,12 +4097,24 @@ fn comment_selection_uses_the_fixed_common_word_list() {
         super::COMMON_WORDS.split_ascii_whitespace().collect();
     assert_eq!(words.len(), 60);
     for word in words {
-        assert_eq!(
-            super::definition_words(&[word, "fetch", "data"]),
-            0b110,
+        assert!(
+            super::definition_words(&[word, "fetch", "data"]).eq([(1, "fetch"), (2, "data")]),
             "{word}"
         );
     }
+}
+
+#[test]
+fn all_is_a_counted_word() {
+    let (scan, _) = super::super::build_query(&{
+        let args = ["the all fetch".to_owned()];
+        match super::super::args::parse_flags(&args).unwrap() {
+            super::super::args::SearchAction::Query(flags) => *flags,
+            other => panic!("expected a query, got {other:?}"),
+        }
+    })
+    .unwrap();
+    assert_eq!(scan.words, ["all", "fetch"]);
 }
 
 #[test]

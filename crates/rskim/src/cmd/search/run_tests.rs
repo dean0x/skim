@@ -300,6 +300,76 @@ fn a_word_query_has_one_case_rule_for_the_whole_phrase() {
 }
 
 #[test]
+fn a_default_word_list_ignores_case_but_one_name_stays_exact() {
+    let text = "fn FetchData() {}";
+    let (query, _) = build_query(&flags(&["fetch data"])).unwrap();
+    let QueryPlan::Words(matchers) = query.plan else {
+        panic!("expected the word plan");
+    };
+    assert!(matchers.iter().all(|matcher| matcher.is_match(text)));
+
+    let (query, _) = build_query(&flags(&["fetchData"])).unwrap();
+    let QueryPlan::Pattern(matcher) = query.plan else {
+        panic!("expected the pattern plan");
+    };
+    assert!(!matcher.is_match(text));
+}
+
+#[test]
+fn explicit_word_rules_keep_the_previous_text() {
+    let (_dir, root, _) = sandbox();
+    std::fs::write(
+        root.join("a.rs"),
+        "fn Fetch_data() {}\n// fetch data the\n// prefetch data\n",
+    )
+    .unwrap();
+    for (flag, count) in [("-i", 3), ("-S", 1)] {
+        let expected = format!(
+            "note: only 1 file holds all 3 words; files with fewer words follow (most words first)\n\
+             files: 1 holds all 3 words, 0 hold some; 1 listed\n\
+             a.rs  Fetch={count} data=3 the=1\n\
+             a.rs:1: [Fetch_data] fn Fetch_data() {{}}\n\
+             a.rs:2: [top] // fetch data the\n\
+             total: 3 lines in 1 file holds a word; 1 files searched, 0 left out\n"
+        );
+        let rendered = super::search(
+            &flags(&[flag, "Fetch data the"]),
+            &root,
+            std::time::Instant::now(),
+        )
+        .unwrap()
+        .rendered;
+        assert_eq!(rendered.stdout, expected, "{flag}");
+        assert!(rendered.stderr.is_empty(), "{flag}");
+    }
+    for (args, expected) in [
+        (
+            &["-w", "Fetch data the"][..],
+            "note: no file holds all 3 words; files with fewer words follow (most words first)\n\
+             files: 0 hold all 3 words, 1 hold some; 1 listed\n\
+             a.rs  data=2 the=1\n\
+             a.rs:1: fn Fetch_data() {}\n\
+             def a.rs:1-1: Fetch_data\n\
+             a.rs:2: [top] // fetch data the\n\
+             a.rs:3: [top] // prefetch data\n\
+             total: 2 lines in 1 file holds a word; 1 files searched, 0 left out\n",
+        ),
+        (
+            &["--def", "--tokens", "500", "Fetch data the"][..],
+            "def a.rs:1-1:\nfn Fetch_data() {}\n\
+             2 matching lines not shown; use the same search without --def\n\
+             total: 3 lines in 1 file holds a word; 1 files searched, 0 left out\n",
+        ),
+    ] {
+        let rendered = super::search(&flags(args), &root, std::time::Instant::now())
+            .unwrap()
+            .rendered;
+        assert_eq!(rendered.stdout, expected, "{args:?}");
+        assert!(rendered.stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
 fn an_invalid_pattern_is_a_usage_error_that_quotes_the_pattern() {
     let err = build_query(&flags(&["-E", "("])).err().unwrap();
     assert!(err.message().starts_with("invalid pattern \"(\""), "{err}");

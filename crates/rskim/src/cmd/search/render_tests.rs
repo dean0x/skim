@@ -1775,10 +1775,9 @@ fn doc_only_words_keep_query_order_and_spelling_in_the_pointer_and_json() {
         value["files"][0]["definition"],
         json!({"name":"Fetch", "line":2, "first_line":2, "end_line":2, "doc_words":["Number", "Phone"]})
     );
-    assert_eq!(
-        value["files"][0]["occurrences"].as_array().unwrap().len(),
-        1
-    );
+    let occurrences = value["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert!(occurrences.iter().any(|hit| hit["line"] == 2));
 }
 
 #[test]

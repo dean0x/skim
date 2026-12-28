@@ -50,7 +50,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use args::{ListMode, QueryFlags, QueryShape, SearchAction, UsageError};
+use args::{ListMode, QueryFlags, QueryShape, SearchAction, TypedWords, UsageError, WordQuery};
 use matcher::{CaseMode, Matcher, MatcherSpec, PatternKind};
 use render::{Format, Layout, MatchMode, QueryInfo, Rendered, Report};
 use scan::{DefinitionMode, Limits, QueryPlan, ScanConfig, ScanQuery};
@@ -177,9 +177,18 @@ fn build_query(flags: &QueryFlags) -> Result<(ScanQuery, QueryInfo), UsageError>
             Ok((query, info))
         }
         QueryShape::Words(words) => {
-            // One case rule for the whole phrase, as `rg` reads smart case.
-            let phrase = words.join(" ");
-            let insensitive = flags.case.is_insensitive(&phrase);
+            let (words, phrase, insensitive) = match words {
+                WordQuery::Legacy(words) => {
+                    // Smart case reads the whole phrase, as `rg` does.
+                    let phrase = words.join(" ");
+                    let insensitive = flags.case.is_insensitive(&phrase);
+                    (words, phrase, insensitive)
+                }
+                WordQuery::Counted { words, typed } => {
+                    let (TypedWords::Exact(original) | TypedWords::TooMany(original)) = typed;
+                    (words, original.join(" "), true)
+                }
+            };
             let case = if insensitive {
                 CaseMode::Insensitive
             } else {
