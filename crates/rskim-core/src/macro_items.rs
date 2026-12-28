@@ -10,6 +10,8 @@ use crate::{AstWalkConfig, AstWalkIter, Language, Parser, Result};
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 // Each level gets at most one file's worth of slice parses. The copy costs one more.
 const MAX_LEVELS: usize = 2;
+// The look past one `!` stops here, so a file of comments stays linear.
+const MAX_GAP_BYTES: usize = 1024;
 
 /// An opt-in parse and its macro metadata. Use `tree` with the **original**
 /// source: the temporary copy is not returned, and all offsets and rows
@@ -87,10 +89,50 @@ pub fn parse_macro_items(parser: &mut Parser, source: &str) -> Result<MacroItemP
         not_read: Vec::new(),
         extra_bytes: 0,
     };
-    if parser.language() != Language::Rust {
-        return Ok(parsed);
+    if parser.language() == Language::Rust && may_hold_blocks(&parsed.tree, source) {
+        read_blocks(parser, &mut parsed, source);
     }
+    Ok(parsed)
+}
 
+/// Whether the walk can find a brace macro call. The walk visits each node, so
+/// this cheap test leaves out most files. `false` must be certain: a tree with
+/// no error has only space and comments between the `!` and the `{` of a call.
+fn may_hold_blocks(tree: &Tree, source: &str) -> bool {
+    let bytes = source.as_bytes();
+    // Error recovery can put other text between `!` and `{`.
+    tree.root_node().has_error()
+        || source.match_indices('!').any(|(at, _)| {
+            let before = &bytes[..at];
+            // `//!` and `/*!` open a comment: that `!` calls no macro.
+            !before.ends_with(b"//") && !before.ends_with(b"/*") && may_open_brace(&bytes[at + 1..])
+        })
+}
+
+/// Whether `{` can be the first token of `rest`.
+fn may_open_brace(rest: &[u8]) -> bool {
+    let mut at = 0;
+    while at < MAX_GAP_BYTES {
+        match &rest[at..] {
+            [] => return false,
+            [b' ' | b'\t'..=b'\r', ..] => at += 1,
+            [b'/', b'/', comment @ ..] => {
+                let mut near = comment.iter().take(MAX_GAP_BYTES);
+                let Some(end) = near.position(|&byte| byte == b'\n') else {
+                    return true;
+                };
+                at += 2 + end + 1;
+            }
+            // `/` can open a block comment. The grammar can read a control
+            // byte or a byte outside ASCII as space.
+            [byte, ..] => return matches!(byte, b'{' | b'/') || !byte.is_ascii_graphic(),
+        }
+    }
+    true
+}
+
+/// Find the brace macros at item sites and repair `parsed` if that is safe.
+fn read_blocks(parser: &mut Parser, parsed: &mut MacroItemParse, source: &str) {
     let mut old_issues = HashSet::new();
     let mut pending = Vec::new();
     let complete = walk_complete(parsed.tree.root_node(), |node, _| {
@@ -103,7 +145,7 @@ pub fn parse_macro_items(parser: &mut Parser, source: &str) -> Result<MacroItemP
         .map(|block| block.call.byte_range.clone())
         .collect();
     if !complete || pending.is_empty() || source.len() > MAX_FILE_BYTES {
-        return Ok(parsed);
+        return;
     }
 
     let mut applied = Vec::new();
@@ -113,10 +155,10 @@ pub fn parse_macro_items(parser: &mut Parser, source: &str) -> Result<MacroItemP
         for block in std::mem::take(&mut pending) {
             let body = block.body();
             let Some(slice) = source.get(body.clone()) else {
-                return Ok(parsed);
+                return;
             };
             if !charge(&mut parsed.extra_bytes, slice.len(), level_limit) {
-                return Ok(parsed);
+                return;
             }
             let scan = parser.parse(slice).map_or(SliceScan::NotItems, |tree| {
                 scan_slice(tree.root_node(), source, body.start)
@@ -127,22 +169,22 @@ pub fn parse_macro_items(parser: &mut Parser, source: &str) -> Result<MacroItemP
                     applied.push(block);
                 }
                 SliceScan::NotItems => unread.push(block.call.byte_range),
-                SliceScan::Cut => return Ok(parsed),
+                SliceScan::Cut => return,
             }
         }
     }
     if applied.is_empty() {
-        return Ok(parsed);
+        return;
     }
 
     let mut copy = source.as_bytes().to_vec();
     if applied.iter().any(|block| block.blank(&mut copy).is_none()) {
-        return Ok(parsed);
+        return;
     }
     let Ok(copy) = String::from_utf8(copy) else {
-        return Ok(parsed);
+        return;
     };
-    if parse_copy(parser, &mut parsed, source, &copy, &old_issues) {
+    if parse_copy(parser, parsed, source, &copy, &old_issues) {
         parsed.calls = applied.into_iter().map(|block| block.call).collect();
         parsed
             .calls
@@ -151,7 +193,6 @@ pub fn parse_macro_items(parser: &mut Parser, source: &str) -> Result<MacroItemP
         unread.sort_unstable_by_key(|range| range.start);
         parsed.not_read = unread;
     }
-    Ok(parsed)
 }
 
 enum SliceScan {
@@ -367,6 +408,100 @@ mod tests {
 
         assert!(!parse_copy(&mut parser, &mut parsed, source, copy, &issues));
         assert_eq!(parsed.tree.root_node().to_sexp(), first);
+    }
+
+    /// The result of the walk on each file, with no text test before it.
+    fn ungated(parser: &mut Parser, source: &str) -> MacroItemParse {
+        let mut parsed = MacroItemParse {
+            tree: parser.parse(source).unwrap(),
+            calls: vec![],
+            not_read: vec![],
+            extra_bytes: 0,
+        };
+        read_blocks(parser, &mut parsed, source);
+        parsed
+    }
+
+    fn lists(parsed: &MacroItemParse) -> (String, Vec<String>, Vec<Range<usize>>, usize) {
+        (
+            parsed.tree.root_node().to_sexp(),
+            parsed
+                .calls
+                .iter()
+                .map(|call| format!("{call:?}"))
+                .collect(),
+            parsed.not_read.clone(),
+            parsed.extra_bytes,
+        )
+    }
+
+    /// The source, whether the text test asks for the walk, and the number of
+    /// blocks that the walk reads or reports.
+    fn assert_gate(source: &str, walks: bool, blocks: usize) {
+        let mut parser = Parser::new(Language::Rust).unwrap();
+        let tree = parser.parse(source).unwrap();
+        assert_eq!(may_hold_blocks(&tree, source), walks, "{source:?}");
+
+        let gated = parse_macro_items(&mut parser, source).unwrap();
+        let full = ungated(&mut parser, source);
+        assert_eq!(lists(&gated), lists(&full), "{source:?}");
+        assert_eq!(
+            gated.calls.len() + gated.not_read.len(),
+            blocks,
+            "{source:?}"
+        );
+    }
+
+    #[test]
+    fn text_test_keeps_each_brace_macro() {
+        for source in [
+            "foo! { fn a() {} }",
+            "foo!{ fn a() {} }",
+            "foo!\n{ fn a() {} }",
+            "foo!\r\n\t\x0c{ fn a() {} }",
+            "foo!\u{a0}{ fn a() {} }",
+            "foo! // why\n { fn a() {} }",
+            "foo! //! why\n // and\n { fn a() {} }",
+            "foo! /* why */ { fn a() {} }",
+            "foo /* why */! { fn a() {} }",
+            "a::b! { fn a() {} }",
+            "mod m { foo! { fn a() {} } }",
+            "const BROKEN: u8 = ;\nfoo! { fn a() {} }",
+            "//! Read this!\nfoo! { fn a() {} }",
+        ] {
+            assert_gate(source, true, 1);
+        }
+        let long = format!("foo!{}{{ fn a() {{}} }}", " ".repeat(MAX_GAP_BYTES + 1));
+        assert_gate(&long, true, 1);
+        let comments = format!("foo!{}{{ fn a() {{}} }}", "// c\n".repeat(MAX_GAP_BYTES));
+        assert_gate(&comments, true, 1);
+    }
+
+    #[test]
+    fn text_test_leaves_out_files_with_no_brace_macro() {
+        for source in [
+            "macro_rules! x { () => {} }",
+            "fn f() { let _ = x != { 1 }; }",
+            "//! Module docs.\n//!\n//! { more }\nfn a() {}\n",
+            "/*! Docs */\nfn a() {}",
+            "// Stop!\n// Then go.\nfn a() {}",
+            "fn f() { println!(\"{}!\", 1); }",
+            "fn f(x: bool) -> bool { !x }",
+        ] {
+            assert_gate(source, false, 0);
+        }
+    }
+
+    /// A false "maybe" costs a walk and changes nothing.
+    #[test]
+    fn text_in_a_string_or_a_comment_only_costs_the_walk() {
+        assert_gate("const S: &str = \"!{\";", true, 0);
+        assert_gate("// call it as name!{}\nfn a() {}", true, 0);
+    }
+
+    #[test]
+    fn a_tree_with_an_error_gets_the_walk() {
+        assert_gate("const BROKEN: u8 = ;", true, 0);
     }
 
     #[test]
