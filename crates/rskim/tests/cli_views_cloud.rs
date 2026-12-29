@@ -264,6 +264,86 @@ fn curl_included_headers_stay_and_their_credentials_are_masked() {
 }
 
 #[test]
+fn curl_masks_the_values_of_the_common_api_key_headers() {
+    let names = [
+        "X-Api-Key",
+        "Api-Key",
+        "X-Auth-Token",
+        "Private-Token",
+        "X-Goog-Api-Key",
+        "X-Vault-Token",
+        "X-Amz-Security-Token",
+    ];
+    let trace: String = names
+        .iter()
+        .map(|name| format!("> {name}: invented-key\r\n"))
+        .collect();
+
+    let run = skim_with_stub(
+        "curl",
+        "ok\n",
+        &trace,
+        0,
+        &["curl", "-sv", "http://127.0.0.1:9/x"],
+    );
+
+    let err = text(&run.stderr);
+    assert!(!err.contains("invented-key"), "{err}");
+    assert!(err.contains("7 credential values"), "{err}");
+}
+
+#[test]
+fn a_curl_wrapper_masks_the_credentials() {
+    use std::os::unix::process::CommandExt;
+
+    let dir = TempDir::new().expect("tempdir");
+    common::make_stub(dir.path(), "curl", "ok\n", VERBOSE, 0);
+
+    let run = common::skim_sandboxed_std(dir.path(), &common::skim_bin())
+        .arg0("curl")
+        .args(["-sv", "http://127.0.0.1:9/x"])
+        .env("PATH", common::stub_path(dir.path()))
+        .output()
+        .expect("skim must start");
+
+    assert_eq!(text(&run.stdout), "ok\n");
+    assert!(
+        !text(&run.stderr).contains("invented-"),
+        "{}",
+        text(&run.stderr)
+    );
+}
+
+/// `--stderr -`, `-c -` and `-D /dev/stderr` move credentials to another stream.
+#[test]
+fn curl_masks_the_credentials_in_each_stream() {
+    let trace_on_stdout = "  % Total    % Received\n\r  0     0    0     0*   Trying 127.0.0.1:9...\n> GET /x HTTP/1.1\r\n> Authorization: Bearer invented-1\r\n";
+    let headers_on_stdout =
+        "  % Total    % Received\n\r  0     0 HTTP/1.1 200 OK\r\nSet-Cookie: sid=invented-2\r\n";
+    let cookie_jar = "ok\n# Netscape HTTP Cookie File\n# https://curl.se/docs/http-cookies.html\n\n127.0.0.1\tFALSE\t/\tFALSE\t0\tsid\tinvented-3\n#HttpOnly_127.0.0.1\tFALSE\t/\tTRUE\t0\tid\tinvented-4\n";
+    let headers_on_stderr = "HTTP/1.1 200 OK\r\nSet-Cookie: sid=invented-5\r\n\r\n";
+
+    for (stdout, stderr) in [
+        (trace_on_stdout, ""),
+        (headers_on_stdout, ""),
+        (cookie_jar, ""),
+        ("ok\n", headers_on_stderr),
+    ] {
+        let run = skim_with_stub(
+            "curl",
+            stdout,
+            stderr,
+            0,
+            &["curl", "-v", "http://127.0.0.1:9/x"],
+        );
+
+        let shown = format!("{}{}", text(&run.stdout), text(&run.stderr));
+        assert!(!shown.contains("invented-"), "{shown}");
+        assert!(shown.contains("credential value"), "{shown}");
+    }
+}
+
+#[test]
 fn curl_passthrough_gives_the_text_of_curl() {
     let dir = TempDir::new().expect("tempdir");
     common::make_stub(dir.path(), "curl", "ok\n", VERBOSE, 0);

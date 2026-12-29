@@ -40,7 +40,7 @@ Some views of cloud, network and database tools:
 | `dig` | Header lines of a `NOERROR` answer |
 | `psql` | The padding of an aligned table |
 
-`skim curl` shows the value of an `Authorization`, `Proxy-Authorization`, `Cookie` or `Set-Cookie` header as `***`, and says so on stderr. `SKIM_PASSTHROUGH=1` gives the text of curl. The dumps of `--trace` are not masked. `mysql`, `sqlite3` and `nslookup` have no view: skim does not change these commands.
+`skim curl` shows `***` for the value of the headers `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Private-Token`, `X-Auth-Token`, `X-Vault-Token` and `X-Amz-Security-Token`, and says so on stderr. `SKIM_PASSTHROUGH=1` gives the text of curl. The dumps of `--trace` are not masked. A header with another name, a URL and a body stay as they are. `mysql`, `sqlite3` and `nslookup` have no view: skim does not change these commands.
 
 ## Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`

@@ -36,10 +36,15 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     never_passthrough: false,
 };
 
-/// The headers whose value is a credential.
+/// The headers whose value is a credential: the HTTP ones, and the usual names
+/// of an API key or token.
 macro_rules! credential_headers {
     () => {
-        "(?:proxy-authorization|authorization|set-cookie|cookie)"
+        concat!(
+            "(?:proxy-authorization|authorization|set-cookie|cookie",
+            "|x-api-key|api-key|x-goog-api-key|private-token",
+            "|x-auth-token|x-vault-token|x-amz-security-token)"
+        )
     };
 }
 
@@ -79,6 +84,22 @@ static RE_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// A line of the cookie jar that `-c -` writes. The value is the last field.
+static RE_JAR_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?m)^((?:#HttpOnly_)?[^\t\r\n#]*\t(?:TRUE|FALSE)\t[^\t\r\n]*",
+        r"\t(?:TRUE|FALSE)\t\d+\t[^\t\r\n]*\t)[^\t\r\n]+"
+    ))
+    .unwrap()
+});
+
+/// The first line of a cookie jar.
+const JAR_TITLE: &str = "# Netscape HTTP Cookie File";
+
+/// The request line of the `-v` trace.
+static RE_REQUEST_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"> [A-Z]+ \S+ HTTP/\d").unwrap());
+
 static RE_STATUS_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^HTTP/[\d.]+ \d{3}").unwrap());
 
@@ -102,8 +123,12 @@ fn parse_impl(output: &CommandOutput) -> ParseResult<String> {
 /// Mask the credential values of the trace and of the response headers.
 fn mask_output(output: CommandOutput) -> CommandOutput {
     let mut count = 0;
-    let stderr = mask_trace(&output.stderr, &mut count);
+    // stderr holds no body, so a header line without a trace mark is masked
+    // too: `-D /dev/stderr` writes such lines.
+    let stderr = mask_messages(&output.stderr, &mut count);
+    let stderr = mask_jar(stderr, &mut count);
     let stdout = mask_stdout(&output.stdout, &mut count);
+    let stdout = mask_jar(stdout, &mut count);
     if count == 0 {
         return output;
     }
@@ -138,12 +163,27 @@ fn mask_trace(trace: &str, count: &mut usize) -> String {
         })
 }
 
-/// stdout holds a trace only with `--stderr -`. Else the credentials can stand
-/// only in the header blocks of `-i` and `-I`: a body stays as it is.
+/// The trace and the header lines of a text that is not a body.
+fn mask_messages(text: &str, count: &mut usize) -> String {
+    let trace = mask_trace(text, count);
+    mask(&RE_HEADER, &trace, count)
+}
+
+/// Mask the values of a cookie jar. A text without the title of a jar stays.
+fn mask_jar(mut text: String, count: &mut usize) -> String {
+    if let Some(at) = text.find(JAR_TITLE) {
+        let jar = mask(&RE_JAR_LINE, &text[at..], count);
+        text.replace_range(at.., &jar);
+    }
+    text
+}
+
+/// stdout holds the messages of curl only with `--stderr -`. Else a header can
+/// stand only in the header blocks of `-i` and `-I`: a body stays as it is.
 fn mask_stdout(stdout: &str, count: &mut usize) -> String {
-    if stdout.starts_with('*') && stdout.contains("\n> ") {
-        let trace = mask_trace(stdout, count);
-        return mask(&RE_HEADER, &trace, count);
+    // The progress meter or the request line shows that the messages are here.
+    if stdout.starts_with("  % Total") || RE_REQUEST_LINE.is_match(stdout) {
+        return mask_messages(stdout, count);
     }
     let (headers, body) = stdout.split_at(header_blocks_len(stdout));
     let mut masked = mask(&RE_HEADER, headers, count);
@@ -238,6 +278,7 @@ mod tests {
     fn a_trace_on_stdout_is_masked() {
         let text = concat!(
             "*   Trying 192.0.2.1:80...\n",
+            "> GET /x HTTP/1.1\r\n",
             "> Cookie: sid=invented-1\r\n",
             "Set-Cookie: sid=invented-2\r\n",
         );
