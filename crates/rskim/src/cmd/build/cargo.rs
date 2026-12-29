@@ -22,6 +22,7 @@ use super::{BuildParser, run_parsed_command};
 use crate::cmd::{combine_output, inject_flag_before_separator, user_has_flag};
 use crate::output::ParseResult;
 use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -200,16 +201,19 @@ fn parse_injected(output: &CommandOutput) -> ParseResult<BuildResult> {
         stderr: output.stderr.clone(),
         ..*output
     });
-    parsed.map(|result| match is_quiet_success(output) {
-        true => result.complete_if(true),
-        false => result,
+    parsed.map(|result| match lines_of_a_quiet_success(output) {
+        Some(lines) if lines.is_empty() => result.complete_if(true),
+        Some(lines) => result
+            .with_warnings(WarningChannel::Detail(lines))
+            .complete_if(true),
+        None => result,
     })
 }
 
-/// Whether the run passed and said nothing: each event of the JSON tells only a step
-/// of the build, and each line of stderr is one too. A warning is a message, so a
-/// build with a warning keeps the whole text of cargo.
-fn is_quiet_success(output: &CommandOutput) -> bool {
+/// The lines of stderr that are no step of cargo, for a run that passed and whose
+/// JSON has only steps of the build: the view shows them. A warning of the compiler
+/// is a message of the JSON, so such a build keeps the whole text of cargo.
+fn lines_of_a_quiet_success(output: &CommandOutput) -> Option<Vec<String>> {
     let mut finished = false;
     let only_steps = output.stdout.lines().all(|line| {
         if line.trim().is_empty() {
@@ -221,7 +225,13 @@ fn is_quiet_success(output: &CommandOutput) -> bool {
         });
         text_in_place_of(line).is_some_and(|text| text.is_empty())
     });
-    output.exit_code == Some(0) && finished && only_steps && only_cargo_steps(&output.stderr)
+    let quiet = output.exit_code == Some(0) && finished && only_steps;
+    quiet.then(|| {
+        lines_of_view(output.stderr.lines(), |line| match only_cargo_steps(line) {
+            true => Line::Known,
+            false => Line::Unknown,
+        })
+    })?
 }
 
 /// The output of cargo without the JSON that skim asked for.
@@ -729,7 +739,7 @@ fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
         BuildResult::new(success, warnings.total, errors, duration_ms, error_messages)
             .with_warnings(warnings.channel)
             .with_errors_in_full(errors_in_full)
-            // For a passed build, see `is_quiet_success`.
+            // For a passed build, see `lines_of_a_quiet_success`.
             .complete_if(complete && !success),
     ))
 }

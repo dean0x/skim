@@ -120,7 +120,18 @@ fn an_unknown_stderr_line_of_a_passed_build_stays() {
 
     let run = skim_with_stub("cargo", &stdout, &stderr, &["cargo", "build"]);
 
-    assert_eq!(text(&run.stderr), stderr);
+    assert_view(&run, &format!("OK warnings: 0 errors: 0\n note: {CAUSE}\n"));
+}
+
+#[test]
+fn a_passed_build_with_many_unknown_lines_keeps_the_text() {
+    let stdout = format!("{ARTIFACT}\n{BUILT}\n");
+    let stderr = format!("{CARGO_STEPS}{}", format!("note: {CAUSE}\n").repeat(11));
+
+    let run = skim_with_stub("cargo", &stdout, &stderr, &["cargo", "build"]);
+
+    assert_eq!(run.status.code(), Some(0));
+    assert!(text(&run.stderr).ends_with(&stderr), "{}", both(&run));
 }
 
 // ============================================================================
