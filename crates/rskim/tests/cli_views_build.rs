@@ -181,6 +181,15 @@ fn a_printed_line_of_a_passed_cargo_test_stays() {
 
     let run = skim_with_stub("cargo", &stdout, TEST_STEPS, &["cargo", "test"]);
 
+    assert_kept(&run, &stdout, "pass: 9 fail: 0 skip: 0\n", CAUSE);
+}
+
+#[test]
+fn a_passed_cargo_test_with_many_printed_lines_keeps_the_text() {
+    let stdout = cargo_test_stdout(&format!("{CAUSE}\n").repeat(11), 8, 0);
+
+    let run = skim_with_stub("cargo", &stdout, TEST_STEPS, &["cargo", "test"]);
+
     assert_raw(&run, &stdout, TEST_STEPS);
 }
 
@@ -244,7 +253,7 @@ fn a_slow_test_of_a_passed_nextest_run_stays() {
 
     let run = skim_with_stub("cargo", "", &report, &["cargo", "nextest", "run"]);
 
-    assert_raw(&run, "", &report);
+    assert_kept(&run, &report, "pass: 8 fail: 0 skip: 1", CAUSE);
 }
 
 #[test]
