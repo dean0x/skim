@@ -2877,6 +2877,28 @@ fn a_word_query_links_a_typescript_camel_case_call_to_an_exported_arrow_definiti
 }
 
 #[test]
+fn hits_inside_words_count_as_hits_at_the_start_of_a_word_do() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn xalpha() {\n    xbeta();\n}\n");
+    repo.write("b.rs", "// xalpha\n// xbeta\n");
+    repo.write("c.rs", "// xalpha only\n");
+
+    let run = finish(repo.skim().args(["search", "alpha beta", "--json"]));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let json = json_of(&run);
+    assert_eq!(json["files_with_all_words"], 2);
+    assert_eq!(json["total_files"], 3);
+    assert_eq!(json["total_lines"], 5);
+    let paths: Vec<&str> = json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["a.rs", "b.rs", "c.rs"]);
+}
+
+#[test]
 fn a_word_query_with_fewer_than_three_full_files_adds_files_with_fewer_words() {
     let repo = SearchRepo::new();
     repo.write("src/a.rs", "alpha beta gamma\n");

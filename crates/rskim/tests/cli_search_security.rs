@@ -70,6 +70,22 @@ fn a_search_budget_bounds_work_on_a_large_one_line_match() {
     assert!(budget_tokens(&run.stdout) <= 120);
 }
 
+/// Each hit inside a word sends the word-part check on to the next one.
+#[test]
+fn a_line_of_hits_inside_words_is_searched_within_the_time_limit() {
+    for end in ["", " aa"] {
+        let repo = SearchRepo::new();
+        // One hit at each byte after the first letter, all of them refused.
+        repo.write(
+            "a.rs",
+            format!("x{}{end}\n", "a".repeat(5 * 1024 * 1024 - 8)),
+        );
+        let run = bounded_search(&repo, &["aa zz"]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stdout.contains("total: 1 line"), "{end:?}");
+    }
+}
+
 #[test]
 fn source_lines_do_not_set_the_body_list_or_its_counts() {
     let repo = SearchRepo::new();
