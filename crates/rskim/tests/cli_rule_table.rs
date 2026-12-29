@@ -401,7 +401,8 @@ fn hook_requires_an_explicit_parsed_lint_subcommand() {
         (true, "biome format src"),
         (true, "biome ci src"),
         (true, "npx biome ci src"),
-        (true, "dprint check src"),
+        // skim has no view of the text of dprint.
+        (false, "dprint check src"),
     ] {
         let answer = rig.hook(&command.split_ascii_whitespace().collect::<Vec<_>>());
         if answer.is_some() != accept {

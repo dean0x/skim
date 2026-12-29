@@ -1261,11 +1261,17 @@ fn test_rewrite_pnpm_outdated() {
 
 #[test]
 fn test_rewrite_pip_list() {
+    // Only the table of outdated packages has a view.
     skim_cmd()
         .args(["rewrite", "pip", "list"])
         .assert()
+        .code(1)
+        .stdout("");
+    skim_cmd()
+        .args(["rewrite", "pip", "list", "--outdated"])
+        .assert()
         .success()
-        .stdout(predicate::str::contains("skim pip list"));
+        .stdout(predicate::str::contains("skim pip list --outdated"));
 }
 
 #[test]
@@ -1577,11 +1583,12 @@ fn test_rewrite_black_diff_skipped() {
 
 #[test]
 fn test_rewrite_gofmt_l() {
+    // The list of files has no shorter view.
     skim_cmd()
         .args(["rewrite", "gofmt", "-l", "./..."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim gofmt -l ./..."));
+        .code(1)
+        .stdout("");
 }
 
 #[test]
@@ -1646,11 +1653,12 @@ fn test_rewrite_npx_biome_check() {
 
 #[test]
 fn test_rewrite_dprint_check() {
+    // The text of dprint has no shorter view.
     skim_cmd()
         .args(["rewrite", "dprint", "check"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim dprint"));
+        .code(1)
+        .stdout("");
 }
 
 #[test]
