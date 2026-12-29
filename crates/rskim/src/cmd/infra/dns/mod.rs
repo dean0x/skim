@@ -1,3 +1,3 @@
-pub(crate) mod nslookup;
+pub(crate) mod dig;
 
-pub(crate) use nslookup::{run_dig, run_nslookup};
+pub(crate) use dig::run_dig;

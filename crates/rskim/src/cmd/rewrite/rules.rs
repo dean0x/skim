@@ -1004,7 +1004,7 @@ const PKG_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// INFRA rules (28)
+// INFRA rules (27)
 // ============================================================================
 
 /// Docker global value-consuming flags used by all seven docker rules.
@@ -1285,16 +1285,6 @@ const INFRA_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
-    // nslookup
-    RewriteRule {
-        prefix: &["nslookup"],
-        rewrite_to: &["skim", "nslookup"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Infra,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
     // docker compose (3-token prefix first — must precede 2-token docker rules)
     //
     // DESIGN NOTE: 3-token prefix rules listed first so `docker compose ps`
@@ -1434,7 +1424,7 @@ const INFRA_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// DB rules (3)
+// DB rules (1)
 // ============================================================================
 
 const DB_RULES: &[RewriteRule] = &[
@@ -1454,42 +1444,6 @@ const DB_RULES: &[RewriteRule] = &[
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
         require_flag: &["-c", "--command"],
-    },
-    // mysql: rewrite `mysql ... -e "..."` → `skim mysql ... -e "..."`
-    //
-    // DESIGN NOTE (Fix 4): Prefix broadened from `["mysql", "-e"]` to just
-    // `["mysql"]` so that `mysql -h host -u user -e "SELECT 1"` is captured.
-    // The `require_flag` guard ensures the rewrite only fires when `-e` or
-    // `--execute` is present.
-    RewriteRule {
-        prefix: &["mysql"],
-        rewrite_to: &["skim", "mysql"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Db,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &["-e", "--execute"],
-    },
-    // sqlite3: rewrite `sqlite3 db.sqlite "..."` → `skim sqlite3 db.sqlite "..."`
-    //
-    // Single-token prefix (just `sqlite3`) is intentional and safe for agent
-    // contexts.  Unlike psql (requires `-c`) and mysql (requires `-e`), sqlite3
-    // has no mandatory batch-mode flag: it enters batch mode simply when stdin
-    // is not a TTY.  In agent contexts (Claude Code, Cursor, Codex, etc.) the
-    // hook always runs with piped stdin — sqlite3 reads EOF immediately and exits
-    // without prompting.  This means `sqlite3 mydb.sqlite` through the rewrite
-    // hook is non-interactive even with only a db-file argument.
-    //
-    // Explicit `-interactive` flag is still excluded as a defensive guard for
-    // any invocation that forces interactive mode regardless of stdin state.
-    RewriteRule {
-        prefix: &["sqlite3"],
-        rewrite_to: &["skim", "sqlite3"],
-        skip_if_flag_prefix: &["-interactive"],
-        category: RewriteCategory::Db,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
     },
 ];
 
@@ -1840,7 +1794,7 @@ mod tests {
     }
 
     /// Expected number of rows across all category arrays.
-    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 30 + 14 + 28 + 3 + 11;
+    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 30 + 14 + 27 + 1 + 11;
 
     #[test]
     fn test_rule_count_matches_expected() {
@@ -1869,13 +1823,13 @@ mod tests {
         "gh release list", "gh release view", "gh run list", "gh run view", "gh run watch",
         "git log", "git show", "git status", "go test", "gofmt", "gofmt -d", "gofmt -l",
         "golangci-lint run", "gradle", "gradlew", "jest", "kubectl describe", "kubectl get",
-        "kubectl logs", "make", "mvn", "mvnw", "mypy", "mysql", "npm audit", "npm list",
+        "kubectl logs", "make", "mvn", "mvnw", "mypy", "npm audit", "npm list",
         "npm ls", "npm outdated", "npm run", "npm run-script", "npm t", "npm test", "npx biome",
         "npx biome check", "npx biome format", "npx biome lint", "npx eslint", "npx oxlint",
-        "npx prettier --check", "npx tsc", "nslookup", "oxlint", "pip check", "pip list",
+        "npx prettier --check", "npx tsc", "oxlint", "pip check", "pip list",
         "playwright test", "pnpm audit", "pnpm outdated", "prettier --check", "printenv", "ps",
         "psql", "pytest", "rubocop", "ruff check", "ruff format --check", "rustfmt --check",
-        "sqlite3", "swift test", "swiftlint", "terraform plan", "tree", "tsc", "vitest",
+        "swift test", "swiftlint", "terraform plan", "tree", "tsc", "vitest",
         "yarn audit", "yarn outdated",
     ];
 

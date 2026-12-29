@@ -18,8 +18,8 @@ In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed
 | Package managers | `npm`, `pnpm`, `yarn`, `pip`, `cargo audit` |
 | Git | `git status`, `git log`, `git diff`, `git show` |
 | Files | `ls`, `tree`, `find`, `grep`, `rg` |
-| Infrastructure | `gh`, `docker`, `kubectl`, `terraform`, `aws`, `curl`, `wget`, `dig`, `nslookup` |
-| Databases | `psql`, `mysql`, `sqlite3` |
+| Infrastructure | `gh`, `docker`, `kubectl`, `terraform`, `aws`, `curl`, `wget`, `dig` |
+| Databases | `psql` |
 | Logs | `skim log` reads JSON or plain text from stdin, joins repeated lines, removes debug lines and shortens stack traces |
 
 If skim cannot make the output shorter, it prints the output of the tool. For the raw output of one command, set `SKIM_PASSTHROUGH=1`:
@@ -29,6 +29,18 @@ SKIM_PASSTHROUGH=1 skim cargo test
 ```
 
 `env` and `printenv` keep their credential redaction with this setting.
+
+Some views of cloud, network and database tools:
+
+| Command | What the view leaves out |
+|---|---|
+| `terraform plan`, `terraform apply` | Progress lines and the legend of the action symbols |
+| `aws`, `curl` with a JSON answer | The whitespace between the JSON tokens |
+| `wget` | The dot progress lines of a run that passed |
+| `dig` | Header lines of a `NOERROR` answer |
+| `psql` | The padding of an aligned table |
+
+`skim curl` shows the value of an `Authorization`, `Proxy-Authorization`, `Cookie` or `Set-Cookie` header as `***`, and says so on stderr. `SKIM_PASSTHROUGH=1` gives the text of curl. The dumps of `--trace` are not masked. `mysql`, `sqlite3` and `nslookup` have no view: skim does not change these commands.
 
 ## Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`

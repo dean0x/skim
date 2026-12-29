@@ -2471,22 +2471,22 @@ fn test_rewrite_psql_c() {
         .stdout(predicate::str::contains("skim psql -c"));
 }
 
+/// mysql and sqlite3 have no view, so no command of them changes.
 #[test]
-fn test_rewrite_mysql_e() {
-    skim_cmd()
-        .args(["rewrite", "mysql", "-e", "SELECT 1"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim mysql -e"));
-}
-
-#[test]
-fn test_rewrite_sqlite3() {
-    skim_cmd()
-        .args(["rewrite", "sqlite3", "test.db", "SELECT 1"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim sqlite3"));
+fn test_rewrite_mysql_and_sqlite3_do_not_fire() {
+    for command in [
+        &["mysql", "-e", "SELECT 1"][..],
+        &["mysql", "-h", "localhost", "-u", "user", "-e", "SELECT 1"],
+        &["sqlite3", "test.db", "SELECT 1"],
+        &["sqlite3", "mydb.sqlite"],
+    ] {
+        skim_cmd()
+            .arg("rewrite")
+            .args(command)
+            .assert()
+            .failure()
+            .stdout("");
+    }
 }
 
 #[test]
@@ -2499,47 +2499,8 @@ fn test_rewrite_psql_bare_no_rewrite() {
         .stdout(predicate::str::contains("\"match\":false"));
 }
 
-#[test]
-fn test_rewrite_mysql_bare_no_rewrite() {
-    // Bare `mysql` without -e has no rule → no rewrite (batch-mode-only safety)
-    skim_cmd()
-        .args(["rewrite", "--suggest", "mysql"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_sqlite3_bare_with_db_file_rewrites() {
-    // `sqlite3 mydb.sqlite` (db-file only, no SQL) IS rewritten. This is safe
-    // in agent contexts because the hook runs with piped stdin: sqlite3 reads
-    // EOF immediately and exits without entering interactive mode.
-    skim_cmd()
-        .args(["rewrite", "--suggest", "sqlite3", "mydb.sqlite"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":true"));
-}
-
-#[test]
-fn test_rewrite_sqlite3_interactive_flag_skipped() {
-    // `-interactive` forces interactive mode regardless of stdin state — skip
-    // rewrite to avoid hanging in non-TTY contexts.
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "sqlite3",
-            "mydb.sqlite",
-            "-interactive",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
 // ============================================================================
-// Fix 4: psql/mysql require_flag — broadened prefix + require_flag guard
+// Fix 4: psql require_flag — broadened prefix + require_flag guard
 // ============================================================================
 
 #[test]
@@ -2596,44 +2557,6 @@ fn test_rewrite_psql_long_command_flag_rewrites() {
         .assert()
         .success()
         .stdout(predicate::str::contains("\"match\":true"));
-}
-
-#[test]
-fn test_rewrite_mysql_with_host_and_e_rewrites() {
-    // `mysql -h localhost -u user -e "SELECT 1"` — broadened prefix fires.
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "mysql",
-            "-h",
-            "localhost",
-            "-u",
-            "user",
-            "-e",
-            "SELECT 1",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":true"));
-}
-
-#[test]
-fn test_rewrite_mysql_no_e_flag_no_rewrite() {
-    // `mysql -h localhost -u user` — no -e means interactive mode → NO rewrite.
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "mysql",
-            "-h",
-            "localhost",
-            "-u",
-            "user",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
 }
 
 // ============================================================================
@@ -2752,13 +2675,14 @@ fn test_rewrite_dig_json_skipped() {
         .failure(); // No match = exit 1
 }
 
+/// nslookup has no view, so no command of it changes.
 #[test]
-fn test_rewrite_nslookup_fires() {
+fn test_rewrite_nslookup_does_not_fire() {
     skim_cmd()
         .args(["rewrite", "nslookup", "example.com"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim nslookup"));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================

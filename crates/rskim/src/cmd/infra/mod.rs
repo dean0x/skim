@@ -71,7 +71,8 @@ pub(crate) fn run(
         "docker" => docker::run(tool_args, &ctx),
         "gh" => gh::run(tool_args, &ctx),
         "kubectl" => kubectl::run(tool_args, &ctx),
-        "nslookup" => dns::run_nslookup(tool_args, &ctx),
+        // The text of nslookup has no line that a view can leave out.
+        "nslookup" => super::run_without_view("nslookup", tool_args),
         "terraform" => terraform::run(tool_args, &ctx),
         "wget" => wget::run(tool_args, &ctx),
         _ => {

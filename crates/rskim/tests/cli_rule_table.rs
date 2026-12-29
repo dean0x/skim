@@ -239,7 +239,6 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ["playwright", ..] => &[&["--reporter=json"]],
         ["pytest", ..] => &[&["--tb=short"]],
         ["ruff", ..] => &[&["--output-format", "json"]],
-        ["sqlite3", ..] => &[&["-header"], &["-separator", "|"]],
         ["tree", ..] => &[&["--charset=ascii"]],
         _ => &[],
     }
