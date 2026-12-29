@@ -90,6 +90,7 @@ fn scan_of(mut files: Vec<FileScan>) -> ScanOutput {
     ScanOutput {
         link_only: Vec::new(),
         counted_words: false,
+        counted_unread_blocks: false,
         budget_definitions: Default::default(),
         files,
         searched_files: 364,

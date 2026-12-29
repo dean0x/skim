@@ -234,6 +234,14 @@ pub(super) struct ScanQuery {
     pub(super) identifier: bool,
 }
 
+impl ScanQuery {
+    /// Only a bare name has a whole-name test for the text of a macro block
+    /// that skim did not read.
+    fn counts_unread_blocks(&self) -> bool {
+        matches!(self.plan, QueryPlan::Pattern(_)) && self.identifier
+    }
+}
+
 /// New matches cannot spend the parse budget for exact files.
 pub(super) const COUNTED_PARSE_FILES: usize = 10;
 /// Bound the cost of labelling new matches independently of the exact files.
@@ -570,6 +578,8 @@ pub(super) struct ScanOutput {
     /// Exact matches with no counted hit. Only name links can use these files.
     pub(super) link_only: Vec<FileScan>,
     pub(super) counted_words: bool,
+    /// The scan counted unread macro blocks, so a count of 0 is a fact.
+    pub(super) counted_unread_blocks: bool,
     /// Files read and admitted.
     pub(super) searched_files: u64,
     pub(super) left_out: LeftOutCounts,
@@ -1228,6 +1238,7 @@ impl Counted<'_> {
             files,
             link_only: Vec::new(),
             counted_words: matches!(self.config.query.plan, QueryPlan::Counted(_)),
+            counted_unread_blocks: false,
             searched_files: self.searched_files,
             left_out: self.left_out,
             cost: Cost {
@@ -1378,6 +1389,7 @@ impl Counted<'_> {
             files,
             link_only,
             counted_words: matches!(self.config.query.plan, QueryPlan::Counted(_)),
+            counted_unread_blocks: self.config.query.counts_unread_blocks(),
             searched_files: self.searched_files,
             left_out: self.left_out,
             cost,
@@ -1633,7 +1645,7 @@ fn phase_b_file(
     file.markdown_sections_not_shown = markdown_sections_not_shown;
     if let (QueryPlan::Pattern(matcher), Labelling::Labelled(labels)) =
         (&config.query.plan, &labelling)
-        && config.query.identifier
+        && config.query.counts_unread_blocks()
     {
         file.macro_blocks_not_read = labels.macro_blocks_not_read(&text, |block| {
             block.lines().any(|line| {

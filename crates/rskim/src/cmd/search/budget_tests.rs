@@ -29,6 +29,7 @@ fn scan(lines: &[&str]) -> ScanOutput {
     let mut scan = ScanOutput {
         link_only: Vec::new(),
         counted_words: false,
+        counted_unread_blocks: false,
         budget_definitions: Default::default(),
         files: Vec::new(),
         searched_files: 1,

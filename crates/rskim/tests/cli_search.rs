@@ -1965,6 +1965,31 @@ fn a_rejected_macro_block_reports_a_singular_definition_miss() {
 }
 
 #[test]
+fn only_a_bare_name_states_a_count_of_unread_macro_blocks() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/lib.rs",
+        "bitflags! { pub struct Flags: u32 { const ALPHA = 1; } }\n",
+    );
+    repo.track_all();
+
+    let json = json_of(&repo.search(&["Flags", "--json"]));
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 1);
+    for args in [
+        &["Flags ALPHA", "--json"][..],
+        &["-E", "Flags", "--json"],
+        &["u32 {", "--json"],
+    ] {
+        let json = json_of(&repo.search(args));
+        let definitions = json["definitions"].as_object().unwrap();
+        assert!(
+            !definitions.contains_key("macro_blocks_not_read"),
+            "{args:?}: {json}"
+        );
+    }
+}
+
+#[test]
 fn an_unread_macro_block_does_not_suppress_a_known_definition_body() {
     let repo = SearchRepo::new();
     repo.write("src/known.rs", "fn needle() {\n    println!(\"hi\");\n}\n");

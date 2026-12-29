@@ -2220,12 +2220,18 @@ fn definitions_json(
             sites.push(Value::Object(site));
         }
     }
-    json!({
-        "count": count,
-        "at_least": scan.parse.unlabelled_files > 0,
-        "macro_blocks_not_read": UnreadMacroBlocks::count(scan).blocks,
-        "sites": sites,
-    })
+    let mut definitions = Map::new();
+    definitions.insert("count".to_owned(), json!(count));
+    definitions.insert(
+        "at_least".to_owned(),
+        json!(scan.parse.unlabelled_files > 0),
+    );
+    if scan.counted_unread_blocks {
+        let blocks = UnreadMacroBlocks::count(scan).blocks;
+        definitions.insert("macro_blocks_not_read".to_owned(), json!(blocks));
+    }
+    definitions.insert("sites".to_owned(), Value::Array(sites));
+    Value::Object(definitions)
 }
 
 /// Paths use the same lossy-path marker on both ends of a pointer. Names
