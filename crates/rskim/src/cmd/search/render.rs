@@ -76,11 +76,11 @@ const NARROW_REMEDY: &str = "or narrow the pattern";
 /// The remedy of the stderr marker for context lines the context cap left out.
 const CONTEXT_REMEDY: &str = "use a smaller -C, or narrow the pattern";
 
-/// Sections of the default labelled view, in output order.
 /// Macro names the notice about macro blocks gives. The number of names comes
 /// from the files, so the notice counts the rest.
 const MAX_MACROS_SHOWN: usize = 10;
 
+/// Sections of the default labelled view, in output order.
 const DEFAULT_SECTIONS: [Role; 3] = [Role::Call, Role::Ref, Role::Unlabelled];
 
 /// Sections of the `--all` labelled view, in output order.
