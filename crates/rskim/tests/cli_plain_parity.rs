@@ -775,11 +775,13 @@ fn a_clean_ruff_check_prints_no_json() {
     tools.stub("ruff", "json", ("[]", ""), ("All checks passed!\n", ""), 0);
 
     let run = tools.skim(&["ruff", "check", "."]);
-    assert_eq!(run.stdout, "ruff OK 0 issues\n");
-    assert_not_longer(&run, &tools.plain(&["ruff", "check", "."]));
+    assert_eq!(outcome(&run), ("All checks passed!\n", "", 0));
 
     let asked = tools.skim(&["ruff", "check", "--output-format", "json", "."]);
     assert_eq!(asked.stdout, "[]");
+
+    let data = tools.skim(&["ruff", "check", ".", "--json"]);
+    assert!(data.stdout.contains(r#""errors":0"#), "{}", data.stdout);
 }
 
 #[test]
@@ -788,7 +790,7 @@ fn a_failed_linter_without_an_issue_prints_no_json() {
     let cause = "ruff failed: bad config\n";
     // 1 is the code of ruff for findings, and 2 the one for a bad config file.
     for code in [1, 2] {
-        tools.stub("ruff", "json", ("[]", cause), ("", ""), code);
+        tools.stub("ruff", "json", ("[]", cause), ("", cause), code);
 
         let run = tools.skim(&["ruff", "check", "."]);
         assert_eq!(run.code, Some(code));
@@ -817,9 +819,7 @@ fn a_linter_shows_the_warnings_of_its_stderr() {
 
     let run = tools.skim(&["ruff", "check", "."]);
 
-    assert_eq!(run.stdout, "ruff OK 0 issues\n");
-    assert_eq!(run.stderr, warning);
-    assert_not_longer(&run, &tools.plain(&["ruff", "check", "."]));
+    assert_eq!(outcome(&run), ("All checks passed!\n", warning, 0));
 }
 
 // ============================================================================
@@ -847,7 +847,6 @@ fn a_linter_run_that_passes_shows_its_count_and_no_json() {
     let convention = r#"{"files":[{"path":"a.rb","offenses":[{"cop_name":"Style/StringLiterals","severity":"convention","message":"Prefer single quotes.","location":{"start_line":3}}]}],"summary":{"offense_count":1}}"#;
     let cases: &[(&[&str], &str, &str)] = &[
         (&["oxlint", "."], "[]", "oxlint OK 0 issues\n"),
-        (&["swiftlint"], "[\n\n]", "swiftlint OK 0 issues\n"),
         (
             &["rubocop"],
             r#"{"files":[{"path":"a.rb","offenses":[]}],"summary":{"offense_count":0}}"#,
@@ -862,6 +861,17 @@ fn a_linter_run_that_passes_shows_its_count_and_no_json() {
     for (argv, stdout, view) in cases {
         assert_shows(argv, (stdout, ""), (view, ""));
     }
+
+    // SwiftLint writes its progress to stderr, and the view stands for it.
+    let progress = "Linting Swift files in current working directory\nLinting 'a.swift' (1/1)\n\
+                    Done linting! Found 0 violations, 0 serious in 1 file.\n";
+    assert_shows(
+        &["swiftlint"],
+        ("", progress),
+        ("swiftlint OK 0 issues\n", ""),
+    );
+    let empty = ("[\n\n]", "");
+    assert_shows(&["swiftlint", "--reporter", "json"], empty, empty);
 }
 
 const ESLINT_CLEAN: &str =
@@ -926,14 +936,14 @@ fn a_silent_linter_run_shows_the_stderr_of_the_tool_as_it_is() {
 #[test]
 fn a_failed_linter_with_an_empty_report_is_not_silent() {
     for (argv, report) in [
-        (["eslint", "a.js"], ESLINT_CLEAN),
-        (["golangci-lint", "run"], GOLANGCI_CLEAN),
+        (&["eslint", "--format", "json", "a.js"][..], ESLINT_CLEAN),
+        (&["golangci-lint", "run"], GOLANGCI_CLEAN),
     ] {
         for error in ["", "a plugin did not load\n"] {
             let tools = Tools::new();
-            tools.stub(argv[0], "json", (report, error), ("", ""), 1);
+            tools.stub(argv[0], "json", (report, error), ("", error), 1);
 
-            let run = tools.skim(&argv);
+            let run = tools.skim(argv);
 
             assert_eq!(run.code, Some(1), "{argv:?}");
             assert_eq!(
@@ -942,6 +952,15 @@ fn a_failed_linter_with_an_empty_report_is_not_silent() {
             );
         }
     }
+
+    // As typed, ESLint has no report. Its reason shows, and no view says that it passed.
+    let error = "a plugin did not load\n";
+    let tools = Tools::new();
+    tools.stub("eslint", "json", (ESLINT_CLEAN, error), ("", error), 1);
+    assert_eq!(outcome(&tools.skim(&["eslint", "a.js"])), ("", error, 1));
+    let data = tools.skim(&["eslint", "a.js", "--json"]);
+    assert!(!data.stdout.contains(r#""errors":0"#), "{}", data.stdout);
+    assert!(data.stderr.ends_with(error), "{}", data.stderr);
 }
 
 /// The caller sees a line for a report that the caller asked for: typed, or in the
@@ -2405,7 +2424,7 @@ fn the_note_about_the_json_reporter_stays_for_a_caller_who_asked_for_json() {
 }
 
 // ============================================================================
-// Failed runs of the linters with JSON that skim added: a summary or a list
+// Failed runs of the linters: a summary, a list, or the text of the tool
 // ============================================================================
 
 /// One finding. The functions below make the report of each linter from it.
@@ -2792,11 +2811,46 @@ fn a_rare_golangci_lint_run_is_at_most_10_percent_longer_than_the_plain_command(
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// The JSON report that the caller asked for has a view with the place, the message and the
+/// rule of each finding. The text of ESLint shows as it is, because a view of findings that
+/// are not the same is not clearly shorter.
+#[test]
+fn an_eslint_run_has_each_finding_with_its_place_message_and_rule() {
+    let eslint = &LINTERS[0];
+    let mut findings = findings(eslint, 20, true, false, LONG_PATH);
+    let second = LONG_PATH.replace("a.ts", "b.ts");
+    for finding in &mut findings[15..] {
+        finding.file = second.clone();
+    }
+    let answer = eslint_answer(&findings, false);
+
+    let plain = run_answer(&eslint.argv, &answer, 1);
+    assert_eq!(outcome(&plain), (answer.plain.0.as_str(), "", 1));
+
+    let mut view = String::from("eslint 20 errors, 0 warnings\n");
+    for (index, f) in findings.iter().enumerate() {
+        if index == 0 || index == 15 {
+            view += &format!("{}\n", f.file);
+        }
+        view += &format!(" {}:5 {} [{}]\n", f.line, f.message, f.rule);
+    }
+    let asked = run_answer(&ESLINT_JSON, &answer, 1);
+    assert_eq!(outcome(&asked), (view.as_str(), "", 1));
+}
+
+/// ESLint with the JSON report that the caller asked for.
+const ESLINT_JSON: [&str; 4] = ["eslint", "--format", "json", "src"];
+
+/// The linters with a list by file. The view of ESLint is another one.
+fn linters_with_a_list() -> &'static [Linter] {
+    &LINTERS[1..]
+}
+
 /// The list names the file one time for each run of findings in it, and has the place,
 /// the message and the rule of each finding.
 #[test]
 fn the_list_has_each_finding_with_its_place_message_and_rule() {
-    for linter in &LINTERS {
+    for linter in linters_with_a_list() {
         let mut findings = findings(linter, 20, true, false, LONG_PATH);
         for finding in &mut findings[15..] {
             finding.file = LONG_PATH.replace("a.ts", "b.ts");
@@ -2842,22 +2896,27 @@ fn answer_error(answer: &Answer) -> usize {
     }
 }
 
-/// The plain text of ESLint tells how many findings `--fix` can change.
+/// The plain text of ESLint tells how many findings `--fix` can change. The view of a JSON
+/// report does not.
 #[test]
 fn an_eslint_list_without_the_fixable_findings_gets_the_hint() {
     let eslint = &LINTERS[0];
     let answer = eslint_answer(&findings(eslint, 3, true, false, LONG_PATH), true);
-    let run = run_answer(&eslint.argv, &answer, 1);
-    let mut view = format!("{LONG_PATH}\n");
+    let plain = run_answer(&eslint.argv, &answer, 1);
+    assert_eq!(outcome(&plain), (answer.plain.0.as_str(), "", 1));
+
+    let run = run_answer(&ESLINT_JSON, &answer, 1);
+    let mut view = format!("eslint 3 errors, 0 warnings\n{LONG_PATH}\n");
     for (line, rule) in [(3, "no-rule-0"), (4, "no-rule-1"), (5, "no-rule-2")] {
-        view += &format!(" {line}:5 error: {} [{rule}]\n", eslint.message);
+        view += &format!(" {line}:5 {} [{rule}]\n", eslint.message);
     }
     let hint = format!("[skim] compressed output (exit 1). {HINT}");
     assert_eq!(outcome(&run), (view.as_str(), hint.as_str(), 1));
 }
 
 /// A message and a file name with control characters. The JSON text has no real control
-/// character, so they are there only after skim reads it.
+/// character, so they are there only after skim reads it. For ESLint, ruff and SwiftLint see
+/// `a_json_report_never_moves_the_cursor_or_starts_a_line` in `cli_views_lint.rs`.
 #[test]
 fn a_report_never_moves_the_cursor_or_starts_a_line() {
     let odd_message = "x\u{1b}[2K\ry\nSECOND";
@@ -2874,7 +2933,7 @@ fn a_report_never_moves_the_cursor_or_starts_a_line() {
             })
             .collect()
     };
-    for linter in &LINTERS {
+    for linter in linters_with_a_list() {
         let tool = linter.argv[0];
         for (count, is_list) in [(1, true), (30, false)] {
             let answer = (linter.answer)(&odd_findings(linter, count));
@@ -2960,7 +3019,7 @@ fn a_file_that_does_not_parse_shows_with_its_message() {
     let bad = r#"{"filePath":"/w/bad.js","messages":[{"ruleId":null,"fatal":true,"severity":2,"message":"Parsing error: Unexpected token ;","line":1,"column":9,"nodeType":null}],"suppressedMessages":[],"errorCount":1,"fatalErrorCount":1,"warningCount":0,"fixableErrorCount":0,"fixableWarningCount":0,"source":"let x = ;\n","usedDeprecatedRules":[]}"#;
     let normal = r#"{"filePath":"/w/other.js","messages":[{"ruleId":"no-var","severity":2,"message":"Unexpected var, use let or const instead.","line":4,"column":1,"nodeType":"VariableDeclaration"}],"suppressedMessages":[],"errorCount":1,"fatalErrorCount":0,"warningCount":0,"fixableErrorCount":0,"fixableWarningCount":0,"source":"var y;\n","usedDeprecatedRules":[]}"#;
     let error_line = "/w/bad.js\n  1:9  error  Parsing error: Unexpected token ;\n\n";
-    let view = "/w/bad.js\n 1:9 error: Parsing error: Unexpected token ;\n";
+    let view = "/w/bad.js\n 1:9 Parsing error: Unexpected token ;\n";
     let answer = |json: String, plain: String| Answer {
         json: (json, String::new()),
         plain: (plain, String::new()),
@@ -2971,7 +3030,7 @@ fn a_file_that_does_not_parse_shows_with_its_message() {
                 format!("[{bad},{clean}]"),
                 format!("\n{error_line}\u{2716} 1 problem (1 error, 0 warnings)\n\n"),
             ),
-            view.to_string(),
+            format!("eslint 1 errors, 0 warnings\n{view}"),
         ),
         (
             answer(
@@ -2982,13 +3041,17 @@ fn a_file_that_does_not_parse_shows_with_its_message() {
                 ),
             ),
             format!(
-                "{view}/w/other.js\n 4:1 error: Unexpected var, use let or const instead. [no-var]\n"
+                "eslint 2 errors, 0 warnings\n{view}/w/other.js\n \
+                 4:1 Unexpected var, use let or const instead. [no-var]\n"
             ),
         ),
     ] {
+        // The text of ESLint is as short as a view.
         let run = run_answer(&["eslint", "."], &answer, 1);
+        assert_eq!(outcome(&run), (answer.plain.0.as_str(), "", 1));
+
+        let run = run_answer(&ESLINT_JSON, &answer, 1);
         assert_eq!(outcome(&run), (view.as_str(), "", 1));
-        assert!(run.bytes() <= answer.plain.0.len());
     }
 
     let answer = Answer {
@@ -3017,8 +3080,8 @@ fn a_file_that_does_not_parse_shows_with_its_message() {
     assert_eq!(parse["messages"][0], name);
 }
 
-/// ESLint gives other findings no rule too, and an error about a rule the name of that
-/// rule. The JSON report shows then.
+/// ESLint gives other findings no rule too, and a finding can have no message. The JSON
+/// report that the caller asked for shows then.
 #[test]
 fn an_eslint_finding_that_no_text_form_tells_gives_the_json_report() {
     let report = |message: &str| {
@@ -3031,15 +3094,34 @@ fn an_eslint_finding_that_no_text_form_tells_gives_the_json_report() {
         r#"{"ruleId":null,"fatal":false,"severity":2,"message":"m","line":1,"column":1}"#,
         r#"{"ruleId":null,"fatal":true,"severity":2,"message":" ","line":1,"column":1}"#,
         r#"{"fatal":true,"severity":2,"line":1,"column":1}"#,
-        r#"{"ruleId":"semi","severity":2,"message":"Definition for rule 'semi' was not found.","line":1,"column":1}"#,
     ] {
         let answer = Answer {
             json: (report(message), String::new()),
             plain: (String::new(), String::new()),
         };
-        let run = run_answer(&["eslint", "."], &answer, 1);
+        let run = run_answer(&ESLINT_JSON, &answer, 1);
         assert_eq!(run.all().trim_end(), answer.json.0);
     }
+
+    // An error about a rule has the name of that rule. Its message tells what is wrong.
+    let message = "Definition for rule 'semi' was not found";
+    let about_a_rule =
+        format!(r#"{{"ruleId":"semi","severity":2,"message":"{message}.","line":1,"column":1}}"#);
+    let answer = Answer {
+        json: (report(&about_a_rule), String::new()),
+        plain: (
+            format!(
+                "\n/w/a.js\n  1:1  error  {message}  semi\n\n\
+                 \u{2716} 1 problem (1 error, 0 warnings)\n\n"
+            ),
+            String::new(),
+        ),
+    };
+    let run = run_answer(&ESLINT_JSON, &answer, 1);
+    let view = format!("eslint 1 errors, 0 warnings\n/w/a.js\n 1:1 {message}. [semi]\n");
+    assert_eq!(outcome(&run), (view.as_str(), "", 1));
+    let run = run_answer(&["eslint", "src"], &answer, 1);
+    assert_eq!(outcome(&run), (answer.plain.0.as_str(), "", 1));
 }
 
 /// With these options the plain text has columns or source lines, and the list has not.

@@ -1,0 +1,422 @@
+E711 Comparison to `None` should be `cond is None`
+ --> src/api/buffer_9.py:2:17
+  |
+1 | def h_items38(x):
+2 |     return x == None
+  |                 ^^^^
+  |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+ --> src/api/buffer_9.py:5:7
+  |
+5 | print(f'handler39')
+  |       ^^^^^^^^^^^^
+  |
+help: Remove extraneous `f` prefix
+
+F401 [*] `buffer40` imported but unused
+ --> src/api/buffer_9.py:9:12
+  |
+8 | def g_buffer40():
+9 |     import buffer40
+  |            ^^^^^^^^
+  |
+help: Remove unused import: `buffer40`
+
+F841 Local variable `config41` is assigned to but never used
+  --> src/api/buffer_9.py:13:5
+   |
+12 | def f_config41():
+13 |     config41 = 1
+   |     ^^^^^^^^
+   |
+help: Remove assignment to unused variable `config41`
+
+F841 Local variable `result26` is assigned to but never used
+ --> src/api/handler_6.py:2:5
+  |
+1 | def f_result26():
+2 |     result26 = 1
+  |     ^^^^^^^^
+  |
+help: Remove assignment to unused variable `result26`
+
+F821 Undefined name `undefined_client27`
+ --> src/api/handler_6.py:5:7
+  |
+5 | print(undefined_client27)
+  |       ^^^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+ --> src/api/handler_6.py:9:17
+  |
+8 | def h_total28(x):
+9 |     return x == None
+  |                 ^^^^
+  |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+  --> src/api/handler_6.py:12:7
+   |
+12 | print(f'items29')
+   |       ^^^^^^^^^^
+   |
+help: Remove extraneous `f` prefix
+
+F541 [*] f-string without any placeholders
+ --> src/api/items_3.py:1:7
+  |
+1 | print(f'index14')
+  |       ^^^^^^^^^^
+  |
+help: Remove extraneous `f` prefix
+
+F401 [*] `token15` imported but unused
+ --> src/api/items_3.py:5:12
+  |
+4 | def g_token15():
+5 |     import token15
+  |            ^^^^^^^
+  |
+help: Remove unused import: `token15`
+
+F841 Local variable `user16` is assigned to but never used
+ --> src/api/items_3.py:9:5
+  |
+8 | def f_user16():
+9 |     user16 = 1
+  |     ^^^^^^
+  |
+help: Remove assignment to unused variable `user16`
+
+F821 Undefined name `undefined_result17`
+  --> src/api/items_3.py:12:7
+   |
+12 | print(undefined_result17)
+   |       ^^^^^^^^^^^^^^^^^^
+   |
+
+F401 [*] `total0` imported but unused
+ --> src/api/total_0.py:2:12
+  |
+1 | def g_total0():
+2 |     import total0
+  |            ^^^^^^
+  |
+help: Remove unused import: `total0`
+
+F841 Local variable `items1` is assigned to but never used
+ --> src/api/total_0.py:6:5
+  |
+5 | def f_items1():
+6 |     items1 = 1
+  |     ^^^^^^
+  |
+help: Remove assignment to unused variable `items1`
+
+F821 Undefined name `undefined_handler2`
+ --> src/api/total_0.py:9:7
+  |
+9 | print(undefined_handler2)
+  |       ^^^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+  --> src/api/total_0.py:13:17
+   |
+12 | def h_buffer3(x):
+13 |     return x == None
+   |                 ^^^^
+   |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+  --> src/api/total_0.py:16:7
+   |
+16 | print(f'config4')
+   |       ^^^^^^^^^^
+   |
+help: Remove extraneous `f` prefix
+
+F401 [*] `client30` imported but unused
+ --> src/components/form/client_7.py:2:12
+  |
+1 | def g_client30():
+2 |     import client30
+  |            ^^^^^^^^
+  |
+help: Remove unused import: `client30`
+
+F841 Local variable `total31` is assigned to but never used
+ --> src/components/form/client_7.py:6:5
+  |
+5 | def f_total31():
+6 |     total31 = 1
+  |     ^^^^^^^
+  |
+help: Remove assignment to unused variable `total31`
+
+F821 Undefined name `undefined_items32`
+ --> src/components/form/client_7.py:9:7
+  |
+9 | print(undefined_items32)
+  |       ^^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+  --> src/components/form/client_7.py:13:17
+   |
+12 | def h_handler33(x):
+13 |     return x == None
+   |                 ^^^^
+   |
+help: Replace with `cond is None`
+
+E711 Comparison to `None` should be `cond is None`
+ --> src/components/form/result_4.py:2:17
+  |
+1 | def h_token18(x):
+2 |     return x == None
+  |                 ^^^^
+  |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+ --> src/components/form/result_4.py:5:7
+  |
+5 | print(f'user19')
+  |       ^^^^^^^^^
+  |
+help: Remove extraneous `f` prefix
+
+F401 [*] `result20` imported but unused
+ --> src/components/form/result_4.py:9:12
+  |
+8 | def g_result20():
+9 |     import result20
+  |            ^^^^^^^^
+  |
+help: Remove unused import: `result20`
+
+F841 Local variable `client21` is assigned to but never used
+  --> src/components/form/result_4.py:13:5
+   |
+12 | def f_client21():
+13 |     client21 = 1
+   |     ^^^^^^^^
+   |
+help: Remove assignment to unused variable `client21`
+
+F821 Undefined name `undefined_handler42`
+ --> src/components/form/total_10.py:1:7
+  |
+1 | print(undefined_handler42)
+  |       ^^^^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+ --> src/components/form/total_10.py:5:17
+  |
+4 | def h_buffer43(x):
+5 |     return x == None
+  |                 ^^^^
+  |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+ --> src/components/form/total_10.py:8:7
+  |
+8 | print(f'config44')
+  |       ^^^^^^^^^^^
+  |
+help: Remove extraneous `f` prefix
+
+F401 [*] `index45` imported but unused
+  --> src/components/form/total_10.py:12:12
+   |
+11 | def g_index45():
+12 |     import index45
+   |            ^^^^^^^
+   |
+help: Remove unused import: `index45`
+
+F401 [*] `handler5` imported but unused
+ --> src/components/form/user_1.py:2:12
+  |
+1 | def g_handler5():
+2 |     import handler5
+  |            ^^^^^^^^
+  |
+help: Remove unused import: `handler5`
+
+F841 Local variable `buffer6` is assigned to but never used
+ --> src/components/form/user_1.py:6:5
+  |
+5 | def f_buffer6():
+6 |     buffer6 = 1
+  |     ^^^^^^^
+  |
+help: Remove assignment to unused variable `buffer6`
+
+F821 Undefined name `undefined_config7`
+ --> src/components/form/user_1.py:9:7
+  |
+9 | print(undefined_config7)
+  |       ^^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+  --> src/components/form/user_1.py:13:17
+   |
+12 | def h_index8(x):
+13 |     return x == None
+   |                 ^^^^
+   |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+  --> src/components/form/user_1.py:16:7
+   |
+16 | print(f'token9')
+   |       ^^^^^^^^^
+   |
+help: Remove extraneous `f` prefix
+
+F401 [*] `config10` imported but unused
+ --> src/utils/config_2.py:2:12
+  |
+1 | def g_config10():
+2 |     import config10
+  |            ^^^^^^^^
+  |
+help: Remove unused import: `config10`
+
+F841 Local variable `index11` is assigned to but never used
+ --> src/utils/config_2.py:6:5
+  |
+5 | def f_index11():
+6 |     index11 = 1
+  |     ^^^^^^^
+  |
+help: Remove assignment to unused variable `index11`
+
+F821 Undefined name `undefined_token12`
+ --> src/utils/config_2.py:9:7
+  |
+9 | print(undefined_token12)
+  |       ^^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+  --> src/utils/config_2.py:13:17
+   |
+12 | def h_user13(x):
+13 |     return x == None
+   |                 ^^^^
+   |
+help: Replace with `cond is None`
+
+F821 Undefined name `undefined_user22`
+ --> src/utils/index_5.py:1:7
+  |
+1 | print(undefined_user22)
+  |       ^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+ --> src/utils/index_5.py:5:17
+  |
+4 | def h_result23(x):
+5 |     return x == None
+  |                 ^^^^
+  |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+ --> src/utils/index_5.py:8:7
+  |
+8 | print(f'client24')
+  |       ^^^^^^^^^^^
+  |
+help: Remove extraneous `f` prefix
+
+F401 [*] `total25` imported but unused
+  --> src/utils/index_5.py:12:12
+   |
+11 | def g_total25():
+12 |     import total25
+   |            ^^^^^^^
+   |
+help: Remove unused import: `total25`
+
+F541 [*] f-string without any placeholders
+ --> src/utils/token_8.py:1:7
+  |
+1 | print(f'total34')
+  |       ^^^^^^^^^^
+  |
+help: Remove extraneous `f` prefix
+
+F401 [*] `items35` imported but unused
+ --> src/utils/token_8.py:5:12
+  |
+4 | def g_items35():
+5 |     import items35
+  |            ^^^^^^^
+  |
+help: Remove unused import: `items35`
+
+F841 Local variable `handler36` is assigned to but never used
+ --> src/utils/token_8.py:9:5
+  |
+8 | def f_handler36():
+9 |     handler36 = 1
+  |     ^^^^^^^^^
+  |
+help: Remove assignment to unused variable `handler36`
+
+F821 Undefined name `undefined_buffer37`
+  --> src/utils/token_8.py:12:7
+   |
+12 | print(undefined_buffer37)
+   |       ^^^^^^^^^^^^^^^^^^
+   |
+
+F841 Local variable `buffer46` is assigned to but never used
+ --> src/utils/user_11.py:2:5
+  |
+1 | def f_buffer46():
+2 |     buffer46 = 1
+  |     ^^^^^^^^
+  |
+help: Remove assignment to unused variable `buffer46`
+
+F821 Undefined name `undefined_config47`
+ --> src/utils/user_11.py:5:7
+  |
+5 | print(undefined_config47)
+  |       ^^^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+ --> src/utils/user_11.py:9:17
+  |
+8 | def h_index48(x):
+9 |     return x == None
+  |                 ^^^^
+  |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+  --> src/utils/user_11.py:12:7
+   |
+12 | print(f'token49')
+   |       ^^^^^^^^^^
+   |
+help: Remove extraneous `f` prefix
+
+Found 50 errors.
+[*] 20 fixable with the `--fix` option (20 hidden fixes can be enabled with the `--unsafe-fixes` option).

@@ -1,0 +1,20 @@
+
+/work/storefront/src/api/total_0.js
+   1:7   warning  'total0' is assigned a value but never used  no-unused-vars
+   4:1   error    Unexpected var, use let or const instead     no-var
+   8:25  error    Expected '===' and instead saw '=='          eqeqeq
+  11:1   error    Unexpected 'debugger' statement              no-debugger
+
+/work/storefront/src/components/form/user_1.js
+  1:1  error    'undefinedCallItems4' is not defined           no-undef
+  4:7  warning  'handler5' is assigned a value but never used  no-unused-vars
+  7:1  error    Unexpected var, use let or const instead       no-var
+
+/work/storefront/src/utils/config_2.js
+  1:23  error  Expected '===' and instead saw '=='    eqeqeq
+  4:1   error  Unexpected 'debugger' statement        no-debugger
+  7:1   error  'undefinedCallBuffer9' is not defined  no-undef
+
+✖ 10 problems (8 errors, 2 warnings)
+  2 errors and 0 warnings potentially fixable with the `--fix` option.
+

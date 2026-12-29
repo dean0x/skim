@@ -340,7 +340,8 @@ fn test_psql_success_with_stderr_warning_forwarded() {
 // Expected failure with Full tier — escape-hatch notice still fires
 // ============================================================================
 
-/// The view of ESLint does not say that `--fix` can change the finding, so it has the hint.
+/// The caller asked for JSON. The view of that report does not say that `--fix` can change
+/// the finding, so it has the hint.
 #[cfg(unix)]
 #[test]
 fn test_eslint_expected_failure_full_tier_keeps_notice() {
@@ -355,10 +356,10 @@ fn test_eslint_expected_failure_full_tier_keeps_notice() {
 
     skim_cmd()
         .env("PATH", stub_path(dir.path()))
-        .args(["eslint", "a.js"])
+        .args(["eslint", "--format", "json", "a.js"])
         .assert()
         .code(1)
-        .stdout("/tmp/a.js\n 1:10 error: Missing semicolon. [semi]\n")
+        .stdout("eslint 1 errors, 0 warnings\n/tmp/a.js\n 1:10 Missing semicolon. [semi]\n")
         .stderr(predicate::str::contains(
             "compressed output (exit 1). SKIM_PASSTHROUGH=1",
         ));

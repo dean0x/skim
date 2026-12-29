@@ -1228,6 +1228,17 @@ fn should_emit_compressed_hint(program: &str, code: i32, tier_name: &str) -> boo
     code != 0 && tier_name != "passthrough" && !is_benign_exit1
 }
 
+/// What a view leaves out of the facts that the plain text gives for each finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Omission {
+    /// The parser gives no answer. The view of a failed run gets the hint about more output.
+    Unproven,
+    /// The view has each fact, so it gets no hint.
+    Nothing,
+    /// The parser knows that the view leaves lines out, so the view of each run gets the hint.
+    KnownLines,
+}
+
 /// The compressed-output hint, or `None` if it is not due.
 ///
 /// Notice matrix (#317). Unexpected failures already raw-forwarded and
@@ -1236,6 +1247,8 @@ fn should_emit_compressed_hint(program: &str, code: i32, tier_name: &str) -> boo
 /// - tier Full/Degraded → surface the escape hatch: the body was re-encoded.
 /// - tier Passthrough → silent: the body is already verbatim, so any notice
 ///   would be noise the raw tool does not emit (grep's no-match silence).
+///
+/// `omission` can move this: see [`Omission`].
 ///
 /// Fix B (fix/rewrite-hook-falseneg): no hint for `BENIGN_EXIT1_PROGRAMS` at
 /// exit 1. The decision lives in [`should_emit_compressed_hint`] so it is
@@ -1249,9 +1262,14 @@ fn compressed_hint_if_due(
     program: &str,
     code: i32,
     tier_name: &str,
+    omission: Omission,
 ) -> Option<String> {
-    (hatch_open && should_emit_compressed_hint(program, code, tier_name))
-        .then(|| crate::output::compressed_output_hint(code))
+    let due = match omission {
+        Omission::Unproven => should_emit_compressed_hint(program, code, tier_name),
+        Omission::Nothing => false,
+        Omission::KnownLines => tier_name != "passthrough",
+    };
+    (hatch_open && due).then(|| crate::output::compressed_output_hint(code))
 }
 
 /// Write the hint of [`compressed_hint_if_due`] BEFORE the body: an agent harness can
@@ -1366,7 +1384,7 @@ where
     let typed = config.args;
     let parse = |output: &CommandOutput, source| {
         let (result, failed) = parse(output, source);
-        ((result, false), failed)
+        ((result, Omission::Unproven), failed)
     };
     run_parsed_command_on_route(config, parse, typed, None, None)
 }
@@ -1402,7 +1420,7 @@ pub(crate) type OutputFilter = fn(CommandOutput) -> CommandOutput;
 /// `parse` gives the answer of the `parse_fn` of [`run_tool_inner`].
 fn run_parsed_command_on_route<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
-    parse: impl FnOnce(&CommandOutput, ExitSource) -> ((ParseResult<T>, bool), bool),
+    parse: impl FnOnce(&CommandOutput, ExitSource) -> ((ParseResult<T>, Omission), bool),
     typed: &[String],
     effect_of: Option<EffectOf>,
     filter: Option<OutputFilter>,
@@ -1602,10 +1620,10 @@ where
         }
     };
 
-    let ((result, hides_nothing), failed) = if refused {
+    let ((result, omission), failed) = if refused {
         // No parser reads the second run.
         let text = ParseResult::Passthrough(output.stdout.clone());
-        ((text, false), source.failed(|| false))
+        ((text, Omission::Unproven), source.failed(|| false))
     } else {
         parse(&output, source)
     };
@@ -1641,8 +1659,7 @@ where
     let label = format_analytics_label(family, program, &args.join(" "));
     let tier_name = result.tier_name();
 
-    let hint = compressed_hint_if_due(!never_passthrough, program, code, tier_name)
-        .filter(|_| !hides_nothing);
+    let hint = compressed_hint_if_due(!never_passthrough, program, code, tier_name, omission);
     let view = match &result {
         ParseResult::Full(view) | ParseResult::Degraded(view, _) => Some(view),
         ParseResult::Passthrough(_) | ParseResult::RawPassthrough => None,
@@ -2021,7 +2038,10 @@ where
         args,
         ctx,
         prepare_args,
-        |output, source| ((parse_fn(output), false), source.failed(|| false)),
+        |output, source| {
+            let result = (parse_fn(output), Omission::Unproven);
+            (result, source.failed(|| false))
+        },
         ToolRoute::Plain,
     )
 }
@@ -2043,7 +2063,10 @@ where
         args,
         ctx,
         |_| {},
-        |output, source| ((parse_fn(output), false), source.failed(|| false)),
+        |output, source| {
+            let result = (parse_fn(output), Omission::Unproven);
+            (result, source.failed(|| false))
+        },
         ToolRoute::Filtered(filter),
     )
 }
@@ -2064,16 +2087,14 @@ pub(crate) enum ToolRoute {
 /// Shared execution path for each [`ToolRoute`].
 ///
 /// `parse_fn` also gets where the output comes from: piped text has no exit code. Next to
-/// the result it says whether the view has each fact that the plain text gives for each
-/// finding. Then a failed run gets no hint about more output, and next to an empty view the
-/// stderr of the tool shows as it is. Without proof it is `false`. The last value says if
-/// the run failed, see [`run_parsed_command_with_exit`].
+/// the result it gives the [`Omission`] of the view. The last value says if the run failed,
+/// see [`run_parsed_command_with_exit`].
 pub(crate) fn run_tool_inner<T>(
     config: ToolRunConfig<'_>,
     args: &[String],
     ctx: &RunContext,
     prepare_args: impl FnOnce(&mut Vec<String>),
-    parse_fn: impl FnOnce(&CommandOutput, ExitSource) -> ((ParseResult<T>, bool), bool),
+    parse_fn: impl FnOnce(&CommandOutput, ExitSource) -> ((ParseResult<T>, Omission), bool),
     route: ToolRoute,
 ) -> anyhow::Result<std::process::ExitCode>
 where

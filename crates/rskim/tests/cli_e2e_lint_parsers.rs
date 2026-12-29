@@ -50,19 +50,20 @@ fn test_eslint_tier1_json_fail() {
 }
 
 // ============================================================================
-// ESLint: Tier 2 (regex) -- Degraded
+// ESLint: text of the default formatter
 // ============================================================================
 
+/// The findings are mixed, so a view is not clearly shorter than the text.
 #[test]
-fn test_eslint_tier2_regex_degraded() {
+fn test_eslint_text_with_mixed_findings_stays() {
     let fixture = include_str!("fixtures/cmd/lint/eslint_text.txt");
     skim_cmd()
         .args(["--debug", "eslint"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("eslint "))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(fixture)
+        .stderr(predicate::str::contains("[skim:warning]").not());
 }
 
 // ============================================================================
@@ -97,15 +98,36 @@ fn test_eslint_json_flag_full() {
 }
 
 #[test]
-fn test_eslint_json_flag_degraded() {
+fn test_eslint_json_flag_of_a_known_text_is_full() {
     let fixture = include_str!("fixtures/cmd/lint/eslint_text.txt");
     skim_cmd()
         .args(["eslint", "--json"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"tier\":\"degraded\""))
-        .stdout(predicate::str::contains("\"tool\":\"eslint\""));
+        .stdout(predicate::str::starts_with(
+            r#"{"tool":"eslint","errors":2,"warnings":2,"#,
+        ))
+        .stdout(predicate::str::contains(
+            "Expected '===' and instead saw '=='",
+        ));
+}
+
+/// The totals tell of a finding that skim did not read, so the reader gets the text and no
+/// counts.
+#[test]
+fn test_eslint_json_flag_of_an_unknown_text_has_the_text() {
+    let fixture = include_str!("fixtures/cmd/lint/eslint_text.txt");
+    let unknown = fixture.replace("(2 errors, 2 warnings)", "(3 errors, 2 warnings)");
+    skim_cmd()
+        .args(["eslint", "--json"])
+        .write_stdin(unknown)
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            r#"{"tier":"passthrough","raw":"#,
+        ))
+        .stdout(predicate::str::contains("(3 errors, 2 warnings)"));
 }
 
 // ============================================================================

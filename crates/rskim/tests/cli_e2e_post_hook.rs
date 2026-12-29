@@ -237,6 +237,22 @@ fn lint(cmd: &str, files: &str, [header, file_head, diagnostic, footer]: [&str; 
     (call(cmd, &(out + footer)), kept)
 }
 
+/// A [`lint`] run of a tool whose view shows `message` one time. The places of a file are
+/// in one line: `/work/src/mod_0.ts:10:5 31:5 52:5`.
+fn repeated((input, spots): Case, column: u32, message: &str) -> Case {
+    let mut kept: Vec<String> = Vec::new();
+    for spot in &spots {
+        let (file, line) = spot.rsplit_once(':').expect("file and line");
+        match kept.last_mut() {
+            Some(places) if places.starts_with(file) => *places += &format!(" {line}:{column}"),
+            _ => kept.push(format!("{file}:{line}:{column}")),
+        }
+    }
+    assert_eq!(kept.len(), 3, "one line for each file");
+    kept.push(message.to_string());
+    (input, kept)
+}
+
 /// A lint run whose output is the JSON report `name` of the lint fixtures.
 fn report(cmd: &str, name: &str, kept: &[&str]) -> Case {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -290,20 +306,29 @@ macro_rules! compresses {
 compresses! {
     compresses_cargo_test => cargo_case(),
     compresses_pytest => pytest_case(),
-    compresses_eslint_warnings => lint("eslint src/", "/work/src/mod_{n}.ts", [
+    compresses_eslint_warnings => repeated(lint("eslint src/", "/work/src/mod_{n}.ts", [
         "", "\n{f}\n",
         "  {l}:5  warning  'value' is assigned a value but never used  @typescript-eslint/no-unused-vars\n",
         "\n✖ 9 problems (0 errors, 9 warnings)\n"]),
+        5, "'value' is assigned a value but never used [@typescript-eslint/no-unused-vars]"),
     // The config of the project can set a JSON report as the default output.
-    compresses_ruff_check => report("ruff check src/", "ruff_fail.json", &["src/main.py:1", "src/utils.py:45"]),
+    compresses_ruff_check => report("ruff check src/", "ruff_fail.json", &[
+        "src/main.py\n 1:1 `os` imported but unused [F401]\n 2:1 `sys` imported but unused [F401]\n",
+        "src/utils.py\n 45:89 Line too long (120 > 88) [E501]"]),
+    // `ruff check --exit-zero` passes with findings.
+    compresses_ruff_check_text => repeated(lint("ruff check src/", "src/mod_{n}.py", [
+        "", "", "{f}:{l}:8: F401 [*] `os` imported but unused\n",
+        "Found 9 errors.\n[*] 9 fixable with the `--fix` option.\n"]),
+        8, "`os` imported but unused [F401]"),
     compresses_mypy => report("mypy src/", "mypy_fail.json", &["src/main.py:10", "union-attr", "nonexistent"]),
     compresses_golangci_lint => report("golangci-lint run ./...", "golangci_fail.json", &["cmd/main.go:42", "unreachable code"]),
     compresses_rubocop => report("rubocop app/", "rubocop_fail.json", &["app/models/user.rb:10", "Style/StringLiterals"]),
     compresses_oxlint => report("oxlint src/", "oxlint_fail.json", &["src/app.ts:10", "no-console"]),
     compresses_biome_check => report("biome check src/", "biome_check_fail.json", &["src/utils.ts:3", "lint/style/useConst"]),
-    compresses_swiftlint => lint("swiftlint lint", "/work/Sources/mod_{n}.swift", ["", "",
+    compresses_swiftlint => repeated(lint("swiftlint lint", "/work/Sources/mod_{n}.swift", ["", "",
         "{f}:{l}:1: warning: Line Length Violation: Line should be 120 characters or less; currently it is 135 characters (line_length)\n",
         "Done linting! Found 9 violations, 0 serious in 3 files.\n"]),
+        1, "Line Length Violation: Line should be 120 characters or less; currently it is 135 characters [line_length]"),
     compresses_cat_of_a_typescript_declaration_file => (
         call("cat src/never_created/app.d.ts", &declaration_source()), vec!["step_3".into()]),
     compresses_cat_of_a_python_stub_file => (
@@ -317,9 +342,6 @@ compresses! {
 fn a_text_report_with_findings_stays_raw() {
     #[rustfmt::skip]
     let cases = [
-        lint("ruff check src/", "src/mod_{n}.py", [
-        "", "", "{f}:{l}:8: F401 [*] `os` imported but unused\n",
-        "Found 9 errors.\n[*] 9 fixable with the `--fix` option.\n"]),
         lint("mypy src/", "src/mod_{n}.py", [
         "", "", "{f}:{l}: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n",
         "Found 9 errors in 3 files (checked 5 source files)\n"]),
@@ -515,7 +537,7 @@ fn output_skim_cannot_shrink_gives_no_output() {
         ("eslint src/", ""),
         // A declaration file is all signal: the structure view is the same text.
         ("cat types/index.d.ts", "/** A function. */\nexport declare function step(value: number): number;\n"),
-        // The default output format of ruff 0.15 puts the location on its own line.
+        // A report of ruff without its total has no proof.
         ("ruff check src/", ruff_default.as_str()),
     ];
     for (command, stdout) in runs {

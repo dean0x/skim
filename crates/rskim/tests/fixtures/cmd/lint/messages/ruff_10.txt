@@ -1,0 +1,86 @@
+F401 [*] `total0` imported but unused
+ --> src/api/total_0.py:2:12
+  |
+1 | def g_total0():
+2 |     import total0
+  |            ^^^^^^
+  |
+help: Remove unused import: `total0`
+
+F841 Local variable `items1` is assigned to but never used
+ --> src/api/total_0.py:6:5
+  |
+5 | def f_items1():
+6 |     items1 = 1
+  |     ^^^^^^
+  |
+help: Remove assignment to unused variable `items1`
+
+F821 Undefined name `undefined_handler2`
+ --> src/api/total_0.py:9:7
+  |
+9 | print(undefined_handler2)
+  |       ^^^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+  --> src/api/total_0.py:13:17
+   |
+12 | def h_buffer3(x):
+13 |     return x == None
+   |                 ^^^^
+   |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+ --> src/components/form/user_1.py:1:7
+  |
+1 | print(f'items4')
+  |       ^^^^^^^^^
+  |
+help: Remove extraneous `f` prefix
+
+F401 [*] `handler5` imported but unused
+ --> src/components/form/user_1.py:5:12
+  |
+4 | def g_handler5():
+5 |     import handler5
+  |            ^^^^^^^^
+  |
+help: Remove unused import: `handler5`
+
+F841 Local variable `buffer6` is assigned to but never used
+ --> src/components/form/user_1.py:9:5
+  |
+8 | def f_buffer6():
+9 |     buffer6 = 1
+  |     ^^^^^^^
+  |
+help: Remove assignment to unused variable `buffer6`
+
+F821 Undefined name `undefined_items7`
+ --> src/utils/config_2.py:1:7
+  |
+1 | print(undefined_items7)
+  |       ^^^^^^^^^^^^^^^^
+  |
+
+E711 Comparison to `None` should be `cond is None`
+ --> src/utils/config_2.py:5:17
+  |
+4 | def h_handler8(x):
+5 |     return x == None
+  |                 ^^^^
+  |
+help: Replace with `cond is None`
+
+F541 [*] f-string without any placeholders
+ --> src/utils/config_2.py:8:7
+  |
+8 | print(f'buffer9')
+  |       ^^^^^^^^^^
+  |
+help: Remove extraneous `f` prefix
+
+Found 10 errors.
+[*] 4 fixable with the `--fix` option (4 hidden fixes can be enabled with the `--unsafe-fixes` option).

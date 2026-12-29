@@ -1,0 +1,11 @@
+F401 [*] `total0` imported but unused
+ --> src/api/total_0.py:2:12
+  |
+1 | def g_total0():
+2 |     import total0
+  |            ^^^^^^
+  |
+help: Remove unused import: `total0`
+
+Found 1 error.
+[*] 1 fixable with the `--fix` option.

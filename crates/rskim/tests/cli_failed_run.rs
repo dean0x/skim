@@ -957,6 +957,7 @@ fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
     use Text::{File, Inline};
     const CARGO: &[&str] = &["cargo", "build"];
     const RUFF: &[&str] = &["ruff", "check"];
+    const RUFF_JSON: &[&str] = &["ruff", "check", "--output-format", "json"];
     check_causes(&[
         (
             "tsc tells on the next lines why a type does not fit",
@@ -1011,13 +1012,13 @@ fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
         ),
         (
             "ruff gives a syntax error a name in place of a code",
-            RUFF,
+            RUFF_JSON,
             File("lint/failed_run/ruff_syntax_error.json").read(),
             &["unexpected EOF while parsing"],
         ),
         (
             "ruff gives a file that it can not read a code",
-            RUFF,
+            RUFF_JSON,
             File("lint/failed_run/ruff_missing_file.json").read(),
             &["No such file or directory (os error 2)"],
         ),
@@ -1046,12 +1047,33 @@ fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
             &["unexpected token kEND"],
         ),
         (
-            "ESLint gives an error about a rule to that rule",
-            &["eslint", "."],
+            "the JSON of ESLint gives an error about a rule to that rule",
+            &["eslint", "--format", "json", "."],
             File("lint/failed_run/eslint_rule_not_found.json").read(),
             &[
-                "Definition for rule 'react-hooks/exhaustive-deps' was not found.",
-                "Inline configuration for rule \\\"curly\\\" is invalid",
+                " 2:1 Definition for rule 'react-hooks/exhaustive-deps' was not found. \
+                 [react-hooks/exhaustive-deps]\n",
+                " 4:1 Inline configuration for rule \"curly\" is invalid: [curly]\n",
+                "Value \"sometimes\" should be equal to one of the allowed values.\n",
+            ],
+        ),
+        (
+            "the text of ESLint gives an error about a rule to that rule",
+            &["eslint", "."],
+            Inline(ESLINT_RULE_ERRORS).read(),
+            &[
+                "Definition for rule 'react-hooks/exhaustive-deps' was not found  ",
+                "Inline configuration for rule \"curly\" is invalid:\n",
+                "\tValue \"sometimes\" should be equal to one of the allowed values.\n",
+            ],
+        ),
+        (
+            "the text of ruff gives a file that does not parse or that it can not read",
+            RUFF,
+            Inline(RUFF_FILE_ERRORS).read(),
+            &[
+                "invalid-syntax: unexpected EOF while parsing\n",
+                "E902 No such file or directory (os error 2)\n",
             ],
         ),
         (
@@ -1067,6 +1089,20 @@ fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
         ),
     ]);
 }
+
+/// The errors of `eslint_rule_not_found.json` in the form of the default formatter.
+const ESLINT_RULE_ERRORS: &str = "\n/w/es/a.js\n  \
+    2:1  error  Definition for rule 'react-hooks/exhaustive-deps' was not found  react-hooks/exhaustive-deps\n  \
+    4:1  error  Inline configuration for rule \"curly\" is invalid:\n\
+    \tValue \"sometimes\" should be equal to one of the allowed values.\n\
+    \tValue \"sometimes\" should be equal to one of the allowed values.\n\
+    \tValue [\"sometimes\"] should match some schema in anyOf.\n  curly\n  \
+    5:1  error  'c' is not defined  no-undef\n\n\u{2716} 3 problems (3 errors, 0 warnings)\n\n";
+
+/// The text of ruff in the form of its format `full`.
+const RUFF_FILE_ERRORS: &str = "invalid-syntax: unexpected EOF while parsing\n --> b.py:1:8\n  |\n\
+    1 | def f(:\n  |        ^\n  |\n\nE902 No such file or directory (os error 2)\n --> c.py:1:1\n\n\
+    Found 2 errors.\n";
 
 /// Two errors of mypy. The code of the second one tells nothing.
 const MYPY_MISC: &str = r#"{"file": "app/api.py", "line": 41, "column": 11, "message": "Name \"user\" is not defined", "hint": null, "code": "name-defined", "severity": "error"}
@@ -1255,6 +1291,7 @@ fn a_failed_linter_never_looks_like_a_success() {
     let biome_pass = Inline("{\"summary\":{},\"diagnostics\":[],\"command\":\"check\"}");
     let biome_fail = File("lint/biome_check_fail.json");
     let eslint_fail = File("lint/eslint_fail.json");
+    let eslint_text = File("lint/eslint_text.txt");
     let oxlint_fail = File("lint/oxlint_fail.json");
     let prettier_fail = File("lint/prettier_check_fail.txt");
     check(&[
@@ -1281,10 +1318,16 @@ fn a_failed_linter_never_looks_like_a_success() {
         row(&["dprint", "fmt"], File("lint/dprint_fmt_output.txt"))
             .raw_when_passed()
             .json(JsonFlag::View),
-        row(&["eslint", "."], File("lint/eslint_pass.json"))
+        row(&["eslint", "."], Inline(""))
             .silent_when_clean()
-            .failing(eslint_fail, "no-explicit-any")
+            .failing(eslint_text, "no-explicit-any")
             .json(JsonFlag::View),
+        row(
+            &["eslint", "--format", "json", "."],
+            File("lint/eslint_pass.json"),
+        )
+        .failing(eslint_fail, "no-explicit-any")
+        .json(JsonFlag::View),
         row(&["gofmt", "-l", "."], Inline(""))
             .raw_when_passed()
             .failing(File("lint/gofmt_list_fail.txt"), "cmd/server.go")
@@ -1319,7 +1362,11 @@ fn a_failed_linter_never_looks_like_a_success() {
         row(&["rubocop"], File("lint/rubocop_pass.json"))
             .failing(File("lint/rubocop_fail.json"), "Style/StringLiterals")
             .json(JsonFlag::View),
-        row(&["ruff", "check"], Inline("[]"))
+        row(&["ruff", "check"], Inline("All checks passed!\n"))
+            .raw_when_passed()
+            .failing(File("lint/ruff_text.txt"), "E501")
+            .json(JsonFlag::View),
+        row(&["ruff", "check", "--output-format", "json"], Inline("[]"))
             .failing(File("lint/ruff_fail.json"), "E501")
             .json(JsonFlag::View),
         row(&["ruff", "format"], File("lint/ruff_format_pass.txt"))
@@ -1330,10 +1377,22 @@ fn a_failed_linter_never_looks_like_a_success() {
             .raw_when_passed()
             .failing(File("lint/rustfmt_check_fail.txt"), "src/lib.rs")
             .json(JsonFlag::View),
-        row(&["swiftlint"], File("lint/swiftlint_pass.json"))
-            .failing(File("lint/swiftlint_fail.json"), "force_cast")
+        row(&["swiftlint"], Inline(""))
+            .progress("Done linting! Found 0 violations, 0 serious in 3 files.\n")
+            .failing(File("lint/swiftlint_text.txt"), "force_cast")
             .code(2)
             .json(JsonFlag::View),
+        row(
+            &["swiftlint", "--reporter", "json"],
+            File("lint/swiftlint_pass.json"),
+        )
+        .failing(File("lint/swiftlint_fail.json"), "force_cast")
+        .code(2)
+        .json(JsonFlag::View),
+        row(&["npm", "run", "lint"], Inline(""))
+            .raw_when_passed()
+            .failing(eslint_text, "no-explicit-any")
+            .script("eslint ."),
         row(&["npm", "run", "lint"], File("lint/eslint_pass.json"))
             .failing(eslint_fail, "no-explicit-any")
             .script("eslint -f json ."),

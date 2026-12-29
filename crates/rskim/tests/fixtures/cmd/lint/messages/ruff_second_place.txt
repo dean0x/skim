@@ -1,0 +1,45 @@
+F811 Redefinition of unused `g` from line 2
+ --> m.py:2:5
+  |
+1 | import os
+2 | def g():
+  |     - previous definition of `g` here
+3 |     pass
+4 | def g():
+  |     ^ `g` redefined here
+5 |     return os
+  |
+help: Remove definition: `g`
+
+F811 Redefinition of unused `f` from line 8
+  --> m.py:19:9
+   |
+17 |         """
+18 |         return s
+19 |     def f(self):
+   |         ^ `f` redefined here
+20 |         return True == 1
+   |
+  ::: m.py:8:9
+   |
+ 7 | class A:
+ 8 |     def f(self, x=[]):
+   |         - previous definition of `f` here
+ 9 |         """
+10 |         Doc
+   |
+help: Remove definition: `f`
+
+F401 [*] `yaml` imported but unused
+  --> m.py:24:12
+   |
+23 | if True:
+24 |     import yaml
+   |            ^^^^
+25 | # noqa: XYZ
+26 | x = 1 # noqa: ZZZ999
+   |
+help: Remove unused import: `yaml`
+
+Found 3 errors.
+[*] 1 fixable with the `--fix` option.

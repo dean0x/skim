@@ -1,24 +1,26 @@
 //! ESLint parser with three-tier degradation (#104).
 //!
-//! Executes `eslint` and parses the output into a structured `LintResult`.
+//! Executes `eslint` as typed and parses the output into a structured `LintResult`.
 //!
 //! Three tiers:
-//! - **Tier 1 (Full)**: JSON array parsing (`--format json`)
-//! - **Tier 2 (Degraded)**: Regex on default formatter output
+//! - **Tier 1 (Full)**: the default formatter output with only known lines, or the JSON
+//!   array of a caller who asked for it (`--format json`)
+//! - **Tier 2 (Degraded)**: findings next to lines that skim does not know
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
+use crate::output::canonical::{LintIssue, LintResult, LintSeverity, ReportsFailure};
 use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{UNKNOWN_RULE, combine_stdout_stderr, group_report, of_a_run, report_with_list};
+use super::{
+    Finding, RE_ESLINT_RULE, UNKNOWN_RULE, combine_stdout_stderr, of_a_run, report_of_findings,
+};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::knows_fields;
@@ -33,7 +35,7 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     expected_exit_codes: &[1],
     forward_stderr: false,
     skip_net_savings_guard: false,
-    // A clean run prints nothing, and skim too: see `SILENT_WHEN_CLEAN`.
+    // A clean run prints nothing, and skim too.
     synthesize_success_line: None,
     raw_override: None,
     never_passthrough: false,
@@ -43,7 +45,16 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 static RE_ESLINT_LINE: LazyLock<Regex> = LazyLock::new(|| {
     // Matches: "  12:7  warning  'x' is defined but never used  no-unused-vars"
     // A parse error has no rule: "  1:9  error  Parsing error: Unexpected token ;"
-    Regex::new(r"^\s+(\d+):\d+\s+(error|warning)\s+(.+?)(?:\s{2,}(\S+))?\s*$").unwrap()
+    Regex::new(r"^ {2,}(\d+):(\d+) {2,}(error|warning) {2,}(.+?)(?: {2,}(\S+))?$").unwrap()
+});
+
+/// The messages of ESLint without a rule that are complete in one line.
+static RE_WITHOUT_RULE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:Parsing error: .+|File ignored .+|",
+        r"Unused eslint-(?:dis|en)able directive \(no .+\))$",
+    ))
+    .unwrap()
 });
 
 /// AD-LINT-21 (2026-04-15) — Path-aware regex patterns: `.+` replaces `[^\s]+` so that
@@ -79,20 +90,13 @@ pub(super) const FILE_FIELDS: &[&str] = &[
     "stats",
 ];
 
-/// Run `skim eslint [args...]`.
+/// Run `skim eslint [args...]`. ESLint runs as typed, so its text is there if the view is
+/// not clearly shorter.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
-}
-
-/// Inject `--format json` if not already present.
-fn prepare_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["--format", "-f"]) {
-        cmd_args.insert(0, "json".to_string());
-        cmd_args.insert(0, "--format".to_string());
-    }
+    run_linter(CONFIG, args, ctx, |_| {}, parse_impl)
 }
 
 /// Three-tier parse function for eslint output.
@@ -101,17 +105,19 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
         return ParseResult::Full(of_a_run(result, output.exit_code));
     }
 
-    let combined = combine_stdout_stderr(output);
-
+    // The stderr of the run shows next to the view, so the view has no part of it.
     let passed = matches!(output.exit_code, None | Some(0));
-    if let Some(result) = try_parse_regex(&combined, passed) {
-        return ParseResult::Degraded(
-            of_a_run(result, output.exit_code),
-            vec!["eslint: JSON parse failed, using regex".to_string()],
-        );
+    if let Some(result) = try_parse_text(&output.stdout, passed) {
+        let result = of_a_run(result, output.exit_code);
+        return if result.is_complete() {
+            ParseResult::Full(result)
+        } else {
+            let reason = "eslint: the text has lines that skim does not know";
+            ParseResult::Degraded(result, vec![reason.to_string()])
+        };
     }
 
-    ParseResult::Passthrough(combined.into_owned())
+    ParseResult::Passthrough(combine_stdout_stderr(output).into_owned())
 }
 
 // ============================================================================
@@ -127,8 +133,7 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let arr: Vec<serde_json::Value> = serde_json::from_str(stdout.trim()).ok()?;
 
-    let mut issues: Vec<LintIssue> = Vec::new();
-    let mut entries = Vec::new();
+    let mut findings: Vec<Finding> = Vec::new();
     let mut knows_each_finding = true;
 
     for file_entry in &arr {
@@ -160,14 +165,15 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             // Of the findings without a rule, skim knows only a file that does not parse.
             knows_each_finding &= rule_id != UNKNOWN_RULE || msg["fatal"] == true;
 
-            entries.push(msg);
-            issues.push(LintIssue {
+            let issue = LintIssue {
                 file: file_path.to_string(),
                 line: u32::try_from(line).unwrap_or(u32::MAX),
                 rule: rule_id.to_string(),
                 message: message.to_string(),
                 severity,
-            });
+            };
+            let column = msg.get("column").and_then(|v| v.as_u64()).unwrap_or(0);
+            findings.push(Finding { issue, column });
         }
     }
 
@@ -180,15 +186,15 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let reads_all = knows_each_finding
         && arr.iter().all(|file| knows_fields(file, FILE_FIELDS))
         && if error_count + warning_count > 0 {
-            error_count == count_of(&issues, LintSeverity::Error)
-                && warning_count == count_of(&issues, LintSeverity::Warning)
+            error_count == count_of(&findings, LintSeverity::Error)
+                && warning_count == count_of(&findings, LintSeverity::Warning)
         } else {
             arr.iter().all(has_no_finding)
         };
     // The plain text has a line about the findings that `--fix` can change.
     let zero = |file: &serde_json::Value, count: &str| file.get(count).is_none_or(|n| n == 0);
     let no_fix = |file| zero(file, "fixableErrorCount") && zero(file, "fixableWarningCount");
-    let report = report_with_list("eslint", issues, &entries, "/column", reads_all);
+    let report = report_of_findings("eslint", findings, reads_all);
     Some(report.whole_list_if(arr.iter().all(no_fix)))
 }
 
@@ -201,79 +207,138 @@ fn has_no_finding(file: &serde_json::Value) -> bool {
             .all(|count| file.get(count).is_none_or(|count| count == 0))
 }
 
-fn count_of(issues: &[LintIssue], severity: LintSeverity) -> u64 {
-    let found = issues.iter().filter(|issue| issue.severity == severity);
+fn count_of(findings: &[Finding], severity: LintSeverity) -> u64 {
+    let found = findings
+        .iter()
+        .filter(|finding| finding.issue.severity == severity);
     found.count() as u64
 }
 
 // ============================================================================
-// Tier 2: regex fallback
+// The text of the default formatter
 // ============================================================================
 
-/// Parse eslint default formatter output via regex.
+/// The part of the text in which a line is.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    BeforeFiles,
+    /// The findings of this file.
+    File(&'a str),
+    /// The blank line after the findings of a file.
+    AfterFile,
+    AfterTotals,
+}
+
+/// Parse the output of the default formatter. A view of it keeps the line about `--fix`.
 ///
 /// Format:
 /// ```text
+///
 /// /path/to/file.ts
 ///   12:7  warning  'x' is defined but never used  no-unused-vars
+///
+/// ✖ 1 problem (0 errors, 1 warning)
 /// ```
-fn try_parse_regex(text: &str, passed: bool) -> Option<LintResult> {
-    let mut issues: Vec<LintIssue> = Vec::new();
-    let mut current_file = String::new();
+///
+/// The formatter prints a message as it is, so a message can have more lines, also a blank
+/// line and a path. Then no line proves its file and its rule, and there is no view. The
+/// proof is the order of the lines: a blank line, the path, and at once the findings, with no
+/// other line up to the totals. A line of a message that has the form of a finding makes
+/// the totals wrong.
+fn try_parse_text(text: &str, passed: bool) -> Option<LintResult> {
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut fix_hint = None;
     let mut totals = None;
+    let mut other = Vec::new();
+    let mut part = Part::BeforeFiles;
 
-    let other = lines_of_view(text.lines(), |line| {
-        // Try to match a file path line
-        if RE_ESLINT_FILE.is_match(line.trim()) {
-            current_file = line.trim().to_string();
-            return Line::Known;
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    for (index, &line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            if matches!(part, Part::File(_)) {
+                part = Part::AfterFile;
+            }
+            continue;
         }
-
-        // Try to match an issue line
-        if let Some(caps) = RE_ESLINT_LINE.captures(line) {
-            let line_num: u32 = caps[1].parse().unwrap_or(0);
-            let severity = match &caps[2] {
-                "error" => LintSeverity::Error,
-                "warning" => LintSeverity::Warning,
-                _ => LintSeverity::Info,
-            };
-            let message = caps[3].to_string();
-            let rule = caps.get(4).map_or(UNKNOWN_RULE, |m| m.as_str()).to_string();
-
-            issues.push(LintIssue {
-                file: current_file.clone(),
-                line: line_num,
-                rule,
-                message,
-                severity,
-            });
-        } else if let Some(caps) = RE_ESLINT_TOTALS.captures(line) {
-            let count = |at: usize| caps[at].parse::<u64>().ok();
-            totals = count(1).zip(count(2));
-        } else if !RE_ESLINT_FIX_HINT.is_match(line) {
-            return Line::Unknown;
-        }
-        Line::Known
-    });
-
-    if issues.is_empty() {
-        return None;
+        let after_blank = index == 0 || lines[index - 1].is_empty();
+        let before_finding = lines
+            .get(index + 1)
+            .is_some_and(|next| RE_ESLINT_LINE.is_match(next));
+        let is_heading = after_blank && before_finding && RE_ESLINT_FILE.is_match(line);
+        part = match part {
+            Part::BeforeFiles | Part::AfterFile if is_heading => Part::File(line),
+            Part::File(file) => {
+                findings.push(read_finding(file, line)?);
+                part
+            }
+            Part::AfterFile => {
+                totals = Some(read_totals(line)?);
+                Part::AfterTotals
+            }
+            // A finding without a file, or the report of a second run.
+            _ if is_heading || RE_ESLINT_LINE.is_match(line) || read_totals(line).is_some() => {
+                return None;
+            }
+            Part::AfterTotals if RE_ESLINT_FIX_HINT.is_match(line) => {
+                fix_hint = Some(line.trim().to_string());
+                part
+            }
+            Part::BeforeFiles | Part::AfterTotals => {
+                other.push(line);
+                part
+            }
+        };
     }
 
     let counts = (
-        count_of(&issues, LintSeverity::Error),
-        count_of(&issues, LintSeverity::Warning),
+        count_of(&findings, LintSeverity::Error),
+        count_of(&findings, LintSeverity::Warning),
     );
+    if findings.is_empty() || totals.is_some_and(|totals| totals != counts) {
+        return None;
+    }
+
+    let other = lines_of_view(other, |_| Line::Unknown);
     // Only the view of a passed run keeps a line without a known form.
     let knows_the_lines = other
         .as_ref()
         .is_some_and(|lines| passed || lines.is_empty());
-    let reads_all = knows_the_lines && totals == Some(counts);
-    let report = group_report("eslint", issues, reads_all);
-    Some(match other {
-        Some(lines) if !lines.is_empty() => report.with_note(lines.join("\n")),
-        _ => report,
-    })
+    let report = report_of_findings("eslint", findings, knows_the_lines && totals.is_some());
+    let notes = fix_hint.into_iter().chain(other.unwrap_or_default());
+    Some(notes.fold(report, LintResult::with_note))
+}
+
+/// The finding of a line, or `None` if the line does not prove that it has the whole message.
+fn read_finding(file: &str, line: &str) -> Option<Finding> {
+    let caps = RE_ESLINT_LINE.captures(line)?;
+    let message = &caps[4];
+    let has_no_rule = RE_WITHOUT_RULE.is_match(message);
+    let rule = match caps.get(5).map(|rule| rule.as_str()) {
+        None if has_no_rule => UNKNOWN_RULE,
+        // The last word of such a message can have two blanks before it. Only a plugin has
+        // a rule with such a message (`vue/no-parsing-error`).
+        Some(rule) if has_no_rule && !rule.contains('/') => return None,
+        Some(rule) if RE_ESLINT_RULE.is_match(rule) => rule,
+        _ => return None,
+    };
+    let issue = LintIssue {
+        file: file.to_string(),
+        line: caps[1].parse().ok()?,
+        rule: rule.to_string(),
+        message: message.to_string(),
+        severity: match &caps[3] {
+            "error" => LintSeverity::Error,
+            _ => LintSeverity::Warning,
+        },
+    };
+    let column = caps[2].parse().ok()?;
+    Some(Finding { issue, column })
+}
+
+/// The number of errors and of warnings in the line with the totals.
+fn read_totals(line: &str) -> Option<(u64, u64)> {
+    let caps = RE_ESLINT_TOTALS.captures(line)?;
+    caps[1].parse().ok().zip(caps[2].parse().ok())
 }
 
 #[cfg(test)]
@@ -308,7 +373,7 @@ mod tests {
     #[test]
     fn test_tier2_eslint_regex() {
         let input = load_fixture("eslint_text.txt");
-        let result = try_parse_regex(&input, true);
+        let result = try_parse_text(&input, true);
         assert!(result.is_some(), "Expected Tier 2 regex parse to succeed");
         let result = result.unwrap();
         assert_eq!(result.errors, 2);
@@ -328,13 +393,13 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_impl_text_produces_degraded() {
+    fn test_parse_impl_text_produces_full() {
         let input = load_fixture("eslint_text.txt");
         let output = make_output_full(&input, "", Some(1));
         let result = parse_impl(&output);
         assert!(
-            result.is_degraded(),
-            "Expected Degraded parse result, got {}",
+            result.is_full(),
+            "Expected Full parse result, got {}",
             result.tier_name()
         );
     }
@@ -358,7 +423,7 @@ mod tests {
     #[test]
     fn test_tier2_eslint_spaces_in_path() {
         let input = load_fixture("eslint_text_spaces.txt");
-        let result = try_parse_regex(&input, true);
+        let result = try_parse_text(&input, true);
         assert!(
             result.is_some(),
             "Expected Tier 2 regex parse to succeed on space-containing paths"
@@ -382,10 +447,83 @@ mod tests {
     fn a_parse_error_without_a_rule_counts() {
         // Recorded from eslint 8.57.1.
         let text = "\n/a/c.js\n  1:9  error  Parsing error: Unexpected token ;\n\n/a/d.js\n  1:1  error  Unexpected var, use let or const instead  no-var\n";
-        let result = try_parse_regex(text, true).unwrap();
+        let result = try_parse_text(text, true).unwrap();
         assert_eq!(result.errors, 2);
-        assert!(result.as_ref().contains("/a/c.js:1"));
-        assert!(result.as_ref().contains("no-var"));
+        assert_eq!(
+            result.as_ref(),
+            "eslint 2 errors, 0 warnings\n/a/c.js\n 1:9 Parsing error: Unexpected token ;\n\
+             /a/d.js\n 1:1 Unexpected var, use let or const instead [no-var]"
+        );
+    }
+
+    /// Two warnings of the default formatter, with `message` as the second one.
+    fn report_with(message: &str) -> String {
+        format!(
+            "\n/w/a.js\n  1:1  warning  Unexpected console statement  no-console\n  \
+             2:1  warning  {message}\n\n/w/z.js\n  3:1  warning  Unexpected var  no-var\n\n\
+             ✖ 3 problems (0 errors, 3 warnings)\n\n"
+        )
+    }
+
+    /// Each line of such a message can look like another part of the report.
+    #[test]
+    fn a_message_with_more_lines_has_no_view() {
+        let messages = [
+            "First line\n  second line  no-foo",
+            "First  line\nsecond line  no-foo",
+            "See\n/docs/rule.md  no-foo",
+            "See\n\n/docs/rule.md  no-foo",
+            "See\n\n/docs/rule.md\n  4:4  error  no  no-foo",
+            "See  more\n\n/docs/rule.md\n  4:4  error  no  no-foo",
+            "See  more\n  4:4  warning  no  no-foo",
+            "See  more\n\n✖ 2 problems (0 errors, 2 warnings)\n  no-foo",
+            "See  more\n  1 error and 0 warnings potentially fixable with the `--fix` option.\n  no",
+            "Parsing error: x\n\n  1 | a\n> 2 | b",
+            "\nFirst  no-foo",
+            // One line that does not prove its rule.
+            "Use of a thing that has no rule",
+            "Parsing error: Unexpected  token",
+            "Do not write  this;",
+        ];
+        for message in messages {
+            for passed in [true, false] {
+                let result = try_parse_text(&report_with(message), passed);
+                assert!(result.is_none(), "{message:?}: {result:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_with_one_line_has_a_view() {
+        let messages = [
+            "Two  blanks in it  no-foo",
+            "/docs/rule.md  @scope/plugin/no-foo",
+            "Parsing error: Unexpected token ;",
+            "Parsing error: x-invalid-end-tag  vue/no-parsing-error",
+            "File ignored by default.  Use a negated ignore pattern to override",
+            "Unused eslint-disable directive (no problems were reported from 'no-console')",
+        ];
+        for message in messages {
+            let result = try_parse_text(&report_with(message), true);
+            let result = result.unwrap_or_else(|| panic!("{message}"));
+            assert!(result.is_complete(), "{message}");
+            assert!(
+                result
+                    .as_ref()
+                    .contains(message.split("  ").next().unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn lines_before_the_files_and_after_the_totals_stay_in_a_passed_view() {
+        let text = format!("> eslint src\n{}Done.\n", report_with("No  no-foo"));
+        let result = try_parse_text(&text, true).unwrap();
+        assert!(result.is_complete());
+        assert!(result.as_ref().ends_with("\n> eslint src\nDone."));
+        assert!(!try_parse_text(&text, false).unwrap().is_complete());
+        // The totals do not cover the report of a second run.
+        assert!(try_parse_text(&text.repeat(2), true).is_none());
     }
 
     #[test]
