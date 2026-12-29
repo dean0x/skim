@@ -2827,3 +2827,68 @@ fn the_combined_pattern_accepts_all_single_matcher_hits() {
     }
     assert!(!words.may_match("Cache"));
 }
+
+/// One search of the whole text must give the lines of the per-line rule.
+#[test]
+fn the_jump_over_the_text_gives_the_lines_of_the_per_line_rule() {
+    let query = default_query("With Cache+ Key");
+    let QueryPlan::Counted(words) = query.plan else {
+        panic!("expected counted words")
+    };
+    let pattern = words.prefilter.as_ref();
+    assert_eq!(
+        matching_lines("a\nKEY key\n\nb\nwith", pattern).collect::<Vec<_>>(),
+        [(2, 2, "KEY key"), (5, 13, "with")]
+    );
+    for text in [
+        "",
+        "\n",
+        "none\nat all\n",
+        "cache+",
+        "cache+\n",
+        "\n\nkey\n\n",
+        "KEY\r\nx\r\n\u{212a}ey\r\n",
+        "with\nwith\n\nCach\u{e9}\ncache+ key",
+    ] {
+        let per_line: Vec<_> = numbered_lines(text)
+            .filter(|&(_, _, line)| words.may_match(line))
+            .collect();
+        let jumped: Vec<_> = matching_lines(text, pattern).collect();
+        assert_eq!(jumped, per_line, "{text:?}");
+    }
+    let all: Vec<_> = matching_lines("a\n\nb\n", None).collect();
+    assert_eq!(all, [(1, 0, "a"), (2, 2, ""), (3, 3, "b")]);
+}
+
+#[test]
+fn a_name_line_that_the_combined_pattern_skips_is_kept() {
+    let tree = Tree::new();
+    let text = "fn other() {}\nfn cache_buffer() {}\n";
+    tree.write("a.rs", text);
+    let query = default_query("Cache Buffer");
+    let QueryPlan::Counted(words) = &query.plan else {
+        panic!("expected counted words")
+    };
+    let mut file = scan(&tree, &query, Limits::default(), 0).files.remove(0);
+    file.best_name.as_mut().unwrap().site.line = 1;
+    file.records.clear();
+    file.defs.clear();
+
+    collect_lines(
+        text,
+        &Labelling::Unlabelled(Unlabelled::Budget),
+        LinePlan::Words(&words.matchers),
+        Some(words),
+        false,
+        LineQuota {
+            records: 10,
+            defs: 10,
+        },
+        &mut file,
+    );
+
+    assert_eq!(
+        file.unmatched_name_line,
+        Some(("fn other() {}".to_owned(), 0))
+    );
+}

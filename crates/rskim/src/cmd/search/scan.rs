@@ -603,6 +603,16 @@ impl ScanOutput {
 /// `\n` only, a `\r` stays in the line, a final `\n` ends the last line and
 /// does not start another, and an empty text has no line.
 pub(super) fn numbered_lines(text: &str) -> impl Iterator<Item = (u32, usize, &str)> {
+    matching_lines(text, None)
+}
+
+/// The [`numbered_lines`] of `text` that `pattern` matches; all of them with no
+/// pattern. One search goes over all lines between two matches, so they cost
+/// little. No match of `pattern` can hold a line end.
+fn matching_lines<'a>(
+    text: &'a str,
+    pattern: Option<&'a regex::Regex>,
+) -> impl Iterator<Item = (u32, usize, &'a str)> {
     let bytes = text.as_bytes();
     let mut pos = 0usize;
     let mut number = 0u32;
@@ -610,8 +620,17 @@ pub(super) fn numbered_lines(text: &str) -> impl Iterator<Item = (u32, usize, &s
         if pos >= bytes.len() {
             return None;
         }
-        let end = memchr::memchr(b'\n', &bytes[pos..]).map_or(bytes.len(), |i| pos + i);
-        let start = pos;
+        let start = match pattern {
+            Some(pattern) => {
+                let hit = pattern.find_at(text, pos)?.start();
+                let start = memchr::memrchr(b'\n', &bytes[pos..hit]).map_or(pos, |i| pos + i + 1);
+                let passed = memchr::memchr_iter(b'\n', &bytes[pos..start]).count();
+                number = number.saturating_add(u32_or_max(passed));
+                start
+            }
+            None => pos,
+        };
+        let end = memchr::memchr(b'\n', &bytes[start..]).map_or(bytes.len(), |i| start + i);
         pos = end + 1;
         number = number.saturating_add(1);
         Some((number, start, &text[start..end]))
@@ -881,7 +900,7 @@ fn match_file(text: &str, query: &ScanQuery, lang: Option<Language>) -> FileMatc
                 )
             });
             let mut exact = exact.filter(|(active, _)| !active.is_empty());
-            for (_, _, line) in numbered_lines(text).filter(|&(_, _, line)| words.may_match(line)) {
+            for (_, _, line) in matching_lines(text, words.prefilter.as_ref()) {
                 let mut hit = false;
                 for (count, matcher) in found.word_lines.iter_mut().zip(&words.matchers) {
                     if matcher.is_match(line) {
@@ -2123,13 +2142,8 @@ fn collect_lines(
         }
         _ => None,
     };
-    for (number, start, line) in numbered_lines(text) {
-        if prefilter.is_some_and(|words| !words.may_match(line)) {
-            if pinned_line == Some(number) {
-                file.unmatched_name_line = Some(clip_line(line, LINE_WIDTH_CAP));
-            }
-            continue;
-        }
+    let pattern = prefilter.and_then(|words| words.prefilter.as_ref());
+    for (number, start, line) in matching_lines(text, pattern) {
         let (hit, distinct) = match plan {
             LinePlan::Pattern(matcher) => (
                 labelling.classify_line(line, start, matcher.matches(line), identifier),
@@ -2226,6 +2240,13 @@ fn collect_lines(
         } else {
             file.records.push(record);
         }
+    }
+    // The loop does not see a name line that the combined pattern skips.
+    if let (Some(words), Some(pinned)) = (prefilter, pinned_line)
+        && let Some((_, _, line)) = numbered_lines(text).find(|&(number, _, _)| number == pinned)
+        && !words.may_match(line)
+    {
+        file.unmatched_name_line = Some(clip_line(line, LINE_WIDTH_CAP));
     }
     if select == Select::BestWords {
         file.records.sort_by_key(|r| r.line);
