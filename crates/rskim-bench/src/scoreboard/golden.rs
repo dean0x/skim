@@ -760,10 +760,11 @@ pub fn pagination_bound(limits: &[u32]) -> Option<u64> {
         .map(|&min| u64::from(min) * u64::from(MAX_PAGES - 1))
 }
 
-/// Whether a full count fits [`pagination_bound`]. Golden integrity checks it
-/// against the oracle's ground truth only. The runner does not check skim's
-/// own full list: a sweep that does not end within [`MAX_PAGES`] pages fails
-/// the `pagination.has_more_honest` check.
+/// Whether a full count fits [`pagination_bound`]. Golden integrity counts from
+/// the oracle's ground truth, plus [`PAGINATION_ADDED_FILES`] for a list of
+/// words. The runner does not check skim's own full list: a sweep that does
+/// not end within [`MAX_PAGES`] pages fails the
+/// `pagination.has_more_honest` check.
 pub fn within_pagination_bound(count: u64, limits: &[u32]) -> bool {
     pagination_bound(limits).is_some_and(|bound| count <= bound)
 }
@@ -858,8 +859,10 @@ impl Violations {
 /// holds the query as a whole word. Each concept `first` path is in it.
 /// Lookup and concept definitions must fit the source and size limits. Each
 /// name must occur as a whole word on its name line. Every pagination entry's
-/// ground truth fits [`pagination_bound`] and holds at
-/// least [`PAGINATION_MIN_FILES`] files; every `zero-hit` entry's ground truth
+/// ground truth fits [`pagination_bound`], for a list of words with
+/// [`PAGINATION_ADDED_FILES`] more; a list of words also has at least
+/// [`PAGINATION_MIN_FILES`] files that hold each typed word; every `zero-hit`
+/// entry's ground truth
 /// is empty; every `[[refs]]` site set equals the whole-word line set of its
 /// query, and its `def` line is one of them; every `[[clash]]` def and call
 /// line holds the query as a whole word; every `[[stakes]]` `exit = 1` has no
@@ -1317,10 +1320,18 @@ fn check_limits(limits: &[u32]) -> anyhow::Result<()> {
 }
 
 /// The fewest files that must hold each word of a multi-word pagination query in
-/// the case as typed. The word view ranks those files as a group of their own.
-/// Below this number, the group also lists files with only some of the typed
-/// words, which need not be in the ground truth.
+/// the case as typed. With fewer, the word view also lists the files that hold
+/// only some of the words. Their number has no limit, so the page bound could
+/// not count them. With this many, the list holds the files with every counted
+/// word and at most [`PAGINATION_ADDED_FILES`] others.
 pub const PAGINATION_MIN_FILES: u64 = 3;
+
+/// The most files that the page bound of a list of words leaves room for, over
+/// the files that hold every counted word. They can hold only some words. An
+/// own copy of the ten places that the mixed list of `skim search`
+/// (`cmd/search`) takes from its second order. A word view with no second order
+/// adds none. The bench crate imports nothing from `rskim`.
+pub const PAGINATION_ADDED_FILES: u64 = 10;
 
 fn check_pagination(e: &PaginationEntry, universe: Option<&TextUniverse>) -> anyhow::Result<()> {
     non_blank(&e.query)?;
@@ -1328,12 +1339,19 @@ fn check_pagination(e: &PaginationEntry, universe: Option<&TextUniverse>) -> any
     let query = LexicalQuery::new(&e.query, None)?;
     if let Some(universe) = universe {
         let count = u64::try_from(ground_truth(universe.files(), &query).len())?;
+        let is_word_list = query.typed_words() > 1;
+        let added = if is_word_list {
+            PAGINATION_ADDED_FILES
+        } else {
+            0
+        };
         anyhow::ensure!(
-            within_pagination_bound(count, &e.limits),
-            "ground truth has {count} files, over min(limits) x (MAX_PAGES - 1) = {:?}",
+            within_pagination_bound(count.saturating_add(added), &e.limits),
+            "ground truth has {count} files and the list can add {added}, over \
+             min(limits) x (MAX_PAGES - 1) = {:?}",
             pagination_bound(&e.limits)
         );
-        if query.typed_words() > 1 {
+        if is_word_list {
             let exact = universe
                 .files()
                 .filter(|(_, text)| query.holds_typed_words(text))
@@ -1341,7 +1359,8 @@ fn check_pagination(e: &PaginationEntry, universe: Option<&TextUniverse>) -> any
             anyhow::ensure!(
                 u64::try_from(exact)? >= PAGINATION_MIN_FILES,
                 "{exact} file(s) hold every typed word; the word view adds files that hold \
-                 only some words below {PAGINATION_MIN_FILES} files, so a sweep would page over them"
+                 only some words below {PAGINATION_MIN_FILES} files, and the page bound can not \
+                 count them"
             );
         }
     }
