@@ -25,7 +25,7 @@
 //! [`choose_passthrough_sink`] for the four cases that still need the complete
 //! string.
 
-use super::execution::{ToolRoute, run_tool_inner};
+use super::execution::{Omission, ToolRoute, run_tool_inner};
 use super::stdin_wait::{ResolvedStdin, StdinRead};
 use super::{RunContext, ToolRunConfig};
 use crate::output::ParseResult;
@@ -264,7 +264,12 @@ pub(super) fn run_passthrough_tool(
                 args,
                 ctx,
                 |_| {},
-                |output, source| ((parse_fn(output), false), source.failed(|| false)),
+                |output, source| {
+                    (
+                        (parse_fn(output), Omission::Unproven),
+                        source.failed(|| false),
+                    )
+                },
                 route,
             )
         }

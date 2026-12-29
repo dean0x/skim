@@ -27,7 +27,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::execution::{
-    ExitSource, ToolRoute, adds_json_format, own_failure_text, parser_input,
+    ExitSource, Omission, ToolRoute, adds_json_format, own_failure_text, parser_input,
     raw_unless_view_is_proven, run_tool_inner,
 };
 use super::{RunContext, ToolRunConfig, extract_show_stats};
@@ -45,18 +45,28 @@ const SILENT_WHEN_CLEAN: &[&str] = &["golangci-lint"];
 /// report has only zeros then.
 const REASON_ON_STDERR: &[&str] = &["biome"];
 
-/// What a linter that runs as typed prints when it finds nothing, and the options that
-/// print another report, write it to a file or leave findings out of it.
-const CLEAN_TEXTS: &[(&str, &[&str], &[&str])] = &[
-    (
-        "eslint",
-        &[""],
-        &["--format", "-f", "--output-file", "-o", "--init"],
-    ),
-    (
-        "ruff",
-        &["", "All checks passed!"],
-        &[
+/// How a linter that runs as typed says that it found nothing.
+struct CleanText {
+    tool: &'static str,
+    text: &'static str,
+    /// The options that make such a run silent. Else an empty stdout proves nothing.
+    silent_with: &'static [&'static str],
+    /// The options that print another report, write it to a file or leave findings out of it.
+    other_reports: &'static [&'static str],
+}
+
+const CLEAN_TEXTS: &[CleanText] = &[
+    CleanText {
+        tool: "eslint",
+        text: "",
+        silent_with: &[],
+        other_reports: &["--format", "-f", "--output-file", "-o", "--init"],
+    },
+    CleanText {
+        tool: "ruff",
+        text: "All checks passed!",
+        silent_with: &["--quiet", "-q"],
+        other_reports: &[
             "--output-format",
             "--output-file",
             "-o",
@@ -65,12 +75,13 @@ const CLEAN_TEXTS: &[(&str, &[&str], &[&str])] = &[
             "--diff",
             "--fix-only",
         ],
-    ),
-    (
-        "swiftlint",
-        &[""],
-        &["--reporter", "--output", "--fix", "--autocorrect"],
-    ),
+    },
+    CleanText {
+        tool: "swiftlint",
+        text: "",
+        silent_with: &[],
+        other_reports: &["--reporter", "--output", "--fix", "--autocorrect"],
+    },
 ];
 
 /// The report without a finding for a passed run of a linter in [`CLEAN_TEXTS`]. Only a
@@ -81,11 +92,14 @@ fn clean_report(
     output: &CommandOutput,
     source: ExitSource,
 ) -> Option<LintResult> {
-    let (tool, texts, other_reports) = CLEAN_TEXTS.iter().find(|(tool, ..)| *tool == program)?;
+    let known = CLEAN_TEXTS.iter().find(|known| known.tool == program)?;
+    let stdout = output.stdout.trim();
+    let says_so =
+        stdout == known.text || stdout.is_empty() && super::user_has_flag(args, known.silent_with);
     let clean = matches!(source, ExitSource::Process(Some(0)))
-        && texts.contains(&output.stdout.trim())
-        && !super::user_has_flag(args, other_reports);
-    clean.then(|| group_report(tool, vec![], true))
+        && says_so
+        && !super::user_has_flag(args, known.other_reports);
+    clean.then(|| group_report(program, vec![], true))
 }
 
 /// Run a linter through the shared pipeline. A lint result with no issues
@@ -97,7 +111,8 @@ fn clean_report(
 /// answer, so both get the summary line.
 ///
 /// Of a report with a summary and a list the shorter one shows. The line about more output
-/// counts for the one that hides something.
+/// counts for the one that hides something. A linter in [`CLEARLY_SHORTER`] gets this line
+/// also for a run that passed.
 ///
 /// Piped text gives exit code 1 if it shows a failed run. Only for biome does skim read that.
 fn run_linter(
@@ -174,7 +189,10 @@ fn run_linter_on(
         // With these options the plain text of mypy has columns or source lines too.
         let shows_more = |arg: &String| arg == "--pretty" || arg.starts_with("--show-");
         // The data for `--json` has no text of the tool, and less than the list.
-        let mut hides_nothing = may_be_silent && clean && !ctx.json_output;
+        let mut omission = match may_be_silent && clean && !ctx.json_output {
+            true => Omission::Nothing,
+            false => Omission::Unproven,
+        };
         let shown = shown.map(|mut report| {
             let (list, whole) = report.list.take().unwrap_or_default();
             let whole = whole && !args.iter().any(shows_more);
@@ -182,10 +200,15 @@ fn run_linter_on(
             if list.is_empty() || list.len() + list_hint > report.as_ref().len() + hint {
                 return report;
             }
-            hides_nothing = whole && !ctx.json_output;
+            omission = match (ctx.json_output, whole) {
+                (true, _) => Omission::Unproven,
+                (false, true) => Omission::Nothing,
+                (false, false) if CLEARLY_SHORTER.contains(&program) => Omission::KnownLines,
+                (false, false) => Omission::Unproven,
+            };
             report.with_text(list)
         });
-        ((shown, hides_nothing), failed)
+        ((shown, omission), failed)
     };
     run_tool_inner(config, args, ctx, prepare_args, parse_run, route)
 }
@@ -345,8 +368,8 @@ const SHOWS_MESSAGES: &[&str] = &["golangci-lint", "mypy"];
 static RE_BIOME_RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:(?:lint|assist)/[\w/]+|suppressions/unused)$").unwrap());
 
-/// `eqeqeq`, `import/no-unresolved`, `@typescript-eslint/no-explicit-any`: a rule of a
-/// JavaScript plugin of oxlint.
+/// `eqeqeq`, `import/no-unresolved`, `@typescript-eslint/no-explicit-any`: a rule of ESLint
+/// or of a JavaScript plugin of oxlint.
 static RE_ESLINT_RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:@?[\w.-]+/)*[\w-]+$").unwrap());
 
@@ -1099,6 +1122,7 @@ mod tests {
                 "\"errorCount\":1",
                 "\"errorCount\":2",
             ),
+            (eslint::parse_impl, eslint_text, "semicolon", "semi\ncolon"),
             (
                 eslint::parse_impl,
                 eslint_json,
@@ -1171,6 +1195,12 @@ mod tests {
                 swiftlint_text,
                 "\nDone",
                 "\nOops!\nDone",
+            ),
+            (
+                swiftlint::parse_impl,
+                swiftlint_text,
+                "1 violation,",
+                "2 violations,",
             ),
             (
                 swiftlint::parse_impl,
