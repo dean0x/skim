@@ -1,9 +1,13 @@
 use std::process::ExitCode;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::combine_output;
@@ -46,6 +50,10 @@ fn parse_ls(output: &CommandOutput) -> ParseResult<PkgResult> {
         return ParseResult::Full(result);
     }
 
+    if let Some(result) = passed_tree(output) {
+        return ParseResult::Full(result);
+    }
+
     // Tier 2: Regex (count package lines)
     let combined = combine_output(output);
     if let Some(result) = try_parse_ls_regex(&combined) {
@@ -57,6 +65,43 @@ fn parse_ls(output: &CommandOutput) -> ParseResult<PkgResult> {
 
     // Tier 3: Passthrough
     ParseResult::Passthrough(combined.into_owned())
+}
+
+/// The first line of a tree: the project and its folder.
+static RE_NPM_LS_ROOT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\S+@\S+ (?:/|[A-Za-z]:\\).*$").expect("valid regex"));
+
+/// A direct dependency without a problem. npm draws the tree with ASCII too.
+static RE_NPM_LS_ENTRY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:[├└]──|[+`]--) (@?[^@\s]+@\S+)$").expect("valid regex"));
+
+/// The view of a tree of direct dependencies of a run that passed: each package,
+/// and each other line, up to the bound of [`lines_of_view`]. A tree with a deeper
+/// level or a mark on a package gives `None`.
+fn passed_tree(output: &CommandOutput) -> Option<PkgResult> {
+    if !matches!(output.exit_code, None | Some(0)) {
+        return None;
+    }
+    let (mut root, mut tree, mut total) = (false, false, 0);
+    let details = lines_of_view(output.stdout.lines(), |line| {
+        if let Some(entry) = RE_NPM_LS_ENTRY.captures(line) {
+            total += 1;
+            return Line::Shown(entry[1].to_string());
+        }
+        if RE_NPM_LS_ROOT.is_match(line) {
+            root = true;
+        } else if line != "└── (empty)" {
+            tree |= line.starts_with(['├', '└', '│', '+', '`', '|', ' ']);
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    if !root || tree {
+        return None;
+    }
+    let operation = PkgOperation::List { total, flagged: 0 };
+    let result = PkgResult::new("npm".to_string(), operation, true, details);
+    Some(result.complete_if(true))
 }
 
 fn try_parse_ls_json(stdout: &str) -> Option<PkgResult> {

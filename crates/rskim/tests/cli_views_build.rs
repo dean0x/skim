@@ -989,6 +989,42 @@ fn a_warning_of_a_passed_install_stays() {
     }
 }
 
+const NPM_LS_PASSED: &str = "demo@1.0.0 /w/demo\n├── left-pad@1.3.0\n└── ms@2.1.3\n\n";
+
+const PIP_OUTDATED: &str =
+    "Package Version Latest Type\n------- ------- ------ -----\nsix     1.15.0  1.16.0 wheel\n";
+
+#[test]
+fn a_passed_list_is_short() {
+    let ls = skim_with_stub("npm", NPM_LS_PASSED, "", &["npm", "ls"]);
+    let outdated = skim_with_stub("pip", PIP_OUTDATED, "", &["pip", "list", "--outdated"]);
+
+    assert_view(
+        &ls,
+        "npm list 2 total 0 flagged\n left-pad@1.3.0\n ms@2.1.3\n",
+    );
+    assert_view(
+        &outdated,
+        "pip outdated 1 packages\n six     1.15.0  1.16.0 wheel\n",
+    );
+}
+
+#[test]
+fn a_mark_or_a_warning_of_a_passed_list_stays() {
+    let marked = NPM_LS_PASSED.replace("ms@2.1.3", "ms@2.1.3 extraneous");
+    let deep = NPM_LS_PASSED.replace("└── ms@2.1.3", "└─┬ ms@2.1.3\n  └── deeper@1.0.0");
+    for tree in [&marked, &deep] {
+        let run = skim_with_stub("npm", tree, "", &["npm", "ls", "--all"]);
+
+        assert_eq!(text(&run.stdout), *tree, "{}", both(&run));
+    }
+
+    let stderr = format!("WARNING: {CAUSE}\n");
+    let run = skim_with_stub("pip", PIP_OUTDATED, &stderr, &["pip", "list", "--outdated"]);
+
+    assert_eq!(text(&run.stderr), stderr, "{}", both(&run));
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================

@@ -13,6 +13,7 @@ use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -295,6 +296,10 @@ fn parse_list(output: &CommandOutput) -> ParseResult<PkgResult> {
         return ParseResult::Full(result);
     }
 
+    if let Some(result) = passed_outdated_table(output) {
+        return ParseResult::Full(result);
+    }
+
     // Tier 2: Regex
     let combined = super::combine_output(output);
     if let Some(result) = try_parse_list_regex(&combined) {
@@ -334,6 +339,44 @@ fn try_parse_list_json(stdout: &str) -> Option<PkgResult> {
         details,
     );
     Some(result.complete_if(complete))
+}
+
+/// The head of the table of `pip list --outdated`. An editable install adds a
+/// column, and `pip list` has only the first two.
+static RE_PIP_HEAD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Package +Version +Latest +Type$").expect("valid regex"));
+
+static RE_PIP_RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^-+(?: +-+){3}$").expect("valid regex"));
+
+static RE_PIP_ROW: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\S+ +\S+ +\S+ +(?:wheel|sdist)$").expect("valid regex"));
+
+/// The view of the table of a run that passed: each row, and each other line, up to
+/// the bound of [`lines_of_view`]. The view does not stand for stderr.
+fn passed_outdated_table(output: &CommandOutput) -> Option<PkgResult> {
+    if !matches!(output.exit_code, None | Some(0)) {
+        return None;
+    }
+    let (mut head, mut count) = (false, 0);
+    let details = lines_of_view(output.stdout.lines(), |line| {
+        if RE_PIP_ROW.is_match(line) {
+            count += 1;
+            return Line::Shown(line.to_string());
+        }
+        if RE_PIP_HEAD.is_match(line) {
+            head = true;
+        } else if !RE_PIP_RULE.is_match(line) {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    if !head {
+        return None;
+    }
+    let operation = PkgOperation::Outdated { count };
+    let result = PkgResult::new("pip".to_string(), operation, true, details);
+    Some(result.complete_if(true))
 }
 
 fn try_parse_list_regex(text: &str) -> Option<PkgResult> {
