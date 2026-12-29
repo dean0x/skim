@@ -18,7 +18,8 @@ use regex::Regex;
 
 use super::{BuildParser, run_parsed_command};
 use crate::output::ParseResult;
-use crate::output::canonical::BuildResult;
+use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -80,6 +81,63 @@ static MAVEN_INFO_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| {
 // Three-tier parser
 // ============================================================================
 
+/// The `[INFO]` lines of a passed run that tell only its progress, after the tag.
+static MAVEN_PROGRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:\[INFO\](?: (?:",
+        r"-{3,}.*|--- .+ ---|<<< .+ <<<|>>> .+ >>>|Scanning for projects\.\.\.|Building .*|  from .*pom\.xml|",
+        r"Copying \d+ resources?\b.*|Using '.+' encoding to copy .*|skip non existing resourceDirectory .*|",
+        r"Changes detected - .*|Recompiling the module .*|Compiling \d+ source files? .*|",
+        r"Nothing to compile.*|No sources to compile|Using auto detected provider .*| T E S T S|",
+        r"Running \S+|Tests run: \d+, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .*|Results:|",
+        r"BUILD SUCCESS|Finished at: .*|Reactor (?:Summary|Build Order).*|",
+        r".+ \.{2,} SUCCESS \[.*\]|\S.* +\[(?:pom|jar|war)\]|Download(?:ing|ed) from .*|",
+        r"Installing .+ to .+",
+        r"))?|-{3,}| T E S T S)$",
+    ))
+    .expect("valid regex")
+});
+
+/// A count of failed tests that is not zero.
+static MAVEN_FAILED_TESTS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:Failures|Errors): [1-9]").expect("valid regex"));
+
+/// The view of a run that passed: the result, the count of its tests, and each line
+/// that is no progress, up to the bound of [`lines_of_view`]. A line of a failure
+/// gives `None`.
+fn passed_run(text: &str) -> Option<BuildResult> {
+    let mut duration = None;
+    let mut passed = false;
+    let kept = lines_of_view(text.lines(), |line| {
+        passed |= line == "[INFO] BUILD SUCCESS";
+        if let Some(caps) = MAVEN_TIME_RE.captures(line) {
+            duration = parse_maven_duration(caps[1].trim());
+        } else if let Some(total) = line.strip_prefix("[INFO] Tests run: ")
+            && !total.contains("Time elapsed")
+        {
+            return Line::Shown(format!("Tests run: {total}"));
+        } else if !MAVEN_PROGRESS_RE.is_match(line) {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    let failed = |line: &String| {
+        line.starts_with("[ERROR]")
+            || line.contains("BUILD FAILURE")
+            || MAVEN_FAILED_TESTS_RE.is_match(line)
+    };
+    if !passed || kept.iter().any(failed) {
+        return None;
+    }
+    let warnings = kept
+        .iter()
+        .filter(|line| line.starts_with("[WARNING]"))
+        .count();
+    let result = BuildResult::new(true, warnings, 0, duration, vec![]);
+    let result = result.with_warnings(WarningChannel::Detail(kept));
+    Some(result.complete_if(true))
+}
+
 fn parse_maven(output: &CommandOutput) -> ParseResult<BuildResult> {
     // Empty output → reflect exit code
     if output.stdout.trim().is_empty() && output.stderr.trim().is_empty() {
@@ -89,6 +147,12 @@ fn parse_maven(output: &CommandOutput) -> ParseResult<BuildResult> {
 
     // Zero-copy when stderr is empty (Cow::Borrowed fast path), owned otherwise.
     let combined = crate::cmd::combine_output(output);
+
+    if output.exit_code == Some(0)
+        && let Some(result) = passed_run(&combined)
+    {
+        return ParseResult::Full(result);
+    }
 
     // Tier 1: Diagnostics
     if let Some(result) = try_tier1_diagnostics(&combined, output.exit_code) {

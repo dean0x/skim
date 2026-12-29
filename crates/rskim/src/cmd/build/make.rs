@@ -26,7 +26,8 @@ use regex::Regex;
 
 use super::{BuildParser, run_parsed_command};
 use crate::output::ParseResult;
-use crate::output::canonical::BuildResult;
+use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -49,8 +50,32 @@ pub(crate) fn run(
         "install GNU make (apt install make / brew install make)",
         show_stats,
         rec,
-        BuildParser::of(parse_make),
+        BuildParser::of(if asks_for_the_text(args) {
+            the_text_of_make
+        } else {
+            parse_make
+        }),
     )
+}
+
+/// Whether the user asks for the commands (`-n`) or the rules (`-p`) and not for a
+/// build. Short options can be one word: `-Bn`.
+fn asks_for_the_text(args: &[String]) -> bool {
+    const LONG: &[&str] = &["--just-print", "--dry-run", "--recon", "--print-data-base"];
+    // An option after one of these letters is its value: `-Cnew`, `-fplan.mk`.
+    const TAKES_A_VALUE: &[char] = &['C', 'E', 'I', 'W', 'f', 'j', 'l', 'o'];
+    args.iter().any(|arg| {
+        let short = arg.strip_prefix('-').filter(|name| !name.starts_with('-'));
+        LONG.contains(&arg.as_str())
+            || short.is_some_and(|letters| {
+                let mut own = letters.chars().take_while(|c| !TAKES_A_VALUE.contains(c));
+                own.any(|letter| matches!(letter, 'n' | 'p'))
+            })
+    })
+}
+
+fn the_text_of_make(output: &CommandOutput) -> ParseResult<BuildResult> {
+    ParseResult::Passthrough(crate::cmd::combine_output(output).into_owned())
 }
 
 // ============================================================================
@@ -102,6 +127,55 @@ static CMAKE_PROGRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\[\s*\d+%\] (?:Building|Linking|Scanning|Generating)").expect("valid regex")
 });
 
+/// A line of a build that tells nothing to act on: a folder change, a compiler or
+/// archiver command and a CMake progress line. A program that a recipe starts can
+/// print each other line.
+static BUILD_STEP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:make(?:\[\d+\])?: (?:Entering|Leaving) directory '.*'|",
+        r"(?:[\w./-]*/)?(?:[\w.-]+-)?(?:gcc|g\+\+|cc|c\+\+|clang|clang\+\+)",
+        r"(?: \S+)* -(?:c|o)(?: \S+)+|",
+        r"(?:ar|ranlib) [-\w]+(?: \S+)+|",
+        r"\[\s*\d+%\] (?:Building|Linking|Scanning|Generating|Built target) .*)$",
+    ))
+    .expect("valid regex")
+});
+
+/// The view of a run that passed: each line of both streams that is no build step, up
+/// to the bound of [`lines_of_view`]. A line of a failure gives `None`: make can ignore
+/// the failure of a command.
+fn passed_run(output: &CommandOutput) -> Option<BuildResult> {
+    if output.exit_code != Some(0) {
+        return None;
+    }
+    let mut steps = false;
+    let lines = output.stdout.lines().chain(output.stderr.lines());
+    let kept = lines_of_view(lines, |line| {
+        if BUILD_STEP_RE.is_match(line) {
+            steps = true;
+            Line::Known
+        } else {
+            Line::Unknown
+        }
+    })?;
+    let severity = |line: &str| {
+        let found = GCC_DIAGNOSTIC_RE.captures(line)?;
+        found.get(4).map(|word| word.as_str().to_string())
+    };
+    let fails = |line: &String| {
+        severity(line).is_some_and(|word| word.ends_with("error"))
+            || line.contains(" *** ")
+            || LINKER_ERROR_RE.is_match(line)
+    };
+    if !steps || kept.iter().any(fails) {
+        return None;
+    }
+    let warnings = kept.iter().filter(|line| line.contains(": warning: "));
+    let result = BuildResult::new(true, warnings.count(), 0, None, vec![]);
+    let result = result.with_warnings(WarningChannel::Detail(kept));
+    Some(result.complete_if(true))
+}
+
 // ============================================================================
 // Three-tier parser
 // ============================================================================
@@ -115,6 +189,10 @@ fn parse_make(output: &CommandOutput) -> ParseResult<BuildResult> {
     }
 
     let combined = format!("{}\n{}", output.stdout, output.stderr);
+
+    if let Some(result) = passed_run(output) {
+        return ParseResult::Full(result);
+    }
 
     // Tier 1: Diagnostics
     if let Some(result) = try_tier1_diagnostics(&combined, output.exit_code) {
@@ -410,30 +488,30 @@ mod tests {
     // ========================================================================
 
     #[test]
-    fn test_tier2_noise_strip_recursive() {
-        let fixture = load_fixture("build", "make_recursive.txt");
-        let output = make_output_full(&fixture, "", Some(0));
-        let result = parse_make(&output);
-        assert!(
-            result.is_degraded(),
-            "expected Degraded, got {:?}",
-            result.tier_name()
-        );
-        if let ParseResult::Degraded(_, markers) = &result {
-            assert!(markers.iter().any(|m| m.contains("noise-stripped")));
+    fn a_passed_run_of_known_steps_is_proven() {
+        for name in ["make_recursive.txt", "make_success.txt"] {
+            let output = make_output_full(&load_fixture("build", name), "", Some(0));
+            let ParseResult::Full(view) = parse_make(&output) else {
+                panic!("{name}: no Full result");
+            };
+            assert!(view.success && view.is_complete(), "{name}");
         }
     }
 
+    /// A failed run without a known error keeps its lines, and is not proven.
     #[test]
-    fn test_tier2_noise_strip_success() {
-        let fixture = load_fixture("build", "make_success.txt");
-        let output = make_output_full(&fixture, "", Some(0));
-        let result = parse_make(&output);
-        assert!(
-            result.is_degraded(),
-            "expected Degraded, got {:?}",
-            result.tier_name()
-        );
+    fn a_failed_run_of_known_steps_is_not_proven() {
+        for name in ["make_recursive.txt", "make_success.txt"] {
+            let output = make_output_full(&load_fixture("build", name), "", Some(2));
+            let ParseResult::Degraded(view, markers) = parse_make(&output) else {
+                panic!("{name}: no Degraded result");
+            };
+            assert!(
+                markers.iter().any(|m| m.contains("noise-stripped")),
+                "{name}"
+            );
+            assert!(!view.success && !view.is_complete(), "{name}");
+        }
     }
 
     // ========================================================================

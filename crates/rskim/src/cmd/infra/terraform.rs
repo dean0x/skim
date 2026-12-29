@@ -1,8 +1,9 @@
-//! Terraform CLI parser with three-tier degradation (#117).
+//! Terraform handler: `terraform plan` and `terraform apply`.
 //!
-//! Executes `terraform` and parses the output into structured `InfraResult`.
-//!
-//! Supports: `terraform plan`, `terraform apply`
+//! The view is the text of terraform without its progress lines and the legend
+//! of the action symbols. Each other line stays byte for byte, so the resources
+//! with their reasons, the attribute changes, the warnings, the drift, the ids
+//! and the outputs all reach the reader. With no such line, the output is raw.
 //!
 //! # SAFETY INVARIANTS
 //!
@@ -14,12 +15,11 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::Value;
 
 use crate::output::ParseResult;
-use crate::output::canonical::{InfraItem, InfraResult};
+use crate::runner::CommandOutput;
 
-use super::{combine_stdout_stderr, passthrough_parse};
+use super::{find_subcommand_index, without_known_lines};
 use crate::analytics::CommandType;
 use crate::cmd::{ToolRunConfig, run_tool};
 
@@ -38,34 +38,56 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     never_passthrough: false,
 };
 
-/// Matches the plan summary line in text output.
-static RE_PLAN_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"Plan:\s+(\d+) to add,\s+(\d+) to change,\s+(\d+) to destroy").unwrap()
+/// A whole progress line: a resource address at the start of the line, then a
+/// known state of a run that is not complete.
+static RE_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#"^(?:module\.[\w-]+(?:\[(?:\d+|"[^"]*")\])?\.)*"#,
+        r#"(?:data\.)?[\w-]+\.[\w-]+(?:\[(?:\d+|"[^"]*")\])?: "#,
+        r"(?:Refreshing state\.\.\.(?: \[id=[^\]]*\])?",
+        r"|Reading\.\.\.",
+        r"|Still (?:creating|modifying|destroying|reading)\.\.\. ",
+        r"\[(?:id=[^\]]*, )?[0-9hms]+ elapsed\])$",
+    ))
+    .unwrap()
 });
 
-/// Matches the apply summary line.
-static RE_APPLY_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"Apply complete! Resources:\s+(\d+) added,\s+(\d+) changed,\s+(\d+) destroyed")
-        .unwrap()
-});
+/// The sentence before the legend. It is on two lines.
+const LEGEND_SENTENCE: [&str; 2] = [
+    "Terraform used the selected providers to generate the following execution",
+    "plan. Resource actions are indicated with the following symbols:",
+];
 
-/// Matches resource action lines in text output: `# resource.name will be created/destroyed/updated`
-static RE_RESOURCE_ACTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"#\s+(\S+)\s+will be (created|destroyed|updated in-place|replaced)").unwrap()
-});
+/// The lines of the legend.
+const LEGEND_SYMBOLS: &[&str] = &[
+    "  + create",
+    "  ~ update in-place",
+    "  - destroy",
+    "-/+ destroy and then create replacement",
+    "+/- create replacement and then destroy",
+    " <= read (data resources)",
+    "  . forget",
+];
 
 /// Run `skim terraform [args...]`.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    let subcmd = args.first().map(|s| s.as_str()).unwrap_or("");
-
-    match subcmd {
-        "plan" => run_tool(plan_config(args), args, ctx, prepare_args, parse_plan),
-        "apply" => run_tool(CONFIG, args, ctx, prepare_args, parse_apply),
-        _ => run_tool(CONFIG, args, ctx, prepare_args, passthrough_parse),
+    match subcommand(args) {
+        "plan" => run_tool(plan_config(args), args, ctx, prepare_args, parse_impl),
+        "apply" => run_tool(CONFIG, args, ctx, prepare_args, parse_impl),
+        _ => run_tool(CONFIG, args, ctx, prepare_args, |output| {
+            ParseResult::<String>::Passthrough(output.stdout.clone())
+        }),
     }
+}
+
+/// The first argument that is no flag. Each global flag of terraform is one word,
+/// such as `-chdir=DIR`.
+fn subcommand(args: &[String]) -> &str {
+    args.get(find_subcommand_index(args, &[]))
+        .map_or("", String::as_str)
 }
 
 /// Exit code 2 means "changes found" only with `-detailed-exitcode`. In each
@@ -89,247 +111,103 @@ pub(crate) fn prepare_args(_args: &mut Vec<String>) {
     // Intentionally empty: NEVER inject -json for terraform.
 }
 
-/// Three-tier parse for `terraform plan`.
-fn parse_plan(output: &crate::runner::CommandOutput) -> ParseResult<InfraResult> {
-    parse_terraform_output(output, "plan")
+/// The view of a `plan` or an `apply`, or the raw text if no line can go.
+fn parse_impl(output: &CommandOutput) -> ParseResult<String> {
+    match view(&output.stdout) {
+        Some(view) => ParseResult::Full(view),
+        None => ParseResult::Passthrough(output.stdout.clone()),
+    }
 }
 
-/// Three-tier parse for `terraform apply`.
-fn parse_apply(output: &crate::runner::CommandOutput) -> ParseResult<InfraResult> {
-    parse_terraform_output(output, "apply")
-}
-
-fn parse_terraform_output(
-    output: &crate::runner::CommandOutput,
-    subcmd: &str,
-) -> ParseResult<InfraResult> {
-    let combined = combine_stdout_stderr(output);
-    let text = combined.trim();
-
-    if text.is_empty() {
-        return ParseResult::Passthrough(String::new());
-    }
-
-    // Tier 1: NDJSON (structured JSON output from `terraform plan -json`)
-    if let Some(result) = try_parse_ndjson(text, subcmd) {
-        return ParseResult::Full(result);
-    }
-
-    // Tier 2: regex on text output
-    if let Some(result) = try_parse_text(text, subcmd) {
-        return ParseResult::Degraded(
-            result,
-            vec![format!("terraform {subcmd}: using text parser")],
-        );
-    }
-
-    // Tier 3: passthrough
-    ParseResult::Passthrough(combined.into_owned())
-}
-
-fn try_parse_ndjson(text: &str, subcmd: &str) -> Option<InfraResult> {
-    // Quick format check: bail early if no line looks like a JSON object.
-    // The actual parse happens in the main loop below.
-    if !text.lines().any(|l| l.trim().starts_with('{')) {
-        return None;
-    }
-
-    let mut add = 0u64;
-    let mut change = 0u64;
-    let mut remove = 0u64;
-    let mut resources: Vec<InfraItem> = Vec::new();
-    let mut found_summary = false;
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || !trimmed.starts_with('{') {
-            continue;
+fn view(text: &str) -> Option<String> {
+    let mut in_legend = false;
+    let mut in_outputs = false;
+    let is_noise = |line: &str| {
+        // An output value can be a text of several lines that are not indented.
+        in_outputs |= line.starts_with("Outputs:") || line.starts_with("Changes to Outputs:");
+        if in_outputs {
+            return false;
         }
-        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-
-        match obj["type"].as_str() {
-            Some("change_summary") => {
-                found_summary = true;
-                add = obj["changes"]["add"].as_u64().unwrap_or(0);
-                change = obj["changes"]["change"].as_u64().unwrap_or(0);
-                remove = obj["changes"]["remove"].as_u64().unwrap_or(0);
-            }
-            Some("planned_change") | Some("apply_start") => {
-                let addr = obj["change"]["resource"]["addr"]
-                    .as_str()
-                    .or_else(|| obj["hook"]["resource"]["addr"].as_str())
-                    .unwrap_or("unknown");
-                let action = obj["change"]["action"]
-                    .as_str()
-                    .or_else(|| obj["hook"]["action"].as_str())
-                    .unwrap_or("change");
-                if resources.len() < 50 {
-                    resources.push(InfraItem {
-                        label: addr.to_string(),
-                        value: action.to_string(),
-                    });
-                }
-            }
-            _ => {}
+        if line == LEGEND_SENTENCE[1] {
+            in_legend = true;
+            return true;
         }
-    }
-
-    if !found_summary && resources.is_empty() {
-        return None;
-    }
-
-    let summary = format!("+{add} ~{change} -{remove}");
-    Some(InfraResult::new(
-        "terraform".to_string(),
-        subcmd.to_string(),
-        summary,
-        resources,
-    ))
+        in_legend &= LEGEND_SYMBOLS.contains(&line);
+        in_legend || line == LEGEND_SENTENCE[0] || RE_PROGRESS.is_match(line)
+    };
+    without_known_lines("terraform", "progress and legend lines", text, is_noise)
+        .map(|(marker, kept)| format!("{marker}\n{kept}"))
 }
-
-fn try_parse_text(text: &str, subcmd: &str) -> Option<InfraResult> {
-    // Handle "No changes." case
-    if text.contains("No changes.") {
-        return Some(InfraResult::new(
-            "terraform".to_string(),
-            subcmd.to_string(),
-            "no changes".to_string(),
-            vec![],
-        ));
-    }
-
-    // Look for summary line (plan or apply)
-    let summary_caps = RE_PLAN_SUMMARY
-        .captures(text)
-        .or_else(|| RE_APPLY_SUMMARY.captures(text));
-
-    let caps = summary_caps?;
-
-    let add: u64 = caps[1].parse().unwrap_or(0);
-    let change: u64 = caps[2].parse().unwrap_or(0);
-    let remove: u64 = caps[3].parse().unwrap_or(0);
-    let summary = format!("+{add} ~{change} -{remove}");
-
-    // Extract individual resource actions
-    let resources: Vec<InfraItem> = RE_RESOURCE_ACTION
-        .captures_iter(text)
-        .take(50)
-        .map(|caps| InfraItem {
-            label: caps[1].to_string(),
-            value: caps[2].to_string(),
-        })
-        .collect();
-
-    Some(InfraResult::new(
-        "terraform".to_string(),
-        subcmd.to_string(),
-        summary,
-        resources,
-    ))
-}
-
-// ============================================================================
-// Unit tests
-// ============================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cmd::test_utils::{load_fixture, make_output};
 
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(ToString::to_string).collect()
+    }
+
     #[test]
-    fn test_tier1_plan_ndjson_full_result() {
-        let fixture = load_fixture("infra", "terraform_plan_ndjson.json");
-        let output = make_output(&fixture);
-        let result = parse_plan(&output);
+    fn a_text_with_no_known_line_is_raw() {
+        let text = load_fixture("infra", "terraform_plan_no_changes.txt");
+
+        let result = parse_impl(&make_output(&text));
+
         assert!(
-            matches!(result, ParseResult::Full(_)),
-            "expected Full, got {result:?}"
+            matches!(&result, ParseResult::Passthrough(raw) if *raw == text),
+            "{result:?}"
         );
-        if let ParseResult::Full(r) = result {
-            let display = r.to_string();
-            assert!(display.contains("+2"), "should contain add count");
-            assert!(display.contains("~1"), "should contain change count");
+    }
+
+    #[test]
+    fn only_a_whole_progress_line_goes() {
+        let gone = [
+            "aws_instance.web: Refreshing state... [id=i-1]",
+            "module.a[0].module.b[\"x y\"].data.aws_ami.base: Reading...",
+            "aws_instance.web[1]: Still destroying... [id=i-1, 1m0s elapsed]",
+        ];
+        let stay = [
+            "  aws_instance.web: Reading...",
+            "aws_instance.web: Reading... failed",
+            "aws_instance.web (local-exec): Reading...",
+            "aws_instance.web: Creating...",
+            "aws_instance.web: Creation complete after 1s [id=i-1]",
+            "data.aws_ami.base: Read complete after 1s [id=ami-1]",
+        ];
+
+        for line in gone {
+            assert!(RE_PROGRESS.is_match(line), "{line}");
+        }
+        for line in stay {
+            assert!(!RE_PROGRESS.is_match(line), "{line}");
         }
     }
 
     #[test]
-    fn test_tier1_apply_ndjson_full_result() {
-        let fixture = load_fixture("infra", "terraform_apply_ndjson.json");
-        let output = make_output(&fixture);
-        let result = parse_apply(&output);
-        assert!(
-            matches!(result, ParseResult::Full(_)),
-            "expected Full, got {result:?}"
-        );
-        if let ParseResult::Full(r) = result {
-            assert!(r.to_string().contains("+2"));
-        }
+    fn the_subcommand_follows_the_global_flags() {
+        assert_eq!(subcommand(&strings(&["-chdir=infra", "plan"])), "plan");
+        assert_eq!(subcommand(&strings(&["-version"])), "");
     }
 
     #[test]
-    fn test_tier2_plan_text_degraded() {
-        let fixture = load_fixture("infra", "terraform_plan_text.txt");
-        let output = make_output(&fixture);
-        let result = parse_plan(&output);
-        assert!(
-            matches!(result, ParseResult::Degraded(_, _)),
-            "expected Degraded, got {result:?}"
-        );
-        if let ParseResult::Degraded(r, _) = result {
-            let display = r.to_string();
-            assert!(display.contains("+2"), "should contain add count");
-            assert!(display.contains("aws_instance"), "should contain resource");
-        }
-    }
+    fn exit_code_2_is_expected_only_with_detailed_exitcode() {
+        let detailed = plan_config(&strings(&["plan", "-detailed-exitcode"]));
+        let plain = plan_config(&strings(&["plan"]));
 
-    #[test]
-    fn test_tier2_no_changes_edge_case() {
-        let fixture = load_fixture("infra", "terraform_plan_no_changes.txt");
-        let output = make_output(&fixture);
-        let result = parse_plan(&output);
-        assert!(matches!(result, ParseResult::Degraded(_, _)));
-        if let ParseResult::Degraded(r, _) = result {
-            assert!(r.to_string().contains("no changes"));
-        }
-    }
-
-    #[test]
-    fn test_tier3_passthrough_on_garbage() {
-        let output = make_output("Error: error configuring Terraform AWS Provider");
-        let result = parse_plan(&output);
-        assert!(matches!(result, ParseResult::Passthrough(_)));
-    }
-
-    #[test]
-    fn test_empty_passthrough() {
-        let output = make_output("");
-        let result = parse_plan(&output);
-        assert!(matches!(result, ParseResult::Passthrough(_)));
-    }
-
-    /// Safety invariant: prepare_args MUST NEVER inject -json for terraform.
-    #[test]
-    fn test_prepare_args_is_noop() {
-        let mut args = vec!["plan".to_string(), "-var-file=prod.tfvars".to_string()];
-        let original = args.clone();
-        prepare_args(&mut args);
-        assert_eq!(
-            args, original,
-            "prepare_args MUST NOT inject -json for terraform"
-        );
+        assert_eq!(detailed.expected_exit_codes, &[2]);
+        assert!(plain.expected_exit_codes.is_empty());
     }
 
     /// Safety invariant: verify no -json flag appears in args after prepare_args.
     #[test]
     fn test_prepare_args_never_injects_json_flag() {
         for subcmd in &["plan", "apply", "destroy"] {
-            let mut args = vec![subcmd.to_string()];
+            let mut args = strings(&[subcmd, "-var-file=prod.tfvars"]);
+            let original = args.clone();
             prepare_args(&mut args);
-            assert!(
-                !args.contains(&"-json".to_string()),
+            assert_eq!(
+                args, original,
                 "prepare_args must never inject -json for terraform {subcmd}"
             );
         }

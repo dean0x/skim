@@ -87,7 +87,7 @@ fn try_rewrite_by(
 
     // Step 1b: Honor SKIM_PASSTHROUGH=<truthy> as a command prefix.
     //
-    // When an agent runs `SKIM_PASSTHROUGH=1 gh pr list`, the hook rewrites
+    // When an agent runs `SKIM_PASSTHROUGH=1 git log`, the hook rewrites
     // its own env but the child inherits that env var. The env-prefix form
     // lets callers bypass rewriting for a single invocation without setting
     // or unsetting the global env, which is useful in scripts. SEE: AD-RW-14.
@@ -308,7 +308,6 @@ fn try_rewrite_by(
 fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
     match prefix {
         ["aws"] => aws_reads_only(tail),
-        ["gh", "api"] => gh_api_reads_only(tail),
         ["curl"] => curl_reads_only(tail),
         ["biome"] | ["npx", "biome"] => tail.first().is_some_and(|subcommand| {
             crate::cmd::lint::biome::PARSED_SUBCOMMANDS.contains(subcommand)
@@ -416,30 +415,6 @@ fn curl_reads_only(tail: &[&str]) -> bool {
             short.contains(['c', 'd', 'D', 'F', 'J', 'K', 'o', 'O', 'Q', 'T', 'X'])
         }),
     })
-}
-
-fn gh_api_reads_only(tail: &[&str]) -> bool {
-    for (index, arg) in tail.iter().enumerate() {
-        // A standalone -X is handled below. Decline a short cluster if it
-        // can select a method or supply a field.
-        let short_write_flag = arg.strip_prefix('-').is_some_and(|short| {
-            !short.starts_with(['-', 'X'])
-                && short.bytes().any(|byte| matches!(byte, b'X' | b'f' | b'F'))
-        });
-        if short_write_flag || should_skip_by_flag(&[arg], &["--field", "--raw-field", "--input"]) {
-            return false;
-        }
-        let method = match *arg {
-            "-X" | "--method" => Some(tail.get(index + 1).copied().unwrap_or_default()),
-            _ => arg
-                .strip_prefix("--method=")
-                .or_else(|| arg.strip_prefix("-X")),
-        };
-        if method.is_some_and(|method| method != "GET") {
-            return false;
-        }
-    }
-    true
 }
 
 /// Skip global flags in a token slice to find the subcommand index.
@@ -1156,10 +1131,10 @@ mod tests {
 
     #[test]
     fn test_strict_match_glued_short_flag_rewrites() {
-        let result = try_rewrite(&["gh", "pr", "view", "-qexpression"])
+        let result = try_rewrite(&["mvn", "test", "-Xexpression"])
             .expect("a joined flag does not match the exact flag");
-        assert!(result.tokens.iter().any(|word| word == "-qexpression"));
-        assert!(try_rewrite(&["gh", "pr", "view", "-q", "expression"]).is_none());
+        assert!(result.tokens.iter().any(|word| word == "-Xexpression"));
+        assert!(try_rewrite(&["mvn", "test", "-X"]).is_none());
     }
 
     // ========================================================================

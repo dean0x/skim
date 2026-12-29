@@ -26,10 +26,13 @@ use serde_json::Value;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
+use crate::output::canonical::{LintIssue, LintResult, LintSeverity, ReportsFailure};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
-use super::{combine_stdout_stderr, group_issues, known_report, run_linter_on};
+use super::{
+    combine_stdout_stderr, group_issues, group_report, known_report, of_the_run, run_linter_on,
+};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::{ToolRoute, knows_fields};
@@ -222,9 +225,15 @@ pub(crate) fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult
 
     if let Ok(report) = serde_json::from_str(output.stdout.trim()) {
         return match parse_report(&report) {
-            Some(result) => ParseResult::Full(result),
+            Some(result) => ParseResult::Full(of_the_run(result, output.exit_code)),
             None => ParseResult::Passthrough(combined.into_owned()),
         };
+    }
+
+    if matches!(output.exit_code, None | Some(0))
+        && let Some(result) = clean_text(&combined)
+    {
+        return ParseResult::Full(result.with_stderr_read());
     }
 
     if let Some(result) = try_parse_text_regex(&combined) {
@@ -235,6 +244,33 @@ pub(crate) fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult
     }
 
     ParseResult::Passthrough(combined.into_owned())
+}
+
+/// The view of the plain text of a run that checked files and found nothing: the
+/// line that says so, and each line without a known form, up to the bound of
+/// [`lines_of_view`]. A line of a finding gives `None`.
+fn clean_text(text: &str) -> Option<LintResult> {
+    let mut clean = false;
+    let other = lines_of_view(text.lines(), |line| {
+        let checked = RE_BIOME_FILES.captures(line).is_some_and(|found| {
+            &found["read"] != "0" && found.name("end").is_some() && found.name("fixed").is_none()
+        });
+        clean |= checked;
+        match checked {
+            true => Line::Known,
+            false => Line::Unknown,
+        }
+    })?;
+    let finding =
+        |line: &String| RE_BIOME_FOUND.is_match(line) || RE_BIOME_TEXT_DIAG.is_match(line);
+    if !clean || other.iter().any(finding) || RE_BIOME_FAILED.is_match(text) {
+        return None;
+    }
+    let report = group_report("biome", vec![], true);
+    Some(match other.is_empty() {
+        true => report,
+        false => report.with_note(other.join("\n")),
+    })
 }
 
 fn run_format(
@@ -250,7 +286,7 @@ fn parse_format_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     let text = format!("{}{}", output.stdout, output.stderr);
 
     if let Some(result) = try_parse_format_structured(&text) {
-        return ParseResult::Full(result);
+        return ParseResult::Full(result.with_stderr_read());
     }
 
     // Empty output on exit 0 = all files already formatted
@@ -454,9 +490,7 @@ fn try_parse_text_regex(text: &str) -> Option<LintResult> {
 /// Read the text of `biome format --write`, or give `None` if it has a line that the
 /// summary does not tell. That line can be an error, and piped text has no exit code.
 fn read_write_run(text: &str) -> Option<LintResult> {
-    let mut lines = text
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with("//"));
+    let mut lines = text.lines().filter(|line| !line.is_empty());
     let caps = RE_BIOME_FILES.captures(lines.next()?)?;
     if lines.next().is_some() {
         return None;
@@ -465,7 +499,7 @@ fn read_write_run(text: &str) -> Option<LintResult> {
     if read == 0 {
         return Some(without_files());
     }
-    let result = LintResult::formatted("biome".to_string(), read);
+    let result = LintResult::formatted("biome".to_string(), read).complete_if(true);
     if caps.name("end").is_none() {
         return Some(result);
     }
@@ -537,7 +571,6 @@ mod tests {
 
     use crate::cmd::lint::load_lint_fixture as load_fixture;
     use crate::cmd::test_utils::{make_output, make_output_full};
-    use crate::output::canonical::ReportsFailure;
 
     /// Recorded from biome 2.6.9.
     const REPORT: &str = include_str!("../../../tests/fixtures/plain_parity/biome_2_6_fail.json");

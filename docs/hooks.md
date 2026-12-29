@@ -17,7 +17,7 @@ Use `npx rskim` to try skim. For regular use, install it, because `npx` adds abo
 - Only the Claude Code hook changes commands. Other agents run commands as typed. Use `skim <tool>` or opt in to PATH wrappers with `skim init --wrappers`.
 - `skim doctor` reports old hook entries in the global scope and the current project. It exits with code 1 and shows the `skim init --agent` command to remove the entries.
 - If skim is missing or cannot start, your commands run as typed.
-- PreToolUse hook rewrites `ls`, `gh`, `cargo test`, `vitest`, `git diff` into skim equivalents
+- PreToolUse hook rewrites `ls`, `gh run watch`, `cargo test`, `vitest`, `git diff` into skim equivalents
 - `cat` of a code file is not rewritten, so the agent gets the exact bytes of the file. `cat` of declaration files only (`.d.ts`, `.pyi`) becomes a structure view (`skim types.d.ts --mode=structure`). `head` and `tail` on code files become direct skim reads. Skim writes a one-line stderr notice before the output when the view differs from the raw file, so an agent that sees only the start of a large output still sees it. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
 - Hook file rewrites select explicit modes or line limits. The [default character bound](usage.md#default-single-input-limit) does not apply.
 - Two-layer rule system with declarative prefix-swap and custom argument handlers
@@ -33,11 +33,11 @@ Use `npx rskim` to try skim. For regular use, install it, because `npx` adds abo
 
 ## After-run compression (Claude Code auto mode)
 In auto permission mode, Claude Code runs a command without the PreToolUse rewrite. `skim init` also installs a PostToolUse hook, which compresses the output after the command ran.
-- **Commands:** `cat` of one declaration file (`.d.ts`, `.pyi`), `cargo test`, `pytest` (also `python -m pytest`), `eslint`, `ruff check`, `mypy`, `golangci-lint run`, `rubocop`, `oxlint`, `biome check`/`biome lint` and `swiftlint`. Only a successful run is compressed. Supported launchers and lint flags can still get this view when the command ran as typed.
+- **Commands:** `cat` of one declaration file (`.d.ts`, `.pyi`), `cargo test`, `pytest` (also `python -m pytest`), `eslint`, `ruff check`, `mypy`, `golangci-lint run`, `rubocop`, `oxlint`, `biome check`/`biome lint` and `swiftlint`. Only a successful run is compressed, and only if skim knows each line that the view leaves out. Up to 10 other lines stay in the view; with more, the output stays raw. The stderr of the run stays as it is. Supported launchers and lint flags can still get this view when the command ran as typed.
 - **Marker:** skim adds one `[skim]` line to stderr, for example `[skim] compressed view of 'pytest': parsed summary, 494 B → 30 B — SKIM_PASSTHROUGH=1 for full output`. A `cat` view shows `[skim] transformed view (cat → skim --mode=structure): …` instead. `cat` of any other code file stays raw.
 - **Raw output:** run the command again with `SKIM_PASSTHROUGH=1` in front.
 - **Scope:** the hook never runs a command, never reads a file and never returns a permission decision. It changes only the output text it receives.
-- **Limits:** a failed run stays raw, because Claude Code does not let a hook replace its output. Lint tools exit non-zero when they find problems, so only clean or warning-only lint runs can compress. Output of 29,000 characters or more, compound commands, pipes, redirects (including `2>&1`) and env-prefixed commands stay raw. `ruff check` in its default full format stays raw.
+- **Limits:** a failed run stays raw, because Claude Code does not let a hook replace its output. Lint tools exit non-zero when they find problems, so only clean or warning-only lint runs can compress. A text report with warnings gets a view for `eslint` and `swiftlint` only. The other linters need a JSON report, for example from the config of your project. Output of 29,000 characters or more, compound commands, pipes, redirects (including `2>&1`) and env-prefixed commands stay raw.
 - **Existing installs:** run `skim init` again to add the hook entry. `skim doctor` notes a missing entry.
 
 ## Agent guidance
@@ -59,6 +59,7 @@ Auto-detect looks for folders. If a folder is absent, `--agent <name>` can use a
 Skim does not start the agent program.
 
 Skim works in Codex through the guide in `AGENTS.md`. If `AGENTS.override.md` is not empty, Codex ignores that guide.
+`skim init` then names the override file, in the Codex folder or, with `--project`, in the project.
 The public docs of Cursor do not say that the desktop app applies `~/.cursor/rules` to each project. For the app, or for a project outside the home folder, run `skim init --agent cursor --project` in the project.
 `CURSOR_CONFIG_DIR` does not move the Cursor rule file.
 
@@ -89,6 +90,7 @@ Use `skim init --wrappers` to install PATH wrappers.
 
 Use `--dry-run` to see the changes without a write.
 `skim init --uninstall` lists the changes, including old setup files, and asks once for the whole run.
+`skim init --uninstall --project` checks the project for each agent, also an agent with no folder in your home folder.
 If a variable moves an agent folder, uninstall also removes the skim guide and allow entries from the default folder.
 It keeps a guide that another agent reads, and allow entries that do not match the record of skim.
 `skim init` removes only the old Copilot allow entries there, and leaves the guide and the Codex allow entries.

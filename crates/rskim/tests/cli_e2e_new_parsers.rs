@@ -55,19 +55,20 @@ fn test_cypress_tier1_json_fail() {
 }
 
 // ============================================================================
-// Cypress: Tier 2 (regex) — Degraded
+// Cypress: counts in text
 // ============================================================================
 
+/// The counts do not name the pending test, so a short view would hide it.
 #[test]
-fn test_cypress_tier2_regex_degraded() {
+fn test_cypress_text_with_counts_stays_raw() {
     let text = "Passing: 3\nFailing: 0\nPending: 1\n";
     skim_cmd()
-        .args(["--debug", "cypress", "run"])
+        .args(["cypress", "run"])
         .write_stdin(text)
         .assert()
         .success()
-        .stdout(predicate::str::contains("pass: 3"))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(text)
+        .stderr("");
 }
 
 // ============================================================================
@@ -268,19 +269,20 @@ fn test_rubocop_tier1_json_pass() {
 }
 
 // ============================================================================
-// RuboCop: Tier 2 (regex) — Degraded
+// RuboCop: text with findings
 // ============================================================================
 
+/// A view by rule has no place for the source line of a finding.
 #[test]
-fn test_rubocop_tier2_regex_degraded() {
+fn test_rubocop_text_with_findings_stays_raw() {
     let fixture = include_str!("fixtures/cmd/lint/rubocop_text.txt");
     skim_cmd()
-        .args(["--debug", "rubocop"])
+        .args(["rubocop"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("rubocop "))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(fixture)
+        .stderr("");
 }
 
 // ============================================================================
@@ -330,19 +332,23 @@ fn test_swiftlint_tier1_json_pass() {
 }
 
 // ============================================================================
-// SwiftLint: Tier 2 (regex) — Degraded
+// SwiftLint: text that the parser proves
 // ============================================================================
 
 #[test]
-fn test_swiftlint_tier2_regex_degraded() {
+fn test_swiftlint_text_shows_each_finding() {
     let fixture = include_str!("fixtures/cmd/lint/swiftlint_text.txt");
     skim_cmd()
         .args(["--debug", "swiftlint"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("swiftlint "))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(
+            "swiftlint 1 errors, 1 warnings\n force_cast (1 error):\n  \
+             /path/to/Sources/MyApp/ContentView.swift:42\n line_length (1 warning):\n  \
+             /path/to/Sources/MyApp/ContentView.swift:15\n",
+        )
+        .stderr(predicate::str::contains("[skim:").not());
 }
 
 // ============================================================================
@@ -457,19 +463,19 @@ fn test_yarn_install_tier1_ndjson() {
 }
 
 // ============================================================================
-// yarn install: Tier 2 (regex) — Degraded
+// yarn install: text that the parser proves
 // ============================================================================
 
 #[test]
-fn test_yarn_install_tier2_regex() {
+fn test_yarn_install_text_of_a_passed_run() {
     let fixture = include_str!("fixtures/cmd/pkg/yarn_install.txt");
     skim_cmd()
         .args(["--debug", "yarn", "install"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("yarn install"))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout("yarn install OK\n success Saved lockfile.\n")
+        .stderr(predicate::str::contains("[skim:").not());
 }
 
 // ============================================================================
@@ -531,7 +537,7 @@ fn test_yarn_outdated_tier1_ndjson() {
         .assert()
         .success()
         .stdout(predicate::str::contains("yarn outdated"))
-        .stdout(predicate::str::contains("3 packages"));
+        .stdout(predicate::str::contains("8 packages"));
 }
 
 // ============================================================================

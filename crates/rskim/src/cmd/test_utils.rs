@@ -1,6 +1,6 @@
 //! Shared test helpers for subcommands.
 //!
-//! Provides canonical `make_output`, `make_output_full`, `make_output_stderr`,
+//! Provides canonical `make_output`, `make_output_full`
 //! and `load_fixture` helpers so that subcommand parsers (e.g. `log`, `eslint`,
 //! `mypy`) construct `CommandOutput` values consistently — `Duration::ZERO`
 //! rather than arbitrary durations, and a single fixture-loading path rather
@@ -39,20 +39,6 @@ pub(crate) fn make_output_full(
         stdout: stdout.to_string(),
         stderr: stderr.to_string(),
         exit_code,
-        duration: Duration::ZERO,
-    }
-}
-
-/// Build a `CommandOutput` where all output is on stderr and exit code is 0.
-///
-/// Use for tools that write to stderr by default (e.g. `wget`, `curl`).
-/// Equivalent to `make_output_full("", stderr, Some(0))` but clarifies
-/// the intent at the call site.
-pub(crate) fn make_output_stderr(stderr: &str) -> CommandOutput {
-    CommandOutput {
-        stdout: String::new(),
-        stderr: stderr.to_string(),
-        exit_code: Some(0),
         duration: Duration::ZERO,
     }
 }

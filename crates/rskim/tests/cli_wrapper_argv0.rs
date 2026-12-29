@@ -444,11 +444,9 @@ mod argv0_dispatch {
     #[test]
     fn argv0_tree_wrapper_stdout_pipe_compresses() {
         // Tree text stub: files at depth 0-3 (shown by skim) plus depth-4 entries
-        // (hidden by skim's MAX_DEPTH=3 cap in try_parse_tree_text).
+        // (hidden by skim's depth limit of 3).
         //
-        // Depth counting: count_tree_depth counts leading chars matching
-        // ' '|'\t'|'|'|'+'|'\\' then divides by 4.  Each "level" is 4 chars of
-        // `|   ` (pipe + 3 spaces).
+        // Each level is 4 chars of `|   ` (pipe + 3 spaces) before the branch.
         //   depth 0: 1  leading char  → `|-- name`
         //   depth 1: 5  leading chars → `|   |-- name`
         //   depth 2: 9  leading chars → `|   |   |-- name`
@@ -456,7 +454,7 @@ mod argv0_dispatch {
         //   depth 4: 17 leading chars → `|   |   |   |   |-- name`  ← HIDDEN (> MAX_DEPTH)
         //
         // 12 depth-4 entries × ~25 bytes each = ~300 bytes removed from output.
-        // Skim adds header (~12 bytes) + footer (~50 bytes) = 62 bytes net overhead.
+        // Skim adds a header and a marker of less than 100 bytes.
         // Net savings ≈ 238 bytes → compressed.len() < raw.len() → net-savings guard
         // returns Keep, so skim's compressed view reaches stdout (not raw fallback).
         let mut raw_output = String::from(".\n");
@@ -535,7 +533,7 @@ mod argv0_dispatch {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
 
-        // Skim header must appear: tree Tier-2 text parser ran and emitted "tree N/M".
+        // Skim header must appear: the tree view ran and emitted "tree N/M".
         // If fstat incorrectly fired, stdout == raw bytes → no skim header,
         // "level4_dir" and depth-4 entries present, same byte length — at least one
         // assertion below fails.
@@ -546,18 +544,17 @@ mod argv0_dispatch {
         );
 
         // Depth-4 entries (17 leading pipe/space chars) must be hidden by skim's
-        // MAX_DEPTH=3 cap in try_parse_tree_text.  If raw passthrough occurred, these
-        // would be present.
+        // depth limit.  If raw passthrough occurred, these would be present.
         assert!(
             !stdout.contains("|   |   |   |   |-- alpha.rs"),
             "depth-4 entries must be stripped by skim's tree parser on pipe path \
              (MAX_DEPTH=3 cap); got: {stdout:?}"
         );
 
-        // Footer must mention the hidden entries count (depth_hidden > 0).
+        // The marker must count the hidden entries and name the way to them.
         assert!(
-            stdout.contains("deeper entries hidden"),
-            "skim footer must report hidden depth-4 entries; got: {stdout:?}"
+            stdout.contains("12 entries omitted") && stdout.contains("SKIM_PASSTHROUGH=1"),
+            "skim marker must report hidden depth-4 entries; got: {stdout:?}"
         );
 
         // Compression: skim hid 12 depth-4 entries; output shorter than raw.

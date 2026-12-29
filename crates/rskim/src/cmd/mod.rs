@@ -273,6 +273,26 @@ pub(crate) fn read_stdin_text() -> anyhow::Result<Option<String>> {
 // SKIM_PASSTHROUGH helpers
 // ============================================================================
 
+/// Run a tool that skim never compresses.
+///
+/// With no argument, piped text is the output of the tool, as for each other
+/// tool: it goes out as it is, and no program starts. So a text to read never
+/// becomes a command for a database.
+pub(crate) fn run_without_view(
+    program: &str,
+    args: &[String],
+) -> anyhow::Result<std::process::ExitCode> {
+    if should_read_stdin(args)
+        && let Some(text) = read_stdin_text()?
+    {
+        return Ok(match execution::write_to_stdout(&text)? {
+            execution::StdoutStatus::PipeClosed => execution::pipe_closed_exit(),
+            _ => std::process::ExitCode::SUCCESS,
+        });
+    }
+    run_raw_passthrough(program, args, &[])
+}
+
 /// Stream raw stdin with bounded memory, without a size cap or UTF-8 conversion.
 ///
 /// Flush stdout so a short final write also reports a closed pipe. Preserve the

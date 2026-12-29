@@ -572,15 +572,15 @@ fn test_alignment_playwright_test_rewrite_and_handler() {
         .stdout(predicate::str::contains("pass:"));
 }
 
-/// Verify `cypress run` rewrites to `skim cypress` AND the handler processes
-/// cypress JSON output correctly.
+/// The hook leaves `cypress run` as typed: its text has no view. The handler reads its
+/// JSON report.
 #[test]
-fn test_alignment_cypress_run_rewrite_and_handler() {
+fn test_alignment_cypress_run_as_typed_and_handler() {
     skim_cmd()
         .args(["rewrite", "cypress", "run"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim cypress"));
+        .failure()
+        .stdout("");
 
     let fixture = include_str!("fixtures/cmd/test/cypress_pass.json");
     skim_cmd()

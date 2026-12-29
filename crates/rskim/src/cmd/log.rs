@@ -99,7 +99,10 @@ pub(crate) fn run(
     let start = std::time::Instant::now();
     let stdin_buf = super::read_stdin_bounded()?;
     let raw_input = stdin_buf.as_str();
-    let result = compress_log(raw_input, &flags);
+    let mut result = compress_log(raw_input, &flags);
+    if let ParseResult::Full(log) | ParseResult::Degraded(log, _) = &mut result {
+        log.name_left_out_times("--keep-timestamps keeps them");
+    }
 
     // Net-savings guard (Cluster C / #317):
     // For log, "raw" = stdin_buf (the user's log input).
@@ -191,6 +194,7 @@ fn print_help() {
     println!("  --no-dedup          Disable message deduplication");
     println!("  --keep-timestamps   Preserve timestamp prefixes");
     println!("  --keep-debug        Show all levels including DEBUG/TRACE");
+    println!("                      (a DEBUG record of more than one line always shows)");
     println!("  --debug-only        Show ONLY DEBUG/TRACE lines");
     println!("  --json              Emit structured JSON output");
     println!("  --show-stats        Show token statistics");
@@ -292,7 +296,7 @@ fn convert_log_result(r: rskim_compress::log::LogResult) -> LogResult {
             max_timestamp: e.max_timestamp,
         })
         .collect();
-    LogResult::new_with_stack(
+    let mut result = LogResult::new_with_stack(
         r.total_lines,
         r.unique_messages,
         r.debug_hidden,
@@ -300,7 +304,9 @@ fn convert_log_result(r: rskim_compress::log::LogResult) -> LogResult {
         entries,
         r.debug_only,
         r.stack_frames_elided,
-    )
+    );
+    result.times_left_out = r.times_left_out;
+    result
 }
 
 // ============================================================================

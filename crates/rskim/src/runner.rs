@@ -498,7 +498,7 @@ static CHAIN_REFUSAL: OnceLock<String> = OnceLock::new();
 ///
 /// The depth limit bounds the length of a chain of skim starts, not the number
 /// of starts. A handler that starts its tool again after a failed first start
-/// (`skim git status` probes, then runs) would start the tool again at every
+/// (`skim git log` reads the config, then the log) would start the tool again at every
 /// level of a chain that only the depth limit can stop. Once one start comes back
 /// refused, the chain cannot work, so every later start of this process fails at
 /// once and starts nothing. The starts are then linear in the depth.
@@ -830,22 +830,6 @@ pub(crate) fn node_command(tool: &str, args: Vec<String>) -> (String, Vec<String
     } else {
         (tool.to_string(), args)
     }
-}
-
-/// The `package.json` of the copy of a node tool that
-/// [`CommandRunner::run_with_node_fallback`] starts: the copy of the program on PATH, else
-/// the copy of the project.
-///
-/// The search starts at the program, not at the link to it in a `.bin` folder: npm puts a
-/// link to a global tool in a folder without `node_modules`.
-pub(crate) fn node_package_file(tool: &str) -> Option<std::path::PathBuf> {
-    let start = find_in(tool, std::env::var_os("PATH").as_deref())
-        .unwrap_or_else(|| ".".into())
-        .canonicalize()
-        .ok()?;
-    project_folders(&start)
-        .map(|dir| dir.join("node_modules").join(tool).join("package.json"))
-        .find(|file| file.is_file())
 }
 
 /// What one child start runs: the program, its arguments and why.

@@ -20,10 +20,11 @@ use regex::Regex;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{combine_stdout_stderr, group_issues, group_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
@@ -52,6 +53,38 @@ static RE_BLACK_REFORMATTED: LazyLock<Regex> =
 
 static RE_BLACK_SUMMARY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d+) files? (?:would be )?reformatted").unwrap());
+
+/// The count of the files of a run that passed.
+static RE_BLACK_UNCHANGED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\d+ files? (?:would be )?left unchanged\.$").expect("valid regex")
+});
+
+/// The view of a run that passed and reformats no file: the lines about that, and
+/// each other line, for example a warning, up to the bound of [`lines_of_view`].
+fn clean_run(exit_code: Option<i32>, text: &str) -> Option<LintResult> {
+    let mut unchanged = false;
+    let other = lines_of_view(text.lines(), |line| {
+        if RE_BLACK_UNCHANGED.is_match(line) {
+            unchanged = true;
+        } else if line != "All done! ✨ 🍰 ✨" {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    let changes = |line: &String| {
+        line.starts_with("would reformat ")
+            || line.starts_with("error: ")
+            || RE_BLACK_SUMMARY.is_match(line)
+    };
+    if !matches!(exit_code, None | Some(0)) || !unchanged || other.iter().any(changes) {
+        return None;
+    }
+    let report = group_report("black", vec![], true);
+    Some(match other.is_empty() {
+        true => report,
+        false => report.with_note(other.join("\n")),
+    })
+}
 
 /// Returns true when args do NOT contain `--check` or `--diff`, and args are non-empty.
 ///
@@ -85,6 +118,10 @@ fn run_check(
 fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     let combined = combine_stdout_stderr(output);
 
+    if let Some(result) = clean_run(output.exit_code, &combined) {
+        return ParseResult::Full(result.with_stderr_read());
+    }
+
     if let Some(result) = try_parse_check_structured(&combined) {
         return ParseResult::Full(result);
     }
@@ -117,6 +154,10 @@ fn prepare_format_args(_cmd_args: &mut Vec<String>) {}
 /// Three-tier parse for `black` (format/apply mode) output.
 fn parse_format_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     let combined = combine_stdout_stderr(output);
+
+    if let Some(result) = clean_run(output.exit_code, &combined) {
+        return ParseResult::Full(result.with_stderr_read());
+    }
 
     if let Some(result) = try_parse_format_structured(&combined) {
         return ParseResult::Full(result);

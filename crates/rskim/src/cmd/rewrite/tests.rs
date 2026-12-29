@@ -239,16 +239,6 @@ fn test_would_rewrite_git_diff_stat_rewrites() {
 }
 
 #[test]
-fn test_would_rewrite_gh_pr_list_json_skips() {
-    // --json is now in the skip-list for all gh list/view commands: passthrough.
-    assert_eq!(
-        classify_command("gh pr list --json number"),
-        CommandClassification::Unhandled,
-        "gh pr list --json must skip rewrite (output-steering flag)"
-    );
-}
-
-#[test]
 fn test_would_rewrite_jest_rewrites() {
     assert_eq!(
         classify_command("jest src/"),
@@ -502,132 +492,13 @@ fn test_collect_input_tokens_all_whitespace_multi() {
 }
 
 // ========================================================================
-// skip-flag tests: gh list commands (--jq, --template, --web)
-// ========================================================================
-
-#[test]
-fn test_gh_pr_list_jq_skips() {
-    assert_eq!(
-        classify_command("gh pr list --jq '.[0]'"),
-        CommandClassification::Unhandled,
-        "gh pr list --jq must skip rewrite (user-defined transform)"
-    );
-}
-
-#[test]
-fn test_gh_pr_list_template_skips() {
-    assert_eq!(
-        classify_command("gh pr list --template '{{.title}}'"),
-        CommandClassification::Unhandled,
-        "gh pr list --template must skip rewrite (user-defined transform)"
-    );
-}
-
-#[test]
-fn test_gh_pr_list_web_skips() {
-    assert_eq!(
-        classify_command("gh pr list --web"),
-        CommandClassification::Unhandled,
-        "gh pr list --web must skip rewrite (opens browser)"
-    );
-}
-
-#[test]
-fn test_gh_issue_list_jq_skips() {
-    assert_eq!(
-        classify_command("gh issue list --jq '.[]'"),
-        CommandClassification::Unhandled,
-        "gh issue list --jq must skip rewrite (user-defined transform)"
-    );
-}
-
-#[test]
-fn test_gh_issue_list_template_skips() {
-    assert_eq!(
-        classify_command("gh issue list --template '{{.title}}'"),
-        CommandClassification::Unhandled,
-        "gh issue list --template must skip rewrite (user-defined transform)"
-    );
-}
-
-#[test]
-fn test_gh_issue_list_web_skips() {
-    assert_eq!(
-        classify_command("gh issue list --web"),
-        CommandClassification::Unhandled,
-        "gh issue list --web must skip rewrite (opens browser, no stdout)"
-    );
-}
-
-#[test]
-fn test_gh_run_list_jq_skips() {
-    assert_eq!(
-        classify_command("gh run list --jq '.[]'"),
-        CommandClassification::Unhandled,
-        "gh run list --jq must skip rewrite (user-defined transform)"
-    );
-}
-
-#[test]
-fn test_gh_run_list_template_skips() {
-    assert_eq!(
-        classify_command("gh run list --template '{{.name}}'"),
-        CommandClassification::Unhandled,
-        "gh run list --template must skip rewrite (user-defined transform)"
-    );
-}
-
-/// `gh run list` does NOT support `--web` (verified via `gh run list --help`).
-/// Unlike `gh pr list` and `gh issue list` which open a browser tab with `--web`,
-/// `gh run list` does not recognise this flag, so it passes through as a regular
-/// argument and the rule still fires.
-#[test]
-fn test_gh_run_list_web_still_rewrites() {
-    let result = classify_command("gh run list --web");
-    assert!(
-        matches!(result, CommandClassification::Rewritten(_)),
-        "gh run list --web must rewrite: --web is not a valid flag for gh run list"
-    );
-}
-
-#[test]
-fn test_gh_release_list_jq_skips() {
-    assert_eq!(
-        classify_command("gh release list --jq '.[]'"),
-        CommandClassification::Unhandled,
-        "gh release list --jq must skip rewrite (user-defined transform)"
-    );
-}
-
-#[test]
-fn test_gh_release_list_template_skips() {
-    assert_eq!(
-        classify_command("gh release list --template '{{.name}}'"),
-        CommandClassification::Unhandled,
-        "gh release list --template must skip rewrite (user-defined transform)"
-    );
-}
-
-/// `gh release list` does NOT support `--web` (verified via `gh release list --help`).
-/// Since `--web` is not a recognized flag, it passes through as a regular argument
-/// and the rule still fires.
-#[test]
-fn test_gh_release_list_web_still_rewrites() {
-    let result = classify_command("gh release list --web");
-    assert!(
-        matches!(result, CommandClassification::Rewritten(_)),
-        "gh release list --web must rewrite: --web is not a valid flag for gh release list"
-    );
-}
-
-// ========================================================================
 // SKIM_PASSTHROUGH env prefix tests
 // ========================================================================
 
 #[test]
 fn test_passthrough_env_prefix_skips_rewrite() {
     assert_eq!(
-        classify_command("SKIM_PASSTHROUGH=1 gh pr list"),
+        classify_command("SKIM_PASSTHROUGH=1 gh run watch 451"),
         CommandClassification::Unhandled,
         "SKIM_PASSTHROUGH=1 as env prefix must suppress rewrite"
     );
@@ -636,7 +507,7 @@ fn test_passthrough_env_prefix_skips_rewrite() {
 #[test]
 fn test_passthrough_env_prefix_true_skips() {
     assert_eq!(
-        classify_command("SKIM_PASSTHROUGH=true gh pr list"),
+        classify_command("SKIM_PASSTHROUGH=true gh run watch 451"),
         CommandClassification::Unhandled,
         "SKIM_PASSTHROUGH=true as env prefix must suppress rewrite"
     );
@@ -653,7 +524,7 @@ fn test_passthrough_env_prefix_yes_skips() {
 
 #[test]
 fn test_passthrough_env_prefix_zero_still_rewrites() {
-    let result = classify_command("SKIM_PASSTHROUGH=0 gh pr list");
+    let result = classify_command("SKIM_PASSTHROUGH=0 gh run watch 451");
     assert!(
         matches!(result, CommandClassification::Rewritten(_)),
         "SKIM_PASSTHROUGH=0 must not suppress rewrite (falsy value)"
@@ -663,7 +534,7 @@ fn test_passthrough_env_prefix_zero_still_rewrites() {
 #[test]
 fn test_passthrough_env_mixed_with_others_skips() {
     assert_eq!(
-        classify_command("RUST_LOG=debug SKIM_PASSTHROUGH=1 gh pr list"),
+        classify_command("RUST_LOG=debug SKIM_PASSTHROUGH=1 gh run watch 451"),
         CommandClassification::Unhandled,
         "SKIM_PASSTHROUGH=1 among other env vars must still suppress rewrite"
     );
@@ -671,7 +542,7 @@ fn test_passthrough_env_mixed_with_others_skips() {
 
 #[test]
 fn test_non_passthrough_env_still_rewrites() {
-    let result = classify_command("RUST_LOG=debug gh pr list");
+    let result = classify_command("RUST_LOG=debug gh run watch 451");
     assert!(
         matches!(result, CommandClassification::Rewritten(_)),
         "Unrelated env var must not suppress rewrite"
@@ -758,204 +629,31 @@ fn test_env_minus_i_skips_via_flag_guard() {
 }
 
 // ========================================================================
-// gh output-steering skip tests (Part 1A)
-// Tests the hook-path skip-list for short aliases and --json.
+// gh: only `run watch` has a view
 // ========================================================================
 
-// --- gh issue view ---
-
 #[test]
-fn test_gh_issue_view_q_skips() {
-    // Reported repro: gh issue view 93 -q .body must not be rewritten.
-    assert_eq!(
-        classify_command("gh issue view 93 -q .body"),
-        CommandClassification::Unhandled,
-        "gh issue view -q must skip rewrite (short alias for --jq)"
-    );
-}
-
-#[test]
-fn test_gh_issue_view_t_skips() {
-    assert_eq!(
-        classify_command("gh issue view 93 -t {{.body}}"),
-        CommandClassification::Unhandled,
-        "gh issue view -t must skip rewrite (short alias for --template)"
-    );
-}
-
-#[test]
-fn test_gh_issue_view_w_skips() {
-    assert_eq!(
-        classify_command("gh issue view 93 -w"),
-        CommandClassification::Unhandled,
-        "gh issue view -w must skip rewrite (short alias for --web)"
-    );
-}
-
-#[test]
-fn test_gh_issue_view_json_skips() {
-    assert_eq!(
-        classify_command("gh issue view 93 --json number,title,body"),
-        CommandClassification::Unhandled,
-        "gh issue view --json must skip rewrite (output-steering flag)"
-    );
-}
-
-// --- gh pr view ---
-
-#[test]
-fn test_gh_pr_view_q_skips() {
-    assert_eq!(
-        classify_command("gh pr view 15 -q .body"),
-        CommandClassification::Unhandled,
-        "gh pr view -q must skip rewrite (short alias for --jq)"
-    );
-}
-
-// --- gh run list ---
-
-#[test]
-fn test_gh_run_list_json_skips() {
-    assert_eq!(
-        classify_command("gh run list --json status"),
-        CommandClassification::Unhandled,
-        "gh run list --json must skip rewrite (output-steering flag)"
-    );
-}
-
-// --- gh release list ---
-
-#[test]
-fn test_gh_release_list_json_skips() {
-    assert_eq!(
-        classify_command("gh release list --json tagName"),
-        CommandClassification::Unhandled,
-        "gh release list --json must skip rewrite (output-steering flag)"
-    );
-}
-
-// --- gh pr checks ---
-
-#[test]
-fn test_gh_pr_checks_json_skips() {
-    assert_eq!(
-        classify_command("gh pr checks 15 --json state"),
-        CommandClassification::Unhandled,
-        "gh pr checks --json must skip rewrite (output-steering flag)"
-    );
-}
-
-// --- gh api ---
-
-#[test]
-fn test_gh_api_q_skips() {
-    assert_eq!(
-        classify_command("gh api repos/o/r -q .name"),
-        CommandClassification::Unhandled,
-        "gh api -q must skip rewrite (short alias for --jq)"
-    );
-}
-
-#[test]
-fn test_gh_api_t_skips() {
-    assert_eq!(
-        classify_command("gh api repos/o/r -t {{.name}}"),
-        CommandClassification::Unhandled,
-        "gh api -t must skip rewrite (short alias for --template)"
-    );
-}
-
-// --- guards: must still rewrite ---
-
-#[test]
-fn test_gh_api_json_still_rewrites() {
-    // gh api has no --json flag (responses are always JSON), so --json is NOT
-    // in the api skip-list. An invocation like `gh api ... --json x` would be
-    // an unrecognized flag that gh itself would reject, but the rewrite engine
-    // must still fire (it doesn't validate flag semantics).
-    let result = classify_command("gh api repos/o/r --json x");
-    assert!(
-        matches!(result, CommandClassification::Rewritten(_)),
-        "gh api --json must still rewrite: --json is not in the api skip-list"
-    );
-}
-
-#[test]
-fn test_gh_run_list_w_workflow_still_rewrites() {
-    // On gh run list, -w means --workflow (a filter), NOT --web.
-    // gh run list has no --web, so -w is NOT in its skip-list.
-    let result = classify_command("gh run list -w ci.yml");
-    assert!(
-        matches!(result, CommandClassification::Rewritten(_)),
-        "gh run list -w must still rewrite: -w means --workflow on run list, not --web"
-    );
-}
-
-#[test]
-fn test_gh_release_list_w_still_rewrites() {
-    // gh release list has no --web support, so -w is not in its skip-list.
-    let result = classify_command("gh release list -w");
-    assert!(
-        matches!(result, CommandClassification::Rewritten(_)),
-        "gh release list -w must still rewrite: --web is not supported by release list"
-    );
-}
-
-// --- compound / pipe: unrewritten gh segment ---
-
-#[test]
-fn test_gh_issue_view_q_in_pipe_left_unrewritten() {
-    // In a compound `gh issue view 93 -q .body | jq .`, the full compound
-    // is unhandled because:
-    //   (a) the gh segment skips (the -q skip fires — see test_gh_issue_view_q_skips
-    //       which isolates that behavior), AND
-    //   (b) the `jq` segment is unhandled.
-    // Either reason alone would make the compound unhandled.
-    let result = classify_command("gh issue view 93 -q .body | jq .");
-    assert!(
-        matches!(result, CommandClassification::Unhandled),
-        "compound with skipped gh segment and unhandled jq must be unhandled"
-    );
-}
-
-#[test]
-fn test_gh_issue_view_json_in_and_chain_unrewritten() {
-    // `x && gh issue view 93 --json y`: gh segment skips, x is unhandled.
-    let result = classify_command("x && gh issue view 93 --json y");
-    assert!(
-        matches!(result, CommandClassification::Unhandled),
-        "compound with skipped gh segment and unhandled x must be unhandled"
-    );
-}
-
-// --- `--` end-of-options separator: steering flags after `--` must not skip ---
-
-#[test]
-fn test_gh_api_steering_after_separator_still_rewrites() {
-    // A steering flag that appears AFTER `--` must not trigger the skip-list.
-    // The engine splits at `--` and checks skip flags only in `before_sep`
-    // (the tokens before the separator); post-`--` tokens are passed through
-    // verbatim as arguments to the child command.
-    //
-    // This mirrors `test_user_steers_output_steering_after_separator_ignored`
-    // in shared.rs, pinning that both layers agree on `--` semantics (PF-007:
-    // assert the discriminating outcome — rewrite fires — not merely is_some).
-    let result = classify_command("gh api repos/o/r -- --json");
-    assert!(
-        matches!(result, CommandClassification::Rewritten(_)),
-        "gh api repos/o/r -- --json must rewrite: --json after -- is not a steering flag"
-    );
-    let CommandClassification::Rewritten(rewritten) = result else {
-        panic!("expected a rewritten command");
-    };
-    assert!(
-        rewritten.starts_with("skim gh api"),
-        "rewritten command must start with 'skim gh api', got: {rewritten}"
-    );
-    assert!(
-        rewritten.contains("--json"),
-        "rewritten command must preserve --json as a positional arg, got: {rewritten}"
-    );
+fn test_gh_commands_without_a_view_are_not_rewritten() {
+    for command in [
+        "gh api repos/o/r",
+        "gh issue list",
+        "gh issue view 93",
+        "gh pr checks 15",
+        "gh pr list",
+        "gh pr view 15",
+        "gh release list",
+        "gh release view v1",
+        "gh run list",
+        "gh run view 451",
+        "gh run view 451 --log-failed",
+        "gh run watch 451 --exit-status",
+    ] {
+        assert_eq!(
+            classify_command(command),
+            CommandClassification::Unhandled,
+            "{command} must run as typed"
+        );
+    }
 }
 
 /// A wrapper still gives the own output formats of `grep` and `rg` to the tool.
@@ -993,23 +691,6 @@ fn test_require_flags_for_tool_psql_returns_expected_flags() {
     );
 }
 
-/// `mysql` must declare the require-flags `["-e", "--execute"]`.
-///
-/// Drift-guard: keeps the wrapper D5 gate in sync with the rewrite rule table.
-#[test]
-fn test_require_flags_for_tool_mysql_returns_expected_flags() {
-    let flags = require_flags_for_tool("mysql")
-        .expect("mysql must have require_flags (interactive-session guard)");
-    assert!(
-        flags.contains(&"-e"),
-        "mysql require_flags must include '-e'; got: {flags:?}"
-    );
-    assert!(
-        flags.contains(&"--execute"),
-        "mysql require_flags must include '--execute'; got: {flags:?}"
-    );
-}
-
 /// `git` has no `require_flag` entries — `require_flags_for_tool` must return
 /// `None` so the D5 gate is a no-op for git and does not block normal dispatch.
 #[test]
@@ -1020,14 +701,13 @@ fn test_require_flags_for_tool_git_returns_none() {
     );
 }
 
-/// Pins the exact return value of [`require_flags_for_tool`] for psql and mysql,
-/// verifies [`interactive_tool_for`] for all DB tools, and asserts that the shared
+/// Pins the exact return value of [`require_flags_for_tool`] for psql, verifies
+/// [`interactive_tool_for`] for each interactive tool, and asserts that the shared
 /// [`arg_matches_flag`] predicate accepts each rule-table flag in both short and
 /// long (`--flag=value`) forms.
 ///
-/// The first two blocks are the strictest of the three psql/mysql tests: the
-/// `contains`-based tests above are strictly weaker, so this equality assertion
-/// is the real regression pin.
+/// The first block is the strictest of the psql tests: the `contains`-based test
+/// above is weaker, so this equality assertion is the real regression pin.
 ///
 /// The `arg_matches_flag` block is the cross-source drift guard: both the wrapper
 /// gate and the rewrite engine route through `arg_matches_flag`, so verifying it
@@ -1052,31 +732,15 @@ fn test_require_flags_exact_values_and_arg_matches_flag_cross_source_pin() {
         "interactive_tool_for(\"psql\") must be true — D5 wrapper gate must guard it"
     );
 
-    // mysql: rule table declares &["-e", "--execute"]
-    let mysql = require_flags_for_tool("mysql").expect("mysql must have require_flags");
-    let mut mysql_sorted = mysql.clone();
-    mysql_sorted.sort_unstable();
-    let mut expected_mysql = vec!["-e", "--execute"];
-    expected_mysql.sort_unstable();
-    assert_eq!(
-        mysql_sorted, expected_mysql,
-        "mysql require_flags must exactly match the rule-table declaration"
-    );
-    assert!(
-        interactive_tool_for("mysql"),
-        "interactive_tool_for(\"mysql\") must be true — D5 wrapper gate must guard it"
-    );
-
-    // sqlite3: no require_flags (None) — always interactive (any invocation
-    // can open an interactive REPL); `interactive_tool_for` must be true.
-    assert!(
-        require_flags_for_tool("sqlite3").is_none(),
-        "sqlite3 must have no require_flags (any invocation can be interactive)"
-    );
-    assert!(
-        interactive_tool_for("sqlite3"),
-        "interactive_tool_for(\"sqlite3\") must be true — no safe non-interactive flag exists"
-    );
+    // A tool with no rule has no required flag, so each run of its wrapper keeps
+    // the terminal of the user.
+    for tool in ["mysql", "sqlite3", "nslookup"] {
+        assert!(require_flags_for_tool(tool).is_none(), "{tool} has no rule");
+        assert!(
+            interactive_tool_for(tool),
+            "{tool} can read from a terminal"
+        );
+    }
 
     // Non-interactive tools: git and cargo must NOT be in the interactive set.
     assert!(
@@ -1105,19 +769,6 @@ fn test_require_flags_exact_values_and_arg_matches_flag_cross_source_pin() {
             assert!(
                 arg_matches_flag(&long_form, flag),
                 "arg_matches_flag must accept psql's long flag '{flag}' with '=value' suffix"
-            );
-        }
-    }
-    for flag in &mysql_sorted {
-        assert!(
-            arg_matches_flag(flag, flag),
-            "arg_matches_flag must accept mysql's own flag '{flag}' as a self-match"
-        );
-        if flag.starts_with("--") {
-            let long_form = format!("{flag}=SELECT 1");
-            assert!(
-                arg_matches_flag(&long_form, flag),
-                "arg_matches_flag must accept mysql's long flag '{flag}' with '=value' suffix"
             );
         }
     }

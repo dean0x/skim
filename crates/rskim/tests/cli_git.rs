@@ -1273,7 +1273,11 @@ fn test_skim_git_show_head_commit_mode_json() {
     //   1. Exit code 0.
     //   2. stdout parses as valid JSON with expected ShowCommitResult keys.
     //   3. stderr contains NO `[skim:guardrail]` marker.
-    let output = common::skim()
+    // The test has its own repo: HEAD of this clone can be a merge commit, and its
+    // combined diff has no such view.
+    let (_dir, repo) = make_hermetic_repo_with_commits(1);
+    let output = hermetic_skim()
+        .current_dir(&repo)
         .args(["git", "show", "HEAD", "--json"])
         .output()
         .unwrap();
@@ -1318,7 +1322,8 @@ fn test_skim_git_show_head_commit_mode_json() {
     // guardrail bypass (commit 71a8ce6) must still suppress the banner.  A revert
     // of that commit would re-enable the guardrail call in the JSON path and this
     // assertion would fail even when Fix 5's debug-gating is in place.
-    let debug_output = common::skim()
+    let debug_output = hermetic_skim()
+        .current_dir(&repo)
         .args(["git", "show", "HEAD", "--json"])
         .env("SKIM_DEBUG", "1")
         .output()

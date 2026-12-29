@@ -1,32 +1,28 @@
-//! wget parser with three-tier degradation (#116).
+//! wget handler.
 //!
-//! Executes `wget` and parses the output into structured `InfraResult`.
-//!
-//! Three tiers:
-//! - **Tier 1 (Full)**: Regex for HTTP status, filename, and size from wget output
-//! - **Tier 2 (Degraded)**: Simpler regex fallback
-//! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
-//!
-//! Note: wget outputs to stderr by default, so `combine_stdout_stderr` is used.
+//! wget writes its log on stderr, and with `-O-` the body on stdout. The body is
+//! raw. From the log of a run that passed, only whole progress lines of the dot
+//! form go, behind a line that counts them. Each other line stays.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::output::ParseResult;
-use crate::output::canonical::{InfraItem, InfraResult};
 use crate::runner::CommandOutput;
 
-use super::combine_stdout_stderr;
+use super::without_known_lines;
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::{run_tool_filtered, write_line_to_stderr};
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "wget",
     env_overrides: &[],
     install_hint: "Install wget via your package manager",
     family: "infra",
-    skip_ansi_strip: false,
+    // A body is content: its escape sequences stay.
+    skip_ansi_strip: true,
     command_type: CommandType::Infra,
     expected_exit_codes: &[],
     forward_stderr: false,
@@ -36,258 +32,92 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     never_passthrough: false,
 };
 
-static RE_WGET_HTTP_STATUS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"HTTP request sent.*?(\d{3})\s+(.+)").unwrap());
-
-static RE_WGET_SAVING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Saving to:\s+'([^']+)'").unwrap());
-
-static RE_WGET_LENGTH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Length:\s+\d+\s+\(([^)]+)\)").unwrap());
-
-static RE_WGET_SAVED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"'(.+)' saved \[(\d+)/(\d+)\]").unwrap());
-
-static RE_WGET_ERROR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"ERROR\s+(\d+):\s+(.+)").unwrap());
-
-static RE_WGET_ANY_STATUS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:HTTP|response|status)[^\n]*?\b([1-5]\d{2})\b").unwrap());
+/// A whole line of the dot progress: the size, the dots, then the share, the
+/// rate and the time.
+static RE_DOT_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^ *\d+[KMG] [ .,+]*\.[ .,+]*",
+        r"(?:\d{1,3}%)? *\d+(?:\.\d+)?[KMG]?",
+        r"(?:[= ](?:\d+(?:\.\d+)?[dhms] ?)+)?$",
+    ))
+    .unwrap()
+});
 
 /// Run `skim wget [args...]`.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    // No flag injection for wget — flags are too varied
-    run_tool(CONFIG, args, ctx, |_| {}, parse_impl)
+    run_tool_filtered(CONFIG, args, ctx, drop_progress, parse_impl)
 }
 
-/// Three-tier parse function for wget output.
-fn parse_impl(output: &CommandOutput) -> ParseResult<InfraResult> {
-    // wget outputs to stderr, so use combined output
-    let combined = combine_stdout_stderr(output);
-
-    if let Some(result) = try_parse_structured(&combined) {
-        return ParseResult::Full(result);
-    }
-
-    if let Some(result) = try_parse_regex(&combined) {
-        return ParseResult::Degraded(
-            result,
-            vec!["wget: structured parse failed, using regex".to_string()],
-        );
-    }
-
-    ParseResult::Passthrough(combined.into_owned())
+/// The body on stdout is raw.
+fn parse_impl(output: &CommandOutput) -> ParseResult<String> {
+    ParseResult::Passthrough(output.stdout.clone())
 }
 
-// ============================================================================
-// Tier 1: Full regex parsing
-// ============================================================================
-
-/// Parse wget output extracting HTTP status, filename, and size.
-fn try_parse_structured(text: &str) -> Option<InfraResult> {
-    if !text.contains("HTTP request") && !text.contains("ERROR") {
-        return None;
+/// Take the progress lines out of the log of a run that passed.
+fn drop_progress(output: CommandOutput) -> CommandOutput {
+    if output.exit_code != Some(0) {
+        return output;
     }
-
-    let mut items: Vec<InfraItem> = Vec::new();
-
-    append_http_status(text, &mut items);
-
-    match try_build_error_result(text, items) {
-        Ok(result) => return Some(result),
-        Err(returned_items) => items = returned_items,
-    }
-
-    append_size_and_file(text, &mut items);
-
-    if items.is_empty() {
-        return None;
-    }
-
-    let summary = items
-        .iter()
-        .find(|i| i.label == "status")
-        .map(|i| i.value.clone())
-        .unwrap_or_else(|| "download complete".to_string());
-
-    Some(InfraResult::new(
-        "wget".to_string(),
-        "download".to_string(),
-        summary,
-        items,
-    ))
-}
-
-/// Append an HTTP status item if a status line is present.
-fn append_http_status(text: &str, items: &mut Vec<InfraItem>) {
-    if let Some(caps) = RE_WGET_HTTP_STATUS.captures(text) {
-        items.push(InfraItem {
-            label: "status".to_string(),
-            value: format!("{} {}", &caps[1], caps[2].trim()),
-        });
-    }
-}
-
-/// If an ERROR line is present, append the error item and return the finished result.
-/// Takes ownership of `items`; on success returns `Ok(result)`, on no-match returns
-/// `Err(items)` so the caller can continue using the vector.
-fn try_build_error_result(
-    text: &str,
-    mut items: Vec<InfraItem>,
-) -> Result<InfraResult, Vec<InfraItem>> {
-    let Some(caps) = RE_WGET_ERROR.captures(text) else {
-        return Err(items);
-    };
-    items.push(InfraItem {
-        label: "error".to_string(),
-        value: format!("{} {}", &caps[1], caps[2].trim()),
-    });
-    let summary = format!("ERROR {}", &caps[1]);
-    Ok(InfraResult::new(
-        "wget".to_string(),
-        "download".to_string(),
-        summary,
-        items,
-    ))
-}
-
-/// Append file size and saved-filename items.
-fn append_size_and_file(text: &str, items: &mut Vec<InfraItem>) {
-    if let Some(caps) = RE_WGET_LENGTH.captures(text) {
-        items.push(InfraItem {
-            label: "size".to_string(),
-            value: caps[1].to_string(),
-        });
-    }
-
-    if let Some(caps) = RE_WGET_SAVING.captures(text) {
-        items.push(InfraItem {
-            label: "file".to_string(),
-            value: caps[1].to_string(),
-        });
-    } else if let Some(caps) = RE_WGET_SAVED.captures(text) {
-        items.push(InfraItem {
-            label: "file".to_string(),
-            value: caps[1].to_string(),
-        });
-    }
-}
-
-// ============================================================================
-// Tier 2: Simple fallback
-// ============================================================================
-
-/// Simpler fallback: look for any HTTP status code in output.
-fn try_parse_regex(text: &str) -> Option<InfraResult> {
-    for line in text.lines() {
-        if let Some(caps) = RE_WGET_ANY_STATUS.captures(line) {
-            let code = &caps[1];
-            let items = vec![InfraItem {
-                label: "status".to_string(),
-                value: code.to_string(),
-            }];
-            return Some(InfraResult::new(
-                "wget".to_string(),
-                "download".to_string(),
-                format!("HTTP {code}"),
-                items,
-            ));
+    match shorter_log(&output.stderr) {
+        Some((marker, kept)) => {
+            // A closed stderr is no reason to fail the command.
+            let _ = write_line_to_stderr(&marker);
+            CommandOutput {
+                stderr: kept,
+                ..output
+            }
         }
+        None => output,
     }
-
-    None
 }
 
-// ============================================================================
-// Unit tests
-// ============================================================================
+/// The marker and the log without its progress lines, if both together are
+/// shorter than the log.
+fn shorter_log(log: &str) -> Option<(String, String)> {
+    without_known_lines("wget", "progress lines", log, |line| {
+        RE_DOT_PROGRESS.is_match(line)
+    })
+    .filter(|(marker, kept)| marker.len() + 1 + kept.len() < log.len())
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::test_utils::{load_fixture, make_output_full, make_output_stderr};
+    use crate::cmd::test_utils::load_fixture;
 
     #[test]
-    fn test_tier1_wget_download() {
-        let input = load_fixture("infra", "wget_download.txt");
-        let result = try_parse_structured(&input);
-        assert!(result.is_some(), "Expected Tier 1 parse to succeed");
-        let result = result.unwrap();
-        assert!(result.as_ref().contains("wget "));
-        assert!(result.items.iter().any(|i| i.label == "status"));
+    fn only_a_whole_dot_line_is_progress() {
+        let progress = [
+            "     0K .......... .......... .......... .......... ..........  4% 1.23M 2s",
+            "    50K .......... .......... ...                              100% 5.61M=0.9s",
+            "  1024K .......... ..........                                    12.3K=1m4s",
+            "   100K ,,,,,,,,,, ..........                                 60% 812K 3h 2m",
+        ];
+        let not_progress = [
+            "     0K",
+            "     0K .......... 4% 1.23M 2s, then a word",
+            "file.bin            100%[===================>]   5.00M  1.23MB/s    in 4.1s",
+            "Resolving files.example.test... 192.0.2.1",
+            "2026-01-01 10:00:01 (1.2 MB/s) - 'a.bin' saved [307200/307200]",
+        ];
+
+        for line in progress {
+            assert!(RE_DOT_PROGRESS.is_match(line), "{line}");
+        }
+        for line in not_progress {
+            assert!(!RE_DOT_PROGRESS.is_match(line), "{line}");
+        }
     }
 
     #[test]
-    fn test_tier1_wget_error() {
-        let input = load_fixture("infra", "wget_error.txt");
-        let result = try_parse_structured(&input);
-        assert!(
-            result.is_some(),
-            "Expected Tier 1 parse to succeed for error"
-        );
-        let result = result.unwrap();
-        assert!(result.items.iter().any(|i| i.label == "error"));
-    }
-
-    #[test]
-    fn test_tier2_wget_regex() {
-        // Tier 2 requires HTTP context before the status code
-        let input = "HTTP response 200\n";
-        let result = try_parse_regex(input);
-        assert!(result.is_some(), "Expected Tier 2 fallback to succeed");
-    }
-
-    #[test]
-    fn test_tier2_wget_no_false_positive() {
-        // A bare number without HTTP context must NOT match (e.g. "Downloaded 256 bytes")
-        let input = "Downloaded 256 bytes\n";
-        let result = try_parse_regex(input);
-        assert!(
-            result.is_none(),
-            "Expected no match for bare number without HTTP context"
-        );
-    }
-
-    #[test]
-    fn test_parse_impl_produces_full() {
-        // wget writes to stderr by default; use make_output_stderr to clarify intent.
-        let input = load_fixture("infra", "wget_download.txt");
-        let output = make_output_stderr(&input);
-        let result = parse_impl(&output);
-        assert!(
-            result.is_full(),
-            "Expected Full parse result, got {}",
-            result.tier_name()
-        );
-    }
-
-    #[test]
-    fn test_parse_impl_garbage_produces_passthrough() {
-        // Non-zero exit, stderr only — use make_output_full for explicit exit code.
-        let output = make_output_full("", "no output at all", Some(1));
-        let result = parse_impl(&output);
-        assert!(
-            result.is_passthrough(),
-            "Expected Passthrough, got {}",
-            result.tier_name()
-        );
-    }
-
-    #[test]
-    fn test_parse_impl_text_produces_degraded() {
-        // Tier 2 input: wget progress output containing an HTTP status code with
-        // HTTP context (matches RE_WGET_ANY_STATUS) but does NOT contain
-        // "HTTP request" or "ERROR" (which would trigger Tier 1).
-        // wget writes to stderr; use make_output_stderr to clarify intent.
-        let output = make_output_stderr("HTTP response 200\n");
-        let result = parse_impl(&output);
-        assert!(
-            result.is_degraded(),
-            "Expected Degraded parse result, got {}",
-            result.tier_name()
+    fn a_log_that_would_grow_stays() {
+        assert_eq!(shorter_log("     0K .. 100% 1M=0s\n"), None);
+        assert_eq!(
+            shorter_log(&load_fixture("infra", "wget_download.txt")),
+            None
         );
     }
 }

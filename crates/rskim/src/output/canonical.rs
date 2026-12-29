@@ -20,8 +20,9 @@ pub(crate) trait ReportsFailure {
         false
     }
 
-    /// Whether the parser proved that the summary holds each cause of a failure
-    /// that the tool printed on stdout. The default is `false`.
+    /// Whether the parser proved that it knows each line (or field) of stdout that
+    /// the view leaves out, and that none of them tells a thing that the reader can
+    /// act on. The default is `false`: then the run gives the text of the tool.
     fn is_complete(&self) -> bool;
 
     /// Set [`ReportsFailure::is_complete`]. The proof is positive evidence, for
@@ -29,6 +30,66 @@ pub(crate) trait ReportsFailure {
     /// search for bad words is no proof.
     #[must_use]
     fn complete_if(self, proof: bool) -> Self;
+
+    /// Whether the parser read the stderr of the run and knows each line of it,
+    /// with the same proof as [`ReportsFailure::is_complete`]. The default is
+    /// `false`: then the stderr shows next to the view.
+    fn knows_stderr(&self) -> bool {
+        false
+    }
+}
+
+/// What the shared runner asks about a view before it serves it.
+///
+/// Each [`ReportsFailure`] summary answers with its proof. A type with no proof
+/// of its own says below who checks its views.
+pub(crate) trait RunView {
+    /// Whether this view can go out in place of the stdout of the tool.
+    ///
+    /// A run that passed needs a proven view that does not read as a failed run. A
+    /// failed run needs a proven view that also shows a failure.
+    fn may_replace_raw(&self, failed: bool) -> bool;
+
+    /// Whether a view of a passed run goes out without the stderr of the tool.
+    fn stands_for_stderr(&self) -> bool;
+}
+
+impl<T: ReportsFailure> RunView for T {
+    fn may_replace_raw(&self, failed: bool) -> bool {
+        if failed {
+            self.reports_failure() && self.is_complete()
+        } else {
+            self.is_complete() && !self.reads_as_failed_run()
+        }
+    }
+
+    fn stands_for_stderr(&self) -> bool {
+        self.knows_stderr()
+    }
+}
+
+/// A file handler decides alone: it returns `RawPassthrough` for the text of the
+/// tool. The view of `env` masks credentials, so it never gives way to raw.
+impl RunView for FileResult {
+    fn may_replace_raw(&self, _failed: bool) -> bool {
+        true
+    }
+
+    fn stands_for_stderr(&self) -> bool {
+        false
+    }
+}
+
+/// The parsers of `terraform`, `aws`, `curl`, `wget` and `dig` give a text only after
+/// they proved it. Else they give the text of the tool.
+impl RunView for String {
+    fn may_replace_raw(&self, _failed: bool) -> bool {
+        true
+    }
+
+    fn stands_for_stderr(&self) -> bool {
+        false
+    }
 }
 
 // ============================================================================
@@ -237,8 +298,7 @@ impl fmt::Display for TestResult {
 /// # Call sites (files that call `.with_tier(...)`)
 ///
 /// - `crates/rskim/src/cmd/git/log.rs`
-/// - `crates/rskim/src/cmd/git/status.rs` (if present)
-/// - `crates/rskim/src/cmd/git/fetch.rs`
+/// - `crates/rskim/src/cmd/git/status.rs`
 /// - `crates/rskim/src/cmd/git/diff/mod.rs`
 /// - `crates/rskim/src/cmd/git/show.rs`
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -644,6 +704,9 @@ pub(crate) struct LintResult {
     /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
     #[serde(skip)]
     complete: bool,
+    /// See [`LintResult::with_stderr_read`].
+    #[serde(skip)]
+    read_stderr: bool,
 }
 
 // ============================================================================
@@ -715,6 +778,7 @@ impl LintResult {
             rendered,
             list: None,
             complete: false,
+            read_stderr: false,
         }
     }
 
@@ -751,6 +815,15 @@ impl LintResult {
     /// Whether the parser proved that the report has no finding.
     pub(crate) fn is_proven_clean(&self) -> bool {
         self.complete && !self.reports_failure() && self.notes.is_empty()
+    }
+
+    /// The same result of a parser that also read the stderr of the run: its proof
+    /// covers each line of both streams.
+    pub(crate) fn with_stderr_read(self) -> Self {
+        Self {
+            read_stderr: true,
+            ..self
+        }
     }
 
     /// The same result with a line about the run in each form. It is no cause of a failure.
@@ -846,6 +919,14 @@ impl PkgResult {
         }
     }
 
+    /// The same result with another first line. The details stay below it.
+    pub(crate) fn with_summary(self, summary: &str) -> Self {
+        let lines = std::iter::once(summary.to_string());
+        let details = self.details.iter().map(|detail| format!(" {detail}"));
+        let rendered = lines.chain(details).collect::<Vec<_>>().join("\n");
+        Self { rendered, ..self }
+    }
+
     /// Recompute rendered field if empty (e.g., after deserialization)
     pub(crate) fn ensure_rendered(&mut self) {
         if self.rendered.is_empty() {
@@ -902,6 +983,10 @@ impl ReportsFailure for LintResult {
     /// not fail a run; their parsers say so with [`ReportsFailure::is_complete`].
     fn reports_failure(&self) -> bool {
         self.errors > 0 || self.warnings > 0 || !self.groups.is_empty() || self.no_files
+    }
+
+    fn knows_stderr(&self) -> bool {
+        self.read_stderr && self.complete
     }
 
     fn is_complete(&self) -> bool {
@@ -971,8 +1056,35 @@ pub(crate) struct InfraResult {
     pub(crate) operation: String,
     pub(crate) summary: String,
     pub(crate) items: Vec<InfraItem>,
+    /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
+    #[serde(skip)]
+    complete: bool,
+    /// See [`ReportsFailure::knows_stderr`].
+    #[serde(skip)]
+    knows_stderr: bool,
     #[serde(default, skip_serializing)]
     rendered: String,
+}
+
+/// An infrastructure view has no failure count of its own. A proven view holds each
+/// line that can tell a cause, so the proof covers a failed run too.
+impl ReportsFailure for InfraResult {
+    fn reports_failure(&self) -> bool {
+        self.complete
+    }
+
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    fn complete_if(mut self, proof: bool) -> Self {
+        self.complete = proof;
+        self
+    }
+
+    fn knows_stderr(&self) -> bool {
+        self.knows_stderr
+    }
 }
 
 /// A single key-value item within an infrastructure result
@@ -995,8 +1107,17 @@ impl InfraResult {
             operation,
             summary,
             items,
+            complete: false,
+            knows_stderr: false,
             rendered,
         }
+    }
+
+    /// Set [`ReportsFailure::knows_stderr`].
+    #[must_use]
+    pub(crate) fn knows_stderr_if(mut self, proof: bool) -> Self {
+        self.knows_stderr = proof;
+        self
     }
 
     /// Recompute rendered field if empty (e.g., after deserialization)
@@ -1045,8 +1166,27 @@ pub(crate) struct DbResult {
     pub(crate) columns: Vec<String>,
     pub(crate) rows: Vec<Vec<String>>,
     pub(crate) row_count: usize,
+    /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
+    #[serde(skip)]
+    complete: bool,
     #[serde(default, skip_serializing)]
     rendered: String,
+}
+
+/// As for [`InfraResult`]: a proven view holds each line that can tell a cause.
+impl ReportsFailure for DbResult {
+    fn reports_failure(&self) -> bool {
+        self.complete
+    }
+
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    fn complete_if(mut self, proof: bool) -> Self {
+        self.complete = proof;
+        self
+    }
 }
 
 impl DbResult {
@@ -1057,13 +1197,14 @@ impl DbResult {
         rows: Vec<Vec<String>>,
         row_count: usize,
     ) -> Self {
-        let rendered = Self::render(&tool, &columns, &rows, row_count);
+        let rendered = Self::render(&columns, &rows, row_count);
         Self {
             tool,
             query_summary,
             columns,
             rows,
             row_count,
+            complete: false,
             rendered,
         }
     }
@@ -1071,107 +1212,30 @@ impl DbResult {
     /// Recompute rendered field if empty (e.g., after deserialization).
     pub(crate) fn ensure_rendered(&mut self) {
         if self.rendered.is_empty() {
-            self.rendered = Self::render(&self.tool, &self.columns, &self.rows, self.row_count);
+            self.rendered = Self::render(&self.columns, &self.rows, self.row_count);
         }
     }
 
-    fn render(tool: &str, columns: &[String], rows: &[Vec<String>], row_count: usize) -> String {
-        let mut output = format!("{tool} query {row_count} rows");
-
-        if columns.is_empty() {
-            return output;
+    /// The table with no padding: one line for the names and one for each row,
+    /// with a TAB between the values, then the count of rows as psql writes it.
+    fn render(columns: &[String], rows: &[Vec<String>], row_count: usize) -> String {
+        let mut output = String::new();
+        if !columns.is_empty() {
+            for line in std::iter::once(columns).chain(rows.iter().map(Vec::as_slice)) {
+                output.push_str(&line.join("\t"));
+                output.push('\n');
+            }
         }
+        let unit = if row_count == 1 { "row" } else { "rows" };
+        output.push_str(&format!("({row_count} {unit})"));
 
-        let widths = Self::compute_column_widths(columns, rows);
-        Self::render_header(&mut output, columns, &widths);
-        Self::render_separator(&mut output, &widths);
-        Self::render_data_rows(&mut output, rows, &widths);
-
-        // The tool's footer claimed more rows than the parser captured —
-        // say so loudly instead of silently under-reporting (#317).
+        // The count claims more rows than the view holds (#317).
         if let Some(marker) = crate::output::elision_marker(rows.len(), row_count, "rows") {
             output.push('\n');
             output.push_str(&marker);
         }
 
         output
-    }
-
-    /// Compute per-column display widths.
-    ///
-    /// Each width is `max(header_char_count, max_cell_char_count)` — natural
-    /// widths, no cap: cells are rendered in full (#317).
-    fn compute_column_widths(columns: &[String], display_rows: &[Vec<String>]) -> Vec<usize> {
-        columns
-            .iter()
-            .enumerate()
-            .map(|(i, col)| {
-                let header_len = col.chars().count();
-                let max_val = display_rows
-                    .iter()
-                    .map(|row| row.get(i).map(|v| v.chars().count()).unwrap_or(0))
-                    .max()
-                    .unwrap_or(0);
-                header_len.max(max_val)
-            })
-            .collect()
-    }
-
-    /// Render the header row (column names) into `output`.
-    ///
-    /// Writes `"\n <col0> | <col1> | …"` using the pre-computed `widths`.
-    fn render_header(output: &mut String, columns: &[String], widths: &[usize]) {
-        use std::fmt::Write;
-        let _ = write!(output, "\n ");
-        for (i, col) in columns.iter().enumerate() {
-            if i > 0 {
-                let _ = write!(output, " | ");
-            }
-            let w = widths.get(i).copied().unwrap_or(0);
-            let _ = write!(output, "{col:<w$}");
-        }
-    }
-
-    /// Render the separator line (dashes and `+` dividers) into `output`.
-    ///
-    /// Writes `"\n -…-+-…-+-…"` using the pre-computed `widths`.
-    ///
-    /// Non-first columns add 2 extra dashes to cover the two spaces in the
-    /// ` | ` separator used by the header and data rows.
-    fn render_separator(output: &mut String, widths: &[usize]) {
-        use std::fmt::Write;
-        // Each non-first column's dash run covers the column width plus the
-        // two flanking spaces from the " | " separator: "---+------".
-        const PADDING: usize = 2;
-        let _ = write!(output, "\n ");
-        for (i, &w) in widths.iter().enumerate() {
-            if i > 0 {
-                let _ = write!(output, "+");
-                // Use fill/width format to avoid a temporary String allocation per column.
-                let dashes = w + PADDING;
-                let _ = write!(output, "{:-<dashes$}", "");
-            } else {
-                let _ = write!(output, "{:-<w$}", "");
-            }
-        }
-    }
-
-    /// Render each data row into `output`.
-    ///
-    /// Writes `"\n <val0> | <val1> | …"` per row using the pre-computed `widths`.
-    /// Missing cells (row shorter than column count) are rendered as empty strings.
-    fn render_data_rows(output: &mut String, display_rows: &[Vec<String>], widths: &[usize]) {
-        use std::fmt::Write;
-        for row in display_rows {
-            let _ = write!(output, "\n ");
-            for (i, &w) in widths.iter().enumerate() {
-                if i > 0 {
-                    let _ = write!(output, " | ");
-                }
-                let val = row.get(i).map(|s| s.as_str()).unwrap_or("");
-                let _ = write!(output, "{val:<w$}");
-            }
-        }
     }
 }
 
@@ -1439,12 +1503,14 @@ pub(crate) struct LogResult {
     /// True when --debug-only mode was requested.
     #[serde(default)]
     pub(crate) debug_only: bool,
-    /// Number of stack frames elided from all captured traces (last 3 per trace kept).
+    /// True when the view left out the time of at least one line.
+    #[serde(default)]
+    pub(crate) times_left_out: bool,
+    /// Number of stack frames left out of long traces (the first and last frames stay).
     ///
     /// # AD-LOG-10 (2026-04-11)
-    /// When non-zero, a `(+{n} frames elided)` footer is appended to the text
-    /// render so agents know stack traces were truncated. Zero means either no
-    /// traces were encountered or all frames fit within the 3-frame window.
+    /// When non-zero, the text render has a footer with the total and the
+    /// `SKIM_PASSTHROUGH=1` hint.
     #[serde(default)]
     pub(crate) stack_frames_elided: usize,
     #[serde(default, skip_serializing)]
@@ -1501,8 +1567,19 @@ impl LogResult {
             deduplicated_count,
             entries,
             debug_only,
+            times_left_out: false,
             stack_frames_elided,
             rendered,
+        }
+    }
+
+    /// If the view left out a time, say so on its first line, with `remedy`, the
+    /// way to keep the times.
+    pub(crate) fn name_left_out_times(&mut self, remedy: &str) {
+        if self.times_left_out {
+            let end = self.rendered.find('\n').unwrap_or(self.rendered.len());
+            self.rendered
+                .insert_str(end, &format!("; times left out ({remedy})"));
         }
     }
 
@@ -1572,7 +1649,10 @@ impl LogResult {
 
         // AD-LOG-10: append elision footer when frames were truncated.
         if stack_frames_elided > 0 {
-            let _ = write!(output, "\n(+{stack_frames_elided} frames elided)");
+            let _ = write!(
+                output,
+                "\n(+{stack_frames_elided} frames elided \u{2014} SKIM_PASSTHROUGH=1 for full output)"
+            );
         }
 
         output
@@ -2201,6 +2281,13 @@ mod tests {
             duration_ms: None,
         };
         check(TestResult::new(summary, vec![]));
+        check(InfraResult::new(
+            "docker".into(),
+            "ps".into(),
+            "1".into(),
+            vec![],
+        ));
+        check(DbResult::new("psql".into(), "q".into(), vec![], vec![], 0));
         check(BuildResult::new(false, 0, 1, None, vec![]));
         check(LintResult::new("eslint".into(), 1, 0, vec![]));
         check(PkgResult::new(
@@ -2347,6 +2434,8 @@ mod tests {
             operation: "GET".to_string(),
             summary: "200 OK".to_string(),
             items: vec![],
+            complete: false,
+            knows_stderr: false,
             rendered: String::new(),
         };
         assert_eq!(result.as_ref(), "");
@@ -2368,23 +2457,7 @@ mod tests {
             1,
         );
         let display = format!("{result}");
-        assert!(display.starts_with("psql query 1 rows\n"));
-        assert!(display.contains("id"));
-        assert!(display.contains("name"));
-        assert!(display.contains("Alice"));
-    }
-
-    #[test]
-    fn test_db_result_no_columns_no_separator() {
-        let result = DbResult::new(
-            "sqlite3".to_string(),
-            "UPDATE".to_string(),
-            vec![],
-            vec![],
-            0,
-        );
-        let display = format!("{result}");
-        assert_eq!(display, "sqlite3 query 0 rows");
+        assert_eq!(display, "id\tname\n1\tAlice\n(1 row)");
     }
 
     #[test]
@@ -2456,65 +2529,12 @@ mod tests {
             columns: vec!["n".to_string()],
             rows: vec![vec!["42".to_string()]],
             row_count: 1,
+            complete: false,
             rendered: String::new(),
         };
         assert_eq!(result.as_ref(), "");
         result.ensure_rendered();
-        assert!(result.as_ref().contains("psql query 1 rows"));
-    }
-
-    #[test]
-    fn test_compute_column_widths_uses_header_when_wider() {
-        // Header "long_header" (11 chars) wider than data "x" (1 char).
-        let columns = vec!["long_header".to_string()];
-        let display_rows = vec![vec!["x".to_string()]];
-        let widths = DbResult::compute_column_widths(&columns, &display_rows);
-        assert_eq!(widths[0], 11);
-    }
-
-    #[test]
-    fn test_compute_column_widths_uses_data_when_wider() {
-        // Header "id" (2 chars) narrower than data "hello_world" (11 chars).
-        let columns = vec!["id".to_string()];
-        let display_rows = vec![vec!["hello_world".to_string()]];
-        let widths = DbResult::compute_column_widths(&columns, &display_rows);
-        assert_eq!(widths[0], 11);
-    }
-
-    #[test]
-    fn test_render_header_formats_columns_with_pipe_separators() {
-        let mut output = String::new();
-        let columns = vec!["id".to_string(), "name".to_string()];
-        let widths = vec![2, 5];
-        DbResult::render_header(&mut output, &columns, &widths);
-        // Exact contract: "\n " prefix, columns left-padded to their widths, separated by " | ".
-        // "id" already fills width 2; "name" gets 1 trailing space to fill width 5.
-        assert_eq!(output, "\n id | name ");
-    }
-
-    #[test]
-    fn test_render_separator_uses_dashes_and_plus() {
-        let mut output = String::new();
-        let widths = vec![3, 4];
-        DbResult::render_separator(&mut output, &widths);
-        // Exact contract: "\n " prefix, first column = 3 dashes, subsequent columns =
-        // "+" followed by (width + 2) dashes to cover the " | " separator spacing.
-        assert_eq!(output, "\n ---+------");
-    }
-
-    #[test]
-    fn test_render_data_rows_writes_each_row() {
-        let mut output = String::new();
-        let display_rows = vec![
-            vec!["1".to_string(), "Alice".to_string()],
-            vec!["2".to_string(), "Bob".to_string()],
-        ];
-        let widths = vec![2, 5];
-        DbResult::render_data_rows(&mut output, &display_rows, &widths);
-        // Exact contract: each row prefixed by "\n ", cells left-padded to their widths,
-        // separated by " | ". "1" pads to "1 ", "Alice" fills width 5 exactly.
-        // "2" pads to "2 ", "Bob" pads to "Bob  ".
-        assert_eq!(output, "\n 1  | Alice\n 2  | Bob  ");
+        assert_eq!(result.as_ref(), "n\n42\n(1 row)");
     }
 
     #[test]
@@ -2798,6 +2818,7 @@ mod tests {
             deduplicated_count: 45,
             entries: vec![],
             debug_only: false,
+            times_left_out: false,
             stack_frames_elided: 0,
             rendered: String::new(),
         };
@@ -3021,8 +3042,7 @@ mod tests {
     }
 
     #[test]
-    fn test_show_commit_result_date_is_json_only() {
-        // date must appear in JSON but not in the text render.
+    fn test_show_commit_result_date_is_in_text_and_json() {
         let result = ShowCommitResult::new(
             "fedcba9".to_string(),
             "Grace".to_string(),
@@ -3035,8 +3055,8 @@ mod tests {
         );
         let text = result.to_string();
         assert!(
-            !text.contains("2024-05-15"),
-            "date must NOT appear in text render (JSON-only): {text}"
+            text.contains("2024-05-15"),
+            "date must appear in the text render: {text}"
         );
         let json = serde_json::to_string(&result).unwrap();
         assert!(
@@ -3138,11 +3158,9 @@ mod tests {
 /// represented as [`DiffFileEntry`] — the same type used by `DiffResult` — to
 /// keep the JSON shape consistent across all diff-bearing results.
 ///
-/// # Field visibility
+/// # Text render
 ///
-/// The `date` field is serialized to JSON but intentionally omitted from the
-/// text render: the single-line summary (`<hash> <author> — <subject>`) is
-/// already compact; callers that need the full date should use `--json`.
+/// The summary line is `<hash> <author>, <date> — <subject>`.
 ///
 /// # AD-GIT-8 (2026-04-11) — body and parents
 ///
@@ -3157,7 +3175,7 @@ pub(crate) struct ShowCommitResult {
     pub(crate) hash: String,
     /// Author string (name + email).
     pub(crate) author: String,
-    /// Commit date (JSON-only; omitted from text render for terseness).
+    /// Commit date.
     pub(crate) date: String,
     /// Commit subject (first line of commit message).
     pub(crate) subject: String,
@@ -3206,6 +3224,7 @@ impl ShowCommitResult {
         let rendered = Self::render(
             &hash,
             &author,
+            &date,
             &subject,
             &body,
             parents.as_deref(),
@@ -3233,6 +3252,7 @@ impl ShowCommitResult {
     fn render(
         hash: &str,
         author: &str,
+        date: &str,
         subject: &str,
         body: &str,
         parents: Option<&str>,
@@ -3244,7 +3264,7 @@ impl ShowCommitResult {
         if let Some(p) = parents {
             let _ = writeln!(output, "Merge: {p}");
         }
-        let _ = write!(output, "{short} {author} \u{2014} {subject}");
+        let _ = write!(output, "{short} {author}, {date} \u{2014} {subject}");
         if !body.is_empty() {
             let _ = write!(output, "\n{body}");
         }

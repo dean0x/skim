@@ -1,10 +1,11 @@
 //! The text that git prints for a plain `git log`, from the run of the short view.
 //!
 //! The short view uses a `--format` of skim, so its output is not the output of
-//! the command that the user typed. `skim stats` needs the typed one. A second
-//! `git log` could walk the whole history again. So the format of skim also
-//! carries the parts of git's default text, between NULs, and [`LogReader`]
-//! takes them out of the stream before the capture limit counts them.
+//! the command that the user typed. `skim stats` needs the typed one, and the
+//! view must count what it leaves out. A second `git log` could walk the whole
+//! history again. So the format of skim also carries hidden parts, between NULs,
+//! and [`LogReader`] takes them out of the stream before the capture limit
+//! counts them.
 
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,14 +16,17 @@ use crate::runner::CommandRunner;
 /// command, because the count reads all of it.
 const COUNT_LIMIT: usize = 1024 * 1024;
 
-/// `view` with two hidden parts for each commit: the first two columns of the
-/// body, and the parts of git's default text.
+/// `view` with three hidden parts for each commit: the first two columns of the
+/// body, the first two columns of the notes, and the parts of git's default
+/// text.
 ///
-/// The first part only says whether there is a body, and two columns are the
-/// least that git can give.
-pub(super) fn with_hidden_parts(view: &str, short_hash: bool) -> String {
+/// The first two parts only say whether there is a body or a note, and two
+/// columns are the least that git can give. With `notes` off the second part
+/// stays empty: git does not expand `%N` under `--no-notes`.
+pub(super) fn with_hidden_parts(view: &str, short_hash: bool, notes: bool) -> String {
     let hash = if short_hash { "%h" } else { "%H" };
-    format!("{view}%x00%<(2,trunc)%b%x00{hash}%n%p%n%aN <%aE>%n%ad%n%B%x00")
+    let notes = if notes { "%<(2,trunc)%N" } else { "" };
+    format!("{view}%x00%<(2,trunc)%b%x00{notes}%x00{hash}%n%p%n%aN <%aE>%n%ad%n%B%x00")
 }
 
 /// What [`LogReader`] took out of the stream.
@@ -31,6 +35,10 @@ pub(super) struct HiddenText {
     pub(super) commits: usize,
     /// The commits that have a body.
     pub(super) bodies: usize,
+    /// The commits that have notes.
+    pub(super) notes: usize,
+    /// The commits with more than one parent.
+    pub(super) merges: usize,
     /// Git's default text of the commits up to the limit.
     typed: String,
     /// The end of the view of these commits, if the limit left some out.
@@ -57,6 +65,7 @@ impl HiddenText {
 enum Part {
     View,
     Body,
+    Notes,
     Typed,
 }
 
@@ -118,9 +127,16 @@ impl<R: Read> LogReader<R> {
             Part::Body => {
                 hidden.commits += 1;
                 hidden.bodies += usize::from(!self.field.trim_ascii().is_empty());
+                Part::Notes
+            }
+            Part::Notes => {
+                hidden.notes += usize::from(!self.field.trim_ascii().is_empty());
                 Part::Typed
             }
             Part::Typed => {
+                // The second line holds the parents.
+                let parents = self.field.split(|&byte| byte == b'\n').nth(1);
+                hidden.merges += usize::from(parents.is_some_and(|line| line.contains(&b' ')));
                 if hidden.rest_from.is_none() {
                     let commit = default_text(&String::from_utf8_lossy(&self.field));
                     if hidden.typed.len() + commit.len() < self.limit {
@@ -220,9 +236,9 @@ mod tests {
         (view, hidden)
     }
 
-    const TWO_COMMITS: &str = "a1 cut (1 day ago) <T>\0..\n\n\0a1a1\np1\nT <t@x>\nMon\ncut\n\nbody  \n\0\n\
+    const TWO_COMMITS: &str = "a1 cut (1 day ago) <T>\0..\n\n\0..\n\n\0a1a1\np1\nT <t@x>\nMon\ncut\n\nbody  \n\0\n\
                                Good signature\r\n\
-                               b2 merge (1 day ago) <T>\0  \0b2b2\np1 p2\nT <t@x>\nTue\nmerge\n\0\n";
+                               b2 merge (1 day ago) <T>\0  \0  \0b2b2\np1 p2\nT <t@x>\nTue\nmerge\n\0\n";
 
     #[test]
     fn hidden_parts_leave_the_view_and_give_the_default_text() {
@@ -233,6 +249,7 @@ mod tests {
                 "a1 cut (1 day ago) <T>\nGood signature\r\nb2 merge (1 day ago) <T>\n"
             );
             assert_eq!((hidden.commits, hidden.bodies), (2, 1));
+            assert_eq!((hidden.notes, hidden.merges), (1, 1));
             assert_eq!(
                 hidden.typed_text(&view).unwrap(),
                 "commit a1a1\nAuthor: T <t@x>\nDate:   Mon\n\n    cut\n    \n    body\n\n\
