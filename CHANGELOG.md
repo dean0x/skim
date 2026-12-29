@@ -43,7 +43,7 @@ Use the same `--agent` and `--project` options as the first time.
   We fixed the programs and the pass rule first, and ran the questions one time.
   The median answer to these questions has 3,563 characters (before: 3,572).
 - Across four repositories, the largest average increase in CPU use for search was 2.3%.
-- In tokio, which has many macro blocks, a normal search uses about 18% more CPU.
+- In tokio, which has many macro blocks, a normal search uses about 19% more CPU.
 - The views of `eslint`, `ruff check` and `swiftlint` keep the message of each finding, with its place and its rule. Before, a view could leave the messages out.
   This is true for `skim <command>` and for auto mode, where a `ruff check` text with findings now also gets a view.
 - For these three linters, the text of the tool shows if the view is not clearly shorter. A view has at most 3/4 of the characters of the text.
