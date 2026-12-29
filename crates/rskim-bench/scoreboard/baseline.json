@@ -690,10 +690,10 @@
         "bytes.rg_text_median": 669.0,
         "bytes.rg_text_p90": 6308.0,
         "bytes.text_median": 1035.0,
-        "bytes.text_p90": 2927.0,
+        "bytes.text_p90": 3199.0,
         "concept.def_body_complete": 0.8333,
         "concept.def_graded": 6.0,
-        "concept.def_in_answer": 0.6667,
+        "concept.def_in_answer": 1.0,
         "concept.first_right_mrr": 1.0,
         "concept.p10": 0.7405,
         "concept.p10.baseline_alpha": 0.6048,
@@ -736,7 +736,7 @@
       },
       "concept_question_states": {
         "flask-C07": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": true
         },
         "flask-C08": {
@@ -756,7 +756,7 @@
           "def_body_complete": true
         },
         "flask-C26": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": false
         }
       }
@@ -1422,11 +1422,11 @@
         "bytes.rg_text_median": 1439.0,
         "bytes.rg_text_p90": 16252.0,
         "bytes.text_median": 1640.0,
-        "bytes.text_p90": 3957.0,
+        "bytes.text_p90": 4298.0,
         "clash.split_assigned": 4.0,
         "concept.def_body_complete": 0.8,
         "concept.def_graded": 10.0,
-        "concept.def_in_answer": 0.6,
+        "concept.def_in_answer": 0.8,
         "concept.first_right_mrr": 0.775,
         "concept.p10": 0.8556,
         "concept.p10.baseline_alpha": 0.7622,
@@ -1461,7 +1461,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.7027,
         "tokens.def_budget_median": 565.0,
-        "tokens.def_two_call_median": 1020.0,
+        "tokens.def_two_call_median": 1081.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -1475,7 +1475,7 @@
           "def_body_complete": true
         },
         "ripgrep-C08": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": true
         },
         "ripgrep-C09": {
@@ -1503,7 +1503,7 @@
           "def_body_complete": true
         },
         "ripgrep-C26": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": true
         }
       }
@@ -2253,10 +2253,10 @@
         "bytes.rg_text_median": 1692.0,
         "bytes.rg_text_p90": 20251.0,
         "bytes.text_median": 1586.0,
-        "bytes.text_p90": 4511.0,
+        "bytes.text_p90": 5069.0,
         "concept.def_body_complete": 0.3333,
         "concept.def_graded": 9.0,
-        "concept.def_in_answer": 0.5556,
+        "concept.def_in_answer": 0.6667,
         "concept.first_right_mrr": 0.6519,
         "concept.p10": 0.7567,
         "concept.p10.baseline_alpha": 0.6433,
@@ -2292,7 +2292,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.9683,
         "tokens.def_budget_median": 683.0,
-        "tokens.def_two_call_median": 1353.0,
+        "tokens.def_two_call_median": 1455.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -2330,7 +2330,7 @@
           "def_body_complete": false
         },
         "skim-C25": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": false
         }
       }
@@ -3016,7 +3016,7 @@
         "bytes.rg_text_median": 1582.0,
         "bytes.rg_text_p90": 26252.0,
         "bytes.text_median": 1519.0,
-        "bytes.text_p90": 4038.0,
+        "bytes.text_p90": 4153.0,
         "clash.split_assigned": 9.0,
         "concept.def_body_complete": 0.2857,
         "concept.def_graded": 7.0,
@@ -3058,7 +3058,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.typescript": 1.0,
         "tokens.def_budget_median": 615.0,
-        "tokens.def_two_call_median": 1455.0,
+        "tokens.def_two_call_median": 1493.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -3100,12 +3100,12 @@
     "bytes.rg_first_correct_median": 594.0,
     "bytes.rg_text_median": 1284.0,
     "bytes.rg_text_p90": 16146.0,
-    "bytes.text_median": 1504.0,
-    "bytes.text_p90": 3959.0,
+    "bytes.text_median": 1509.0,
+    "bytes.text_p90": 4153.0,
     "clash.split_assigned": 13.0,
     "concept.def_body_complete": 0.5625,
     "concept.def_graded": 32.0,
-    "concept.def_in_answer": 0.5313,
+    "concept.def_in_answer": 0.6875,
     "concept.first_right_mrr": 0.7745,
     "concept.p10": 0.7694,
     "concept.p10.baseline_alpha": 0.6349,
@@ -3150,7 +3150,7 @@
     "roles.precision.rust": 0.87,
     "roles.precision.typescript": 1.0,
     "tokens.def_budget_median": 630.0,
-    "tokens.def_two_call_median": 1203.0,
+    "tokens.def_two_call_median": 1271.0,
     "universe.delta": 0.0,
     "universe.skipped_by_reason_mismatch": 0.0
   },
@@ -3992,6 +3992,17 @@
         "flask/tokens.def_two_call_median: 1108 -> 1168",
         "zod/tokens.def_two_call_median: 1231 -> 1455",
         "aggregate/cost.bytes_parsed_median: 470610 -> 479212"
+      ]
+    },
+    {
+      "reason": "The word view adds at most one more definition line for each file (12 more right places in 132 known questions, 0 lost), so answers are longer. bytes.text_p90: flask 2927 to 3199, ripgrep 3957 to 4298, skim 4511 to 5069. tokens.def_two_call_median: ripgrep 1020 to 1081, skim 1353 to 1455, zod 1455 to 1493. Refs #667",
+      "regressions": [
+        "skim/bytes.text_p90: 4511 -> 5069",
+        "skim/tokens.def_two_call_median: 1353 -> 1455",
+        "ripgrep/bytes.text_p90: 3957 -> 4298",
+        "ripgrep/tokens.def_two_call_median: 1020 -> 1081",
+        "flask/bytes.text_p90: 2927 -> 3199",
+        "zod/tokens.def_two_call_median: 1455 -> 1493"
       ]
     }
   ]
