@@ -13,6 +13,7 @@ use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -21,6 +22,33 @@ use crate::runner::CommandOutput;
 
 static RE_PIP_INSTALLED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Successfully installed\s+(.+)").unwrap());
+/// The lines of `pip install`. The names of the installed packages stay.
+const INSTALL_TEXT: super::InstallText = super::InstallText {
+    tool: "pip",
+    progress: &RE_PIP_PROGRESS,
+    change: &RE_PIP_CHANGE,
+    end: &RE_PIP_END,
+};
+
+static RE_PIP_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:Collecting |Downloading |Using cached |Obtaining |Requirement already satisfied: |",
+        r"Installing collected packages: |Preparing metadata |Installing build dependencies|",
+        r"Getting requirements to build |Building wheels? for |Created wheel for |",
+        r"Stored in directory: |Successfully built |Attempting uninstall: |",
+        r"Found existing installation: |Uninstalling .+:$|Successfully uninstalled |━)",
+    ))
+    .expect("valid regex")
+});
+
+static RE_PIP_CHANGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Successfully installed ").expect("valid regex"));
+
+static RE_PIP_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:Successfully installed |Requirement already satisfied: )")
+        .expect("valid regex")
+});
+
 static RE_PIP_WARNING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^WARNING:").unwrap());
 
 // ============================================================================
@@ -106,6 +134,17 @@ fn run_install(
 
 fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
     let combined = super::combine_output(output);
+
+    let added = |stdout: &str| {
+        let names = RE_PIP_INSTALLED.captures(stdout);
+        (
+            names.map_or(0, |found| found[1].split_whitespace().count()),
+            0,
+        )
+    };
+    if let Some(result) = super::passed_install(&INSTALL_TEXT, output, added) {
+        return ParseResult::Full(result);
+    }
 
     // Tier 1: Regex (pip install has no JSON mode)
     if let Some(result) = try_parse_install_regex(&combined) {
@@ -257,6 +296,10 @@ fn parse_list(output: &CommandOutput) -> ParseResult<PkgResult> {
         return ParseResult::Full(result);
     }
 
+    if let Some(result) = passed_outdated_table(output) {
+        return ParseResult::Full(result);
+    }
+
     // Tier 2: Regex
     let combined = super::combine_output(output);
     if let Some(result) = try_parse_list_regex(&combined) {
@@ -296,6 +339,44 @@ fn try_parse_list_json(stdout: &str) -> Option<PkgResult> {
         details,
     );
     Some(result.complete_if(complete))
+}
+
+/// The head of the table of `pip list --outdated`. An editable install adds a
+/// column, and `pip list` has only the first two.
+static RE_PIP_HEAD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Package +Version +Latest +Type$").expect("valid regex"));
+
+static RE_PIP_RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^-+(?: +-+){3}$").expect("valid regex"));
+
+static RE_PIP_ROW: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\S+ +\S+ +\S+ +(?:wheel|sdist)$").expect("valid regex"));
+
+/// The view of the table of a run that passed: each row, and each other line, up to
+/// the bound of [`lines_of_view`]. The view does not stand for stderr.
+fn passed_outdated_table(output: &CommandOutput) -> Option<PkgResult> {
+    if !matches!(output.exit_code, None | Some(0)) {
+        return None;
+    }
+    let (mut head, mut count) = (false, 0);
+    let details = lines_of_view(output.stdout.lines(), |line| {
+        if RE_PIP_ROW.is_match(line) {
+            count += 1;
+            return Line::Shown(line.to_string());
+        }
+        if RE_PIP_HEAD.is_match(line) {
+            head = true;
+        } else if !RE_PIP_RULE.is_match(line) {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    if !head {
+        return None;
+    }
+    let operation = PkgOperation::Outdated { count };
+    let result = PkgResult::new("pip".to_string(), operation, true, details);
+    Some(result.complete_if(true))
 }
 
 fn try_parse_list_regex(text: &str) -> Option<PkgResult> {

@@ -31,6 +31,7 @@ use super::execution::{
 };
 use super::{RunContext, ToolRunConfig, extract_show_stats};
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure};
+use crate::output::kept_lines::ViewOfStderr;
 use crate::output::{ParseResult, compressed_output_hint, escape_text};
 use crate::runner::CommandOutput;
 
@@ -41,6 +42,10 @@ const SILENT_WHEN_CLEAN: &[&str] = &["eslint", "golangci-lint"];
 /// The linters that say on stderr why a run without a finding failed. Their JSON
 /// report has only zeros then.
 const REASON_ON_STDERR: &[&str] = &["biome"];
+
+/// The linters whose parser reads the stderr of a passed run. A proven view holds
+/// each line of it that tells a thing.
+const READS_STDERR: &[&str] = &["black", "swiftlint"];
 
 /// Run a linter through the shared pipeline. A lint result with no issues
 /// cannot explain a failed run, so the tool's diagnostics replace it.
@@ -109,7 +114,9 @@ fn run_linter_on(
             if gives_reason && (clean || no_files) {
                 String::new()
             } else {
-                own_failure_text(output, json_added)
+                // Piped text is what the reader sent, so no part of it goes away.
+                let json_of_skim = json_added && matches!(source, ExitSource::Process(_));
+                own_failure_text(output, json_of_skim)
             }
         });
         // Each failed run with a report has an exit code of one digit.
@@ -127,6 +134,11 @@ fn run_linter_on(
             }
             hides_nothing = whole && !ctx.json_output;
             report.with_text(list)
+        });
+        let reads_stderr = READS_STDERR.contains(&program) && !failed;
+        let shown = shown.map(|report| ViewOfStderr {
+            knows_stderr: reads_stderr && report.is_complete(),
+            view: report,
         });
         ((shown, hides_nothing), failed)
     };
@@ -404,6 +416,25 @@ pub(crate) fn known_report(
     let report = report_with_list(tool, issues, &entries, column, true);
     let tells_each_issue = report.is_complete();
     tells_each_issue.then(|| report.complete_if(explains_a_failure))
+}
+
+/// A report of [`known_report`] from a run that passed: its warnings are no cause of a
+/// failure, so the summary is complete without an error.
+pub(crate) fn of_the_run(report: LintResult, exit_code: Option<i32>) -> LintResult {
+    if matches!(exit_code, None | Some(0)) && report.errors == 0 {
+        report.complete_if(true)
+    } else {
+        report
+    }
+}
+
+/// `report` with its proof as the run allows it: a run that failed needs an error
+/// as its cause, so warnings alone are no summary of it.
+pub(crate) fn of_a_run(report: LintResult, exit_code: Option<i32>) -> LintResult {
+    let no_cause = report.errors == 0 && report.reports_failure();
+    let failed = !matches!(exit_code, None | Some(0));
+    let complete = report.is_complete() && !(no_cause && failed);
+    report.complete_if(complete)
 }
 
 /// The issues one by one, in the order of the tool. The path shows one time for each run of

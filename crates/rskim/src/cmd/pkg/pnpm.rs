@@ -22,6 +22,29 @@ use crate::runner::CommandOutput;
 static RE_PNPM_PACKAGES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Packages:\s*\+(\d+)(?:\s+-(\d+))?").unwrap());
 
+/// The lines of `pnpm install`. The packages that it adds or removes stay.
+const INSTALL_TEXT: super::InstallText = super::InstallText {
+    tool: "pnpm",
+    progress: &RE_PNPM_PROGRESS,
+    change: &RE_PNPM_CHANGE,
+    end: &RE_PNPM_END,
+};
+
+static RE_PNPM_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:Lockfile is up to date, resolution step is skipped|Already up to date|",
+        r"Packages: \+\d+(?: -\d+)?|[+-]+|Progress: resolved \d+.*|Done in .+)$",
+    ))
+    .expect("valid regex")
+});
+
+static RE_PNPM_CHANGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:(?:dev|optional)?[dD]ependencies:|[+-] \S+ .+)$").expect("valid regex")
+});
+
+static RE_PNPM_END: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:Done in |Already up to date$)").expect("valid regex"));
+
 // ============================================================================
 // Public entry point
 // ============================================================================
@@ -105,6 +128,21 @@ fn run_install(
 
 fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
     let combined = super::combine_output(output);
+
+    let changed = |stdout: &str| {
+        let found = RE_PNPM_PACKAGES.captures(stdout);
+        let number = |group: usize| {
+            found
+                .as_ref()
+                .and_then(|found| found.get(group))
+                .and_then(|count| count.as_str().parse::<usize>().ok())
+                .unwrap_or(0)
+        };
+        (number(1), number(2))
+    };
+    if let Some(result) = super::passed_install(&INSTALL_TEXT, output, changed) {
+        return ParseResult::Full(result);
+    }
 
     // Tier 1: Regex (pnpm install has no JSON mode)
     if let Some(result) = try_parse_install_regex(&combined) {

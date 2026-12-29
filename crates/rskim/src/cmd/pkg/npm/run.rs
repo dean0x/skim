@@ -8,15 +8,16 @@
 //!
 //! Each known parser returns a different `ParseResult<T>` where `T` is a
 //! canonical type (e.g. `TestResult`, `LintResult`, `BuildResult`). These are
-//! unified into `ParseResult<String>` before being passed to
+//! unified into `ParseResult<ScriptView>` before being passed to
 //! `run_parsed_command_with_exit`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::cmd::execution::{ExitSource, is_npm_header, parser_input, raw_unless_view_is_proven};
+use crate::cmd::execution::{ExitSource, parser_input, raw_unless_view_is_proven};
+use crate::cmd::test::vitest::without_npm_header;
 use crate::output::ParseResult;
-use crate::output::canonical::ReportsFailure;
+use crate::output::canonical::{ReportsFailure, RunView};
 use crate::runner::CommandOutput;
 
 use super::script_tool::{NpmScript, ScriptTool, resolve_script};
@@ -97,6 +98,35 @@ pub(super) fn run_script(
     )
 }
 
+/// The view of a script, as the text of the summary of its tool.
+///
+/// [`parse_npm_output`] proves it with the typed result of the tool, so the shared
+/// runner serves it as it is.
+#[derive(Debug, serde::Serialize)]
+#[serde(transparent)]
+struct ScriptView {
+    text: String,
+    /// Whether the parser of the tool read the stderr and knows each line of it.
+    #[serde(skip)]
+    knows_stderr: bool,
+}
+
+impl AsRef<str> for ScriptView {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl RunView for ScriptView {
+    fn may_replace_raw(&self, _failed: bool) -> bool {
+        true
+    }
+
+    fn stands_for_stderr(&self) -> bool {
+        self.knows_stderr
+    }
+}
+
 /// The parsed output of a script, and whether the script failed.
 ///
 /// Piped text has no exit code. A test runner that failed says so in its report.
@@ -104,33 +134,24 @@ fn parse_script_output(
     output: &CommandOutput,
     source: ExitSource,
     script: Option<&NpmScript>,
-) -> (ParseResult<String>, bool) {
+) -> (ParseResult<ScriptView>, bool) {
     let failed = source.failed(|| {
         script.is_some_and(NpmScript::runs_tests)
             && crate::cmd::test::vitest::piped_text_failed(&super::combine_output(output))
     });
     let tool = match script {
-        // The parser of one tool does not know the failure of another command.
-        Some(script) if !failed || script.is_one_command() => script.tool(),
+        // Another command of the script can print a text that the parser of this tool
+        // does not know, also in a run that passed.
+        Some(script) if script.is_one_command() => script.tool(),
         _ => ScriptTool::Unknown,
     };
     (parse_npm_output(output, source, tool), failed)
 }
 
-/// `text` without the two lines that npm prints before a script starts:
-/// `> app@1.0.0 test` and `> vitest run`.
-fn without_npm_header(text: &str) -> &str {
-    let mut lines = text.trim_start().splitn(3, '\n');
-    match (lines.next(), lines.next(), lines.next()) {
-        (Some(script), Some(command), Some(rest)) if is_npm_header(script, command) => rest,
-        _ => text,
-    }
-}
-
 /// Select the appropriate parser based on the detected tool.
 ///
 /// Each branch converts the parser's native `ParseResult<T>` to
-/// `ParseResult<String>`.
+/// `ParseResult<ScriptView>`.
 ///
 /// # Design: direct function imports vs trait dispatch
 ///
@@ -150,21 +171,25 @@ fn parse_npm_output(
     output: &CommandOutput,
     source: ExitSource,
     tool: ScriptTool,
-) -> ParseResult<String> {
-    /// The parser result as text. A failed script gets its summary only if the
-    /// parser proved it. Piped text has no exit code, so it keeps its summary.
+) -> ParseResult<ScriptView> {
+    /// The parser result as text. A summary goes out only if the parser proved it,
+    /// and a piped one also if it shows a failure.
     fn shown<T: ReportsFailure + AsRef<str>>(
         result: ParseResult<T>,
         own_text: &str,
         source: ExitSource,
-    ) -> ParseResult<String> {
-        let result = match source {
-            ExitSource::Stdin => result,
-            ExitSource::Process(_) => {
-                raw_unless_view_is_proven(result, source.child_failed(), || own_text.to_string())
-            }
+    ) -> ParseResult<ScriptView> {
+        let piped_failure = matches!(source, ExitSource::Stdin)
+            && matches!(&result, ParseResult::Full(s) | ParseResult::Degraded(s, _) if s.reports_failure());
+        let result = if piped_failure {
+            result
+        } else {
+            raw_unless_view_is_proven(result, source.child_failed(), || own_text.to_string())
         };
-        result.map(|summary| summary.as_ref().to_string())
+        result.map(|summary| ScriptView {
+            text: summary.as_ref().to_string(),
+            knows_stderr: false,
+        })
     }
 
     let mut input = parser_input(output);
@@ -178,8 +203,12 @@ fn parse_npm_output(
     match tool {
         ScriptTool::Vitest | ScriptTool::Jest => {
             let combined = super::combine_output(output);
-            let result = crate::cmd::test::vitest::parse(combined.as_ref());
-            shown(result, own_text, source)
+            let result = crate::cmd::test::vitest::parse_summary(combined.as_ref());
+            // Both streams are one text here, so a proven view holds what stderr had.
+            shown(result, own_text, source).map(|view| ScriptView {
+                knows_stderr: true,
+                ..view
+            })
         }
         ScriptTool::Eslint => {
             let result = crate::cmd::lint::eslint::parse_impl(output);
@@ -218,7 +247,7 @@ mod tests {
     use crate::cmd::test_utils::{load_fixture, make_output_full};
 
     /// The output of a child.
-    fn parse_run(output: &CommandOutput, tool: ScriptTool) -> ParseResult<String> {
+    fn parse_run(output: &CommandOutput, tool: ScriptTool) -> ParseResult<ScriptView> {
         parse_npm_output(output, ExitSource::Process(output.exit_code), tool)
     }
 

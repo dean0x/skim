@@ -20,15 +20,17 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::cmd::build::cargo::only_cargo_steps;
 use crate::cmd::execution::{ExitSource, knows_fields, raw_unless_view_is_proven};
 use crate::cmd::{OutputFormat, ParsedCommandConfig, run_parsed_command_with_exit};
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::kept_lines::{Line, ViewOfStderr, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::shared::{
     TestKind, context_shows_the_rest, failure_context_body, has_each_failure, piped_text_failed,
-    scrape_failures,
+    scrape_failures, skip_lines, text_shows_failure,
 };
 
 // Static regex patterns compiled once via LazyLock (avoids per-call compilation).
@@ -156,10 +158,217 @@ pub(crate) fn run(
             let parsed = parse_impl(output, is_nextest);
             let failed =
                 source.failed(|| piped_text_failed(&parsed, TestKind::Cargo, &output.stdout));
-            let shown = raw_unless_view_is_proven(parsed, failed, || output.stdout.clone());
+            let passed = (!failed)
+                .then(|| passed_view(output, source, args, is_nextest))
+                .flatten();
+            let shown = match passed {
+                // nextest has no other form than text. For libtest, text is tier 2.
+                Some(view) if is_nextest => ParseResult::Full(view),
+                Some(view) => {
+                    let note = "cargo test: no libtest JSON events found, using regex";
+                    ParseResult::Degraded(view, vec![note.to_string()])
+                }
+                None => {
+                    // The text of the tool keeps each stream on its own side.
+                    let parsed = match parsed {
+                        ParseResult::Passthrough(_) => {
+                            ParseResult::Passthrough(output.stdout.clone())
+                        }
+                        // For a passed run in text, only `passed_view` is a proof:
+                        // it also reads the arguments and stderr.
+                        ParseResult::Degraded(result, notes) if !failed => {
+                            ParseResult::Degraded(result.complete_if(false), notes)
+                        }
+                        other => other,
+                    };
+                    raw_unless_view_is_proven(parsed, failed, || output.stdout.clone()).map(
+                        |view| ViewOfStderr {
+                            view,
+                            knows_stderr: false,
+                        },
+                    )
+                }
+            };
             (shown, failed)
         },
     )
+}
+
+// ============================================================================
+// Passed runs
+// ============================================================================
+
+/// The view of a run that passed, only if each line that it leaves out has a known
+/// form. A printed line of a test, a slow or flaky test and each other line that no
+/// form matches give `None`: then the reader gets the text of the tool.
+///
+/// cargo test writes its results to stdout and the steps of cargo to stderr.
+/// nextest writes all of its report to stderr. Piped text holds both.
+fn passed_view(
+    output: &CommandOutput,
+    source: ExitSource,
+    args: &[String],
+    is_nextest: bool,
+) -> Option<ViewOfStderr<TestResult>> {
+    let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+    // The user asked for the text that the tests print.
+    if has(&["--nocapture", "--no-capture", "--show-output"]) {
+        return None;
+    }
+    let piped = matches!(source, ExitSource::Stdin);
+    if !piped && output.exit_code != Some(0) {
+        return None;
+    }
+    // A passed run with a line of a failed one has no short view.
+    if text_shows_failure(&combined_text(output), TestKind::Cargo) {
+        return None;
+    }
+    let (result, knows_stderr) = if !is_nextest {
+        let result = passed_libtest(&output.stdout, piped, has(&["-q", "--quiet"]))?;
+        (result, only_cargo_steps(&output.stderr))
+    } else {
+        (passed_nextest(&combined_text(output))?, true)
+    };
+    Some(ViewOfStderr {
+        view: result.complete_if(true),
+        knows_stderr,
+    })
+}
+
+/// The proof of a passed libtest run from the text of stdout alone, for a caller
+/// with no exit code and no stderr. A line of a failed run gives `None`.
+fn passed_from_text(output: &CommandOutput) -> Option<TestResult> {
+    let may_have_passed = matches!(output.exit_code, None | Some(0));
+    let result = may_have_passed.then(|| passed_libtest(&output.stdout, true, false))?;
+    result.map(|result| result.complete_if(true))
+}
+
+/// The count line of a libtest binary that passed.
+static RE_LIBTEST_OK_RESULT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; \d+ measured",
+        r"(?:; (\d+) filtered out)?(?:; finished in [\d.]+s)?$",
+    ))
+    .expect("valid regex")
+});
+
+/// A test that did not run, with its reason if it has one.
+static RE_LIBTEST_IGNORED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^test (.+?) \.\.\. ignored((?:, .*)?)$").expect("valid regex"));
+
+/// The other lines of a libtest run that passed.
+static RE_LIBTEST_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:running \d+ tests?|test .+ \.\.\. ok|",
+        r"all doctests ran in [\d.]+s; merged doctests compilation took [\d.]+s)$",
+    ))
+    .expect("valid regex")
+});
+
+/// The progress of `cargo test --quiet`: one dot for a passed test, `i` for an
+/// ignored one.
+static RE_LIBTEST_DOTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[.i]+(?: \d+/\d+)?$").expect("valid regex"));
+
+fn passed_libtest(text: &str, piped: bool, quiet: bool) -> Option<TestResult> {
+    if text_shows_failure(text, TestKind::Cargo) {
+        return None;
+    }
+    let (mut pass, mut skip, mut filtered, mut binaries) = (0, 0, 0, 0);
+    let mut entries = Vec::new();
+    let other = lines_of_view(text.lines(), |line| {
+        if let Some(counts) = RE_LIBTEST_OK_RESULT.captures(line) {
+            let count = |at: usize| {
+                let found = counts.get(at);
+                found.map_or(Some(0), |number| number.as_str().parse::<usize>().ok())
+            };
+            let (Some(passed), Some(ignored), Some(out)) = (count(1), count(2), count(3)) else {
+                return Line::Unknown;
+            };
+            pass += passed;
+            skip += ignored;
+            filtered += out;
+            binaries += 1;
+        } else if let Some(ignored) = RE_LIBTEST_IGNORED.captures(line) {
+            entries.push(TestEntry {
+                name: ignored[1].to_string(),
+                outcome: TestOutcome::Skip,
+                detail: ignored[2].strip_prefix(", ").map(str::to_string),
+            });
+        } else if !(RE_LIBTEST_PROGRESS.is_match(line)
+            || quiet && RE_LIBTEST_DOTS.is_match(line)
+            || piped && only_cargo_steps(line))
+        {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    if binaries == 0 {
+        return None;
+    }
+    let summary = TestSummary {
+        pass,
+        fail: 0,
+        skip,
+        duration_ms: None,
+    };
+    let mut lines = skip_lines(&entries);
+    if filtered > 0 {
+        lines.push(format!(" filtered out: {filtered}"));
+    }
+    lines.extend(other);
+    Some(TestResult::new(summary, entries).with_lines(&lines.join("\n")))
+}
+
+/// The last line of a nextest run that passed. A slow, flaky or leaky test adds a
+/// part in parentheses, so such a run has no match.
+static RE_NEXTEST_PASSED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^ *Summary \[ *([\d.]+)s\] (\d+) tests? run: (\d+) passed",
+        r"(?:, (\d+) skipped)?$",
+    ))
+    .expect("valid regex")
+});
+
+/// The other lines of a nextest run that passed: the header and one line for each
+/// passed test.
+static RE_NEXTEST_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:─+|",
+        r" *Nextest run ID \S+ with nextest profile: \S+|",
+        r" *Starting \d+ tests? across \d+ (?:test )?binar(?:y|ies)(?: \(.*\))?|",
+        r" *PASS \[ *[\d.]+s\] (?:\( *\d+/\d+\) )?\S.*)$",
+    ))
+    .expect("valid regex")
+});
+
+fn passed_nextest(text: &str) -> Option<TestResult> {
+    let mut summary = None;
+    let mut bad_summary = false;
+    let other = lines_of_view(text.lines(), |line| {
+        if let Some(counts) = RE_NEXTEST_PASSED.captures(line) {
+            let count = |at: usize| counts.get(at)?.as_str().parse::<usize>().ok();
+            let seconds = counts[1].parse::<f64>().ok();
+            match (count(2), count(3), seconds) {
+                (Some(run), Some(pass), Some(seconds)) if run == pass && summary.is_none() => {
+                    summary = Some(TestSummary {
+                        pass,
+                        fail: 0,
+                        skip: count(4).unwrap_or(0),
+                        duration_ms: Some((seconds * 1000.0) as u64),
+                    });
+                }
+                _ => bad_summary = true,
+            }
+        } else if !(RE_NEXTEST_PROGRESS.is_match(line) || only_cargo_steps(line)) {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    if bad_summary {
+        return None;
+    }
+    summary.map(|summary| TestResult::new(summary, Vec::new()).with_lines(&other.join("\n")))
 }
 
 /// Stdout, then stderr. A newline joins them only if stdout has no final one,
@@ -188,6 +397,11 @@ pub(crate) fn parse_impl(output: &CommandOutput, is_nextest: bool) -> ParseResul
         if let Some(result) = try_parse_json(&output.stdout) {
             return ParseResult::Full(result);
         }
+    }
+
+    if !is_nextest && let Some(result) = passed_from_text(output) {
+        let note = "cargo test: no libtest JSON events found, using regex";
+        return ParseResult::Degraded(result, vec![note.to_string()]);
     }
 
     // Tier 2: regex fallback on combined output. The stderr of a failed run shows
@@ -229,6 +443,21 @@ const LIBTEST_FIELDS: &[&str] = &[
     "filtered_out",
 ];
 
+/// Whether an event of libtest says nothing that the summary does not hold. A passed
+/// test can have a `stdout`: that is printed text, and no view holds it.
+fn summary_holds_event(value: &serde_json::Value) -> bool {
+    let field = |key| value.get(key).and_then(serde_json::Value::as_str);
+    let prints = value.get("stdout").is_some();
+    matches!(
+        (field("type"), field("event")),
+        (Some("suite"), Some("started" | "ok" | "failed")) | (Some("test"), Some("failed"))
+    ) || !prints
+        && matches!(
+            (field("type"), field("event")),
+            (Some("test"), Some("started" | "ok" | "ignored"))
+        )
+}
+
 /// Attempt to parse cargo test JSON (NDJSON) output.
 ///
 /// Looks for lines with `"type": "test"` and `"type": "suite"` events.
@@ -248,7 +477,7 @@ fn try_parse_json(stdout: &str) -> Option<TestResult> {
             only_events &= line.trim().is_empty();
             continue;
         };
-        only_events &= knows_fields(&value, LIBTEST_FIELDS);
+        only_events &= knows_fields(&value, LIBTEST_FIELDS) && summary_holds_event(&value);
 
         let Some(type_field) = value.get("type").and_then(|v| v.as_str()) else {
             continue;
@@ -325,7 +554,9 @@ fn try_parse_json(stdout: &str) -> Option<TestResult> {
     };
 
     let complete = only_events && has_each_failure(&summary, &entries);
-    Some(TestResult::new(summary, entries).complete_if(complete))
+    let lines = skip_lines(&entries).join("\n");
+    let result = TestResult::new(summary, entries).with_lines(&lines);
+    Some(result.complete_if(complete))
 }
 
 // ============================================================================
@@ -480,7 +711,8 @@ fn try_parse_nextest(stdout: &str) -> Option<TestResult> {
         duration_ms,
     };
 
-    let complete = only_known_lines && has_each_failure(&summary, &entries);
+    // A passed run has its proof in `passed_nextest`.
+    let complete = summary.fail > 0 && only_known_lines && has_each_failure(&summary, &entries);
     Some(TestResult::new(summary, entries).complete_if(complete))
 }
 
@@ -1354,5 +1586,25 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
             "nextest must declare no expected failure codes so failures forward raw \
              (full, accurate report on stderr) instead of being blanked or mis-summarised"
         );
+    }
+
+    #[test]
+    fn the_stdout_of_a_passed_run_is_a_proof_without_an_exit_code() {
+        let run = |stdout: &str| CommandOutput {
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+            exit_code: None,
+            duration: std::time::Duration::ZERO,
+        };
+        let complete = |stdout: &str| match parse_impl(&run(stdout), false) {
+            ParseResult::Degraded(result, _) => result.is_complete(),
+            _ => false,
+        };
+        let passed = "\nrunning 1 test\ntest a ... ok\n\ntest result: ok. 1 passed; \
+                      0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+
+        assert!(complete(passed));
+        assert!(!complete(&format!("{passed}test b ... FAILED\n")));
+        assert!(!complete(&"printed\n".repeat(11)));
     }
 }

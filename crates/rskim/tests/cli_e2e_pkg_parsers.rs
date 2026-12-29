@@ -151,15 +151,17 @@ fn test_npm_no_subcmd_shows_help() {
 // ============================================================================
 
 #[test]
-fn test_pip_install_tier1_regex() {
+fn test_pip_install_tier1() {
     let fixture = include_str!("fixtures/cmd/pkg/pip_install.txt");
     skim_cmd()
         .args(["pip", "install"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("pip install"))
-        .stdout(predicate::str::contains("added: 3"));
+        .stdout(predicate::str::contains("pip install added: 3"))
+        .stdout(predicate::str::contains(
+            "Successfully installed flask-3.0.0",
+        ));
 }
 
 // ============================================================================
@@ -225,15 +227,17 @@ fn test_pip_list_json() {
 // ============================================================================
 
 #[test]
-fn test_pnpm_install_regex() {
+fn test_pnpm_install_tier1() {
     let fixture = include_str!("fixtures/cmd/pkg/pnpm_install.txt");
     skim_cmd()
         .args(["pnpm", "install"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("pnpm install"))
-        .stdout(predicate::str::contains("added: 127"));
+        .stdout(predicate::str::contains(
+            "pnpm install added: 127 removed: 3",
+        ))
+        .stdout(predicate::str::contains("+ express 4.18.2"));
 }
 
 // ============================================================================
@@ -301,20 +305,14 @@ fn test_cargo_audit_clean_json() {
 // ============================================================================
 
 #[test]
-fn test_cargo_audit_tier2_regex() {
+fn test_cargo_audit_tier2_without_a_proof_keeps_its_text() {
     let text = "Crate:   buffer-utils\nVersion: 0.3.1\nTitle:   Buffer overflow\nID:      RUSTSEC-2024-0001";
-    // Net-savings guard may passthrough this short input rather than compressing.
-    // skim-format: "cargo audit ..."; raw: the RUSTSEC advisory text.
-    // Both forms contain "buffer-utils" or "RUSTSEC-2024-0001" from the inline input.
     skim_cmd()
         .args(["--debug", "cargo", "audit"])
         .write_stdin(text)
         .assert()
         .success()
-        .stdout(
-            predicate::str::contains("cargo audit").or(predicate::str::contains("buffer-utils")),
-        )
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(predicate::eq(text));
 }
 
 // ============================================================================

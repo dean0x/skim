@@ -26,7 +26,8 @@ use regex::Regex;
 
 use super::{BuildParser, run_parsed_command};
 use crate::output::ParseResult;
-use crate::output::canonical::BuildResult;
+use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -102,6 +103,33 @@ static CMAKE_PROGRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\[\s*\d+%\] (?:Building|Linking|Scanning|Generating)").expect("valid regex")
 });
 
+/// A line of a build that tells nothing to act on: a folder change, a compiler or
+/// archiver command and a CMake progress line. A program that a recipe starts can
+/// print each other line.
+static BUILD_STEP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:make(?:\[\d+\])?: (?:Entering|Leaving) directory '.*'|",
+        r"(?:[\w./-]*/)?(?:[\w.-]+-)?(?:gcc|g\+\+|cc|c\+\+|clang|clang\+\+)",
+        r"(?: \S+)* -(?:c|o)(?: \S+)+|",
+        r"(?:ar|ranlib) [-\w]+(?: \S+)+|",
+        r"\[\s*\d+%\] (?:Building|Linking|Scanning|Generating|Built target) .*)$",
+    ))
+    .expect("valid regex")
+});
+
+/// The lines of a passed run that are no build step, from stdout and stderr: the
+/// view shows them. `None` for a failed run, or with too many such lines.
+fn lines_beside_the_steps(output: &CommandOutput) -> Option<Vec<String>> {
+    let lines = output.stdout.lines().chain(output.stderr.lines());
+    let passed = output.exit_code == Some(0);
+    passed.then(|| {
+        lines_of_view(lines, |line| match BUILD_STEP_RE.is_match(line) {
+            true => Line::Known,
+            false => Line::Unknown,
+        })
+    })?
+}
+
 // ============================================================================
 // Three-tier parser
 // ============================================================================
@@ -123,7 +151,15 @@ fn parse_make(output: &CommandOutput) -> ParseResult<BuildResult> {
 
     // Tier 2: Noise stripping
     if let Some(result) = try_tier2_noise_strip(&combined, output.exit_code) {
-        return result;
+        // A passed build keeps each line that its summary does not say.
+        return match lines_beside_the_steps(output) {
+            Some(lines) => result.map(|_| {
+                let view = BuildResult::new(true, 0, 0, None, vec![]);
+                view.with_warnings(WarningChannel::Detail(lines))
+                    .complete_if(true)
+            }),
+            None => result,
+        };
     }
 
     // Tier 3: Passthrough

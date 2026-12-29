@@ -4,6 +4,7 @@
 //! on `--- PASS/FAIL/SKIP` lines (Tier 2), and passes through raw output
 //! when nothing can be parsed (Tier 3).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::process::ExitCode;
 use std::sync::LazyLock;
@@ -12,11 +13,11 @@ use std::time::Duration;
 use regex::Regex;
 
 use crate::cmd::execution::{
-    ExitSource, OutputFormat, StdoutStatus, emit_raw_passthrough_exact, emit_signal_notice_if_due,
-    hidden_warnings_notice, pipe_closed_exit, raw_unless_view_is_proven, stream_passthrough_raw,
-    write_to_stderr,
+    ExitSource, StdoutStatus, emit_raw_passthrough_exact, emit_signal_notice_if_due,
+    pipe_closed_exit, raw_unless_view_is_proven, stream_passthrough_raw, write_to_stderr,
 };
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::output::{ParseResult, escape_text};
 use crate::runner::{CommandOutput, CommandRunner};
 
@@ -65,14 +66,15 @@ pub(crate) fn run(
         let go_args_ref: Vec<&str> = go_args.iter().map(String::as_str).collect();
         let output = run_go(&go_args_ref)?;
         let exit_source = ExitSource::Process(output.exit_code);
-        let text = shared::text_to_parse(&output);
+        let text = crate::output::strip_ansi(&output.stdout);
         (text, output.stderr, exit_source, output.duration)
     };
     let spawned = matches!(exit_source, ExitSource::Process(_));
     emit_signal_notice_if_due(true, "go", exit_source);
 
     let covered = !spawned || asks_for_coverage(args);
-    let events = read_events(&text, covered);
+    let shows = shows_of(args, spawned);
+    let events = read_events(&text, covered, shows != Shows::Summary);
     // What the reader gets in place of a summary. The events are a format that
     // skim asked for, so they go out as the text of plain `go test`.
     let raw: &str = match &events {
@@ -85,12 +87,44 @@ pub(crate) fn run(
         Some(run) => run.unexplained.clone(),
         None => without_passed_tests(&text),
     };
+    // What a view of a passed run leaves out, without the log lines that plain
+    // `go test` does not print.
+    let left_out = match &events {
+        Some(run) if shows == Shows::Summary => Cow::Borrowed(run.text.as_str()),
+        Some(run) if shows == Shows::Local => {
+            let printed = run.printed.lines();
+            let kept: Vec<&str> = printed.filter(|line| !LOG_LINE_RE.is_match(line)).collect();
+            Cow::Owned(kept.join("\n"))
+        }
+        Some(run) => Cow::Borrowed(run.printed.as_str()),
+        None => Cow::Borrowed(text.as_str()),
+    };
+    let stderr_text = crate::output::strip_ansi_cow(&stderr);
+    let shown_coverage = match &events {
+        Some(run) => coverage_lines(&run.text, run.folder_coverage.as_deref()),
+        None => {
+            let own = coverage_of_folder(text.lines()).filter(|_| covered);
+            coverage_lines(&text, own)
+        }
+    };
+    let mut skipped = Vec::new();
     let parsed = match parse(&text) {
         ParseResult::Passthrough(_) => ParseResult::Passthrough(raw.to_string()),
         parsed => parsed.map(|report| {
-            let proof = match &events {
-                Some(run) => run.has_each_failure_in(&report.summary),
-                None => fail_lines(&rest) == report.summary.fail,
+            let ran_to_the_end = !exit_source.child_failed()
+                && report.summary.fail == 0
+                && !events.as_ref().is_some_and(|run| run.failed);
+            let proof = if ran_to_the_end {
+                let failed_line = shared::text_shows_failure(&left_out, TestKind::Go);
+                let kept = passed_lines(&left_out, &shown_coverage).filter(|_| !failed_line);
+                let known = kept.is_some();
+                skipped = kept.unwrap_or_default();
+                known
+            } else {
+                match &events {
+                    Some(run) => run.has_each_failure_in(&report.summary),
+                    None => fail_lines(&rest) == report.summary.fail,
+                }
             };
             report.complete_if(proof)
         }),
@@ -106,24 +140,16 @@ pub(crate) fn run(
     // A package that does not compile has no test, so the counts alone read as
     // a success.
     let mut result = raw_unless_view_is_proven(parsed, failed, || raw.to_string());
-    let coverage = match &events {
-        _ if failed => String::new(),
-        Some(run) => coverage_lines(&run.text, run.folder_coverage.as_deref()),
-        None => {
-            let own = coverage_of_folder(text.lines()).filter(|_| covered);
-            coverage_lines(&text, own)
-        }
-    };
-    result = result.map(|report| report.with_lines(&coverage));
+    let coverage = if failed { "" } else { &shown_coverage };
+    let added: Vec<&str> = skipped
+        .iter()
+        .map(String::as_str)
+        .chain(Some(coverage).filter(|lines| !lines.is_empty()))
+        .collect();
+    result = result.map(|report| report.with_lines(&added.join("\n")));
 
     let code = exit_source.code(failed);
-    let notice = if failed {
-        Some(crate::output::compressed_output_hint(code.into()))
-    } else {
-        // The text of go holds these warnings. A summary has only counts.
-        let stderr = crate::output::strip_ansi_cow(&stderr);
-        hidden_warnings_notice("go", OutputFormat::Text, &stderr, result.content())
-    };
+    let notice = failed.then(|| crate::output::compressed_output_hint(code.into()));
     let context = Some(rest.trim_end()).filter(|rest| failed && !rest.is_empty());
     let view = View::new(result.content(), notice, context);
     // The text of plain `go test` does not name the skipped tests of a run that
@@ -141,13 +167,16 @@ pub(crate) fn run(
     }
 
     let _ = result.emit_markers(&mut std::io::stderr().lock());
+    // A view stands for the lines about downloads only.
+    let stderr_follows =
+        failed || result.is_passthrough() || !stderr_text.lines().all(is_download_line);
     let status = if result.is_passthrough() {
         emit_raw_passthrough_exact(raw)?.1
     } else {
         view.write()?
     };
     if status == StdoutStatus::PipeClosed
-        || (failed && write_to_stderr(&stderr)? == StdoutStatus::PipeClosed)
+        || (stderr_follows && write_to_stderr(&stderr)? == StdoutStatus::PipeClosed)
     {
         return Ok(pipe_closed_exit());
     }
@@ -167,6 +196,118 @@ pub(crate) fn run(
     );
 
     Ok(ExitCode::from(code))
+}
+
+// ============================================================================
+// Runs that passed
+// ============================================================================
+
+/// How much of the output of a package that passed plain `go test` shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shows {
+    /// With package arguments: only the line of the package.
+    Summary,
+    /// Without one (the local folder): also what the tests print.
+    Local,
+    /// The events themselves are the output (`-json`, or piped text): each text.
+    All,
+}
+
+/// What the typed command shows for `args`. Only an argument that names folders
+/// counts as a package: with another form, skim keeps what the tests print.
+fn shows_of(args: &[String], spawned: bool) -> Shows {
+    if !spawned || go_has_flag(args, "-json") {
+        return Shows::All;
+    }
+    // Go reads no package after a flag that it does not know.
+    const FLAGS: &[&str] = &[
+        "bench",
+        "count",
+        "cover",
+        "covermode",
+        "coverpkg",
+        "coverprofile",
+        "cpu",
+        "failfast",
+        "json",
+        "mod",
+        "p",
+        "parallel",
+        "race",
+        "run",
+        "short",
+        "shuffle",
+        "tags",
+        "timeout",
+        "v",
+        "vet",
+    ];
+    let is_unknown = |arg: &str| {
+        let name = arg
+            .trim_start_matches('-')
+            .split('=')
+            .next()
+            .unwrap_or_default();
+        arg.starts_with('-') && !FLAGS.contains(&name)
+    };
+    let mut before = "";
+    for arg in own_args(args).iter().take_while(|arg| !is_unknown(arg)) {
+        let names_packages =
+            arg == "." || arg.starts_with("./") || arg.starts_with("../") || arg.ends_with("/...");
+        if names_packages && before.trim_start_matches('-') != "coverpkg" {
+            return Shows::Summary;
+        }
+        before = arg;
+    }
+    Shows::Local
+}
+
+/// The lines of a passed run that tell nothing to act on: the line of a package, the
+/// last `PASS`, and in verbose text the start of a test and each passed test.
+static RE_PASSED_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:ok  \t.*|\?   \t.*|PASS|",
+        r"\s*=== (?:RUN|PAUSE|CONT|NAME)(?: +\S+)?|\s*--- PASS: \S+ \([\d.]+s\))$",
+    ))
+    .expect("valid regex")
+});
+
+/// A skipped test of verbose text. Its reason is a line of its own, with no known form.
+static RE_SKIPPED_TEST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*--- SKIP: (\S+) \([\d.]+s\)$").expect("valid regex"));
+
+/// Whether a line of stderr only says that go downloads a module.
+fn is_download_line(line: &str) -> bool {
+    line.starts_with("go: downloading ") || line.trim().is_empty()
+}
+
+/// The lines that the view of a passed run keeps, or `None` if too many lines
+/// have no known form. A printed text, a warning, a `t.Log` line and a skip reason
+/// have other forms: see [`lines_of_view`].
+///
+/// `shown_coverage` has the coverage lines that the view shows. A test can print a
+/// line of the same form with another coverage.
+fn passed_lines(text: &str, shown_coverage: &str) -> Option<Vec<String>> {
+    lines_of_view(text.lines(), |line| {
+        if let Some(skipped) = RE_SKIPPED_TEST.captures(line) {
+            Line::Shown(format!(" SKIP: {}", &skipped[1]))
+        } else if RE_PASSED_LINE.is_match(line) || shows_the_coverage(shown_coverage, line) {
+            Line::Known
+        } else {
+            Line::Unknown
+        }
+    })
+}
+
+/// Whether `line` is a coverage line and `shown_coverage` has its package and its
+/// numbers.
+fn shows_the_coverage(shown_coverage: &str, line: &str) -> bool {
+    RE_COVERAGE.captures(line).is_some_and(|found| {
+        let package = found.get(1).map_or("", |package| package.as_str());
+        shown_coverage
+            .lines()
+            .any(|shown| shown.starts_with(package) && shown.ends_with(&found[2]))
+    })
 }
 
 /// A line that go prints and that never tells a cause: the start or the stop of a
@@ -285,6 +426,8 @@ struct EventRun {
     reran: bool,
     /// The line from [`coverage_of_folder`].
     folder_coverage: Option<String>,
+    /// The text of each output event, and each line that is not an event.
+    printed: String,
 }
 
 impl EventRun {
@@ -319,7 +462,10 @@ static LOG_LINE_RE: LazyLock<Regex> =
 impl PackageRun {
     /// Add the text of a package that passed: its last line, and the coverage before it if
     /// that line has none. `covered` says that the run has a coverage.
-    fn passed(&self, run: &mut EventRun, covered: bool) {
+    ///
+    /// With `shows_printed` also what the tests print. Plain `go test` shows it for the
+    /// package of the local folder, without the framing lines and the `t.Log` lines.
+    fn passed(&self, run: &mut EventRun, covered: bool, shows_printed: bool) {
         let own = || {
             let own = self.output.iter().filter(|(test, _)| test.is_none());
             own.map(|(_, text)| text.as_str())
@@ -330,11 +476,16 @@ impl PackageRun {
         };
         if covered && !own().any(names_the_package) {
             let coverage = coverage_of_folder(own());
-            run.text.push_str(coverage.unwrap_or_default());
+            if !shows_printed {
+                run.text.push_str(coverage.unwrap_or_default());
+            }
             run.folder_coverage = coverage.map(String::from);
         }
         for (test, text) in &self.output {
-            if (test.is_none() && names_the_package(text))
+            let is_printed =
+                shows_printed && !(RE_NO_CAUSE.is_match(text) || LOG_LINE_RE.is_match(text));
+            if is_printed
+                || (test.is_none() && names_the_package(text))
                 || text.starts_with("ok  \t")
                 || text.starts_with("?   \t")
             {
@@ -379,8 +530,9 @@ impl PackageRun {
 ///
 /// Events of packages that run at the same time are mixed, and plain `go test`
 /// prints one package at a time. So the text of a package goes out at its last
-/// event. `covered` says that the run has a coverage.
-fn read_events(output: &str, covered: bool) -> Option<EventRun> {
+/// event. `covered` says that the run has a coverage, and `shows_printed` that the
+/// reader gets what a passed test printed.
+fn read_events(output: &str, covered: bool, shows_printed: bool) -> Option<EventRun> {
     let mut run = EventRun::default();
     let mut found = false;
     let mut open: BTreeMap<String, PackageRun> = BTreeMap::new();
@@ -391,10 +543,14 @@ fn read_events(output: &str, covered: bool) -> Option<EventRun> {
             // compiler errors).
             if !line.trim().is_empty() {
                 run.push(&format!("{line}\n"));
+                run.printed.push_str(&format!("{line}\n"));
             }
             continue;
         };
         found = true;
+        if matches!(event.action.as_str(), "output" | "build-output") {
+            run.printed.push_str(&event.output);
+        }
         match (event.action.as_str(), event.test) {
             ("build-output", _) => run.push(&event.output),
             ("build-fail", _) => run.failed = true,
@@ -415,7 +571,7 @@ fn read_events(output: &str, covered: bool) -> Option<EventRun> {
             }
             ("pass" | "skip", None) => {
                 if let Some(package) = open.remove(&event.package) {
-                    package.passed(&mut run, covered);
+                    package.passed(&mut run, covered, shows_printed);
                 }
             }
             ("fail", None) => {
@@ -426,7 +582,10 @@ fn read_events(output: &str, covered: bool) -> Option<EventRun> {
             }
             ("start" | "run" | "pause" | "cont" | "bench" | "attr" | "artifacts", _) => {}
             // An event that skim does not know.
-            _ => run.push(&format!("{line}\n")),
+            _ => {
+                run.push(&format!("{line}\n"));
+                run.printed.push_str(&format!("{line}\n"));
+            }
         }
     }
     for package in open.values() {
@@ -815,7 +974,7 @@ mod tests {
 
     /// The events of a run without coverage.
     fn read_events(output: &str) -> Option<EventRun> {
-        super::read_events(output, false)
+        super::read_events(output, false, false)
     }
 
     /// Events of package `p`, one for each `(action, test, output)`.

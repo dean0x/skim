@@ -14,11 +14,12 @@ use regex::Regex;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::run_linter_on;
 use super::{
-    UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error, list_issues,
+    UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, list_issues, of_a_run,
     report_with_list,
 };
 use crate::analytics::CommandType;
@@ -47,6 +48,11 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 // Static regex pattern compiled once via LazyLock.
 static RE_MYPY_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(.+):(\d+):\s+(error|warning|note):\s+(.+?)(?:\s+\[(\S+)\])?$").unwrap()
+});
+
+/// The line of a run without an error.
+static RE_MYPY_SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^Success: no issues found in \d+ source files?$").expect("valid regex")
 });
 
 /// `Found 3 errors in 2 files (checked 5 source files)`
@@ -83,6 +89,33 @@ fn prepare_args(cmd_args: &mut Vec<String>) {
     }
 }
 
+/// The view of the plain text of a run without an error: the line about the
+/// success, and each other line, for example a note, up to the bound of
+/// [`lines_of_view`].
+fn clean_text(stdout: &str) -> Option<LintResult> {
+    let mut success = false;
+    let other = lines_of_view(stdout.lines(), |line| {
+        if RE_MYPY_SUCCESS.is_match(line) {
+            success = true;
+            Line::Known
+        } else {
+            Line::Unknown
+        }
+    })?;
+    let is_error = |line: &String| {
+        let found = RE_MYPY_LINE.captures(line);
+        found.is_some_and(|found| &found[3] == "error") || RE_MYPY_TOTALS.is_match(line)
+    };
+    if !success || other.iter().any(is_error) {
+        return None;
+    }
+    let report = group_report("mypy", vec![], true);
+    Some(match other.is_empty() {
+        true => report,
+        false => report.with_note(other.join("\n")),
+    })
+}
+
 /// Three-tier parse function for mypy output.
 pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     if let Some(mut result) = try_parse_json(&output.stdout) {
@@ -90,6 +123,12 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
         if output.exit_code == Some(2) {
             result = result.with_note("(errors prevented further checking)".to_string());
         }
+        return ParseResult::Full(of_a_run(result, output.exit_code));
+    }
+
+    if matches!(output.exit_code, None | Some(0))
+        && let Some(result) = clean_text(&output.stdout)
+    {
         return ParseResult::Full(result);
     }
 
@@ -221,7 +260,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         return None;
     }
 
-    let reads_all = knows_each_line && has_error(&issues);
+    let reads_all = knows_each_line;
     if issues.iter().all(|i| i.severity == LintSeverity::Info) {
         let unit = if issues.len() == 1 { "note" } else { "notes" };
         let list = list_issues("mypy", &issues, &[], "");

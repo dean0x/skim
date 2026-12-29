@@ -17,6 +17,7 @@ use regex::Regex;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::kept_lines::{Line, lines_of_view};
 
 use super::shared::{
     ArgPreparation, TestKind, TestRunnerConfig, has_each_failure, run_test_runner,
@@ -64,6 +65,12 @@ static RE_DOTNET_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
+/// A compiler warning, or a line that names a skipped test. A run that passed has no
+/// failure context that shows it.
+static RE_DOTNET_NEEDS_A_READER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m): warning [A-Z]+\d*: |\[SKIP\]\r?$|^\s*Skipped \S.*\[").expect("valid regex")
+});
+
 /// The start of a project: `Test run for /a/P1.dll (.NETCoreApp,Version=v8.0)`.
 static RE_DOTNET_PROJECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Test run for (.+) \(").expect("valid regex"));
@@ -105,7 +112,6 @@ pub(crate) fn run(
         install_hint: "Install .NET SDK from https://dotnet.microsoft.com/download",
         node_fallback: false,
         env_overrides: &[("DOTNET_CLI_UI_LANGUAGE", "en-US")],
-        report_to_file: None,
     };
 
     run_test_runner(
@@ -268,16 +274,29 @@ fn parse(raw: &str, trx: &[String]) -> ParseResult<TestResult> {
     let files = try_parse_trx(raw, trx).filter(has_a_test);
     let console =
         try_parse_regex(&cleaned, projects.saturating_sub(without_test)).filter(has_a_test);
+    let proven = |files: TestResult| {
+        // `TreatNoTestsAsError` fails a run for a project without a test.
+        let base = without_test == 0 && has_each_failure(&files.summary, &files.entries);
+        if files.summary.fail > 0 {
+            return files.complete_if(base && text_adds_no_cause(&cleaned));
+        }
+        let other = lines_of_view(cleaned.lines(), |line| {
+            match RE_DOTNET_NO_CAUSE.is_match(line) {
+                true => Line::Known,
+                false => Line::Unknown,
+            }
+        });
+        let complete = base && other.is_some() && !RE_DOTNET_NEEDS_A_READER.is_match(&cleaned);
+        files
+            .with_lines(&other.unwrap_or_default().join("\n"))
+            .complete_if(complete)
+    };
     match (files, console) {
         // Tier 1: TRX XML. The console lines, when present, must agree.
         (Some(files), Some(console)) if same_counts(&files.summary, &console.summary) => {
-            // `TreatNoTestsAsError` fails a run for a project without a test.
-            let complete = without_test == 0
-                && has_each_failure(&files.summary, &files.entries)
-                && text_adds_no_cause(&cleaned);
-            ParseResult::Full(files.complete_if(complete))
+            ParseResult::Full(proven(files))
         }
-        (Some(files), None) if trx.len() >= projects => ParseResult::Full(files),
+        (Some(files), None) if trx.len() >= projects => ParseResult::Full(proven(files)),
         // Tier 2: the summary lines on the console.
         (_, Some(console)) => ParseResult::Degraded(
             console,
@@ -724,6 +743,22 @@ mod tests {
             "Expected Full when trx content provided explicitly, got {}",
             result.tier_name()
         );
+    }
+
+    #[test]
+    fn a_passed_run_with_a_warning_or_a_named_skip_is_not_complete() {
+        let console = "Test run for /bin/MyProject.dll (.NETCoreApp,Version=v8.0)\nPassed! - Failed: 0, Passed: 3, Skipped: 0, Total: 3, Duration: 2s - MyProject.dll (net8.0)\n";
+        let warning = "/w/A.cs(3,9): warning CS0168: The variable 'x' is declared but never used\n";
+        let is_complete = |text: String| match parse(&text, &[TRX_PASS.to_string()]) {
+            ParseResult::Full(report) => report.is_complete(),
+            other => panic!("expected Full, got {}", other.tier_name()),
+        };
+
+        assert!(is_complete(console.to_string()));
+        assert!(!is_complete(format!("{warning}{console}")));
+        assert!(!is_complete(format!(
+            "  Skipped MyTests.TestOld [1 ms]\n{console}"
+        )));
     }
 
     // --- a run with more than one project ---

@@ -268,16 +268,53 @@ The helpers live in `crate::cmd` (not inside `cmd/build/`):
 
 Gradle and Maven do not inject flags — they have no native structured output mode, so their `run()` functions pass `&[]` as `env_vars` and perform no flag mutation.
 
+## Proofs of a Passed Run
+
+A passed run has a short view only if its parser matched each line that the view leaves out against a known form. A search for words such as `error` is no proof.
+
+**Lines without a known form** (`output/kept_lines.rs`, `lines_of_view`): the view keeps them if there are no more than `UNKNOWN_LINES_LIMIT` (10). With more, the text of the tool shows. A line that the parser keeps by its kind (`Line::Shown`) does not count against the bound. A kept line of a failed run (`text_shows_failure` for the test runners, a veto in each other parser) gives the text of the tool.
+
+**Stderr.** The build runner shows no stderr next to the view of a passed run, so a build parser reads both streams. In the shared runner the stderr shows next to the view, unless the parser read it (`ViewOfStderr::knows_stderr`: `cargo test`, `black`, `swiftlint`). An install or list parser of a package tool reads stdout only, so its stderr always shows.
+
+| Tool | A short view needs | Stays in the view | Raw |
+|---|---|---|---|
+| `cargo build`, `check`, `clippy` (`is_quiet_success`) | JSON events `compiler-artifact`, `build-script-executed`, `build-finished` with success | counts; few other stderr lines | any compiler message, also a warning; `-v`; a typed `--message-format` |
+| `gradle` (`passed_run`) | exit 0, `BUILD SUCCESSFUL`, task and progress lines | counts; warnings (counted); other lines | a `FAILED` or error line |
+| `mvn` (`passed_run`) | exit 0, `[INFO] BUILD SUCCESS`, `[INFO]` progress lines | counts, time, the total of the tests; warnings (counted); other lines | an `[ERROR]` line, a failed test |
+| `make` (`is_quiet_build`) | folder changes, compiler and archiver commands, CMake progress | counts; few other lines | many other lines |
+| `cargo test` (`passed_libtest`) | stdout lines of libtest | each ignored test with its reason; the count of filtered tests; few printed lines | `--nocapture`, `--show-output` |
+| `cargo nextest run` (`passed_nextest`) | the header, `PASS` lines and a `Summary` of passed and skipped tests only, all on stderr | counts | `SLOW`, flaky, leaky; `--no-capture` |
+| vitest, jest (`vitest::passed_text`) | header, passed and not-run lines, counts, times | counts; each skipped or todo test; few other lines | a line of a failed test |
+| `npm test`, `npm run` | one command in the script, a tool of this table, the npm header | as for the tool | a second command in the script |
+| `pytest` (`passed_lines`) | the session header, progress, passed tests, the summary line | counts; each skip line; few warnings and printed lines | an expected failure |
+| `go test` (`passed_lines` in `go.rs`) | `ok` and `?` lines; without a package argument also the text of each event | counts, coverage; each skipped test; few other lines | many other lines |
+| `playwright test` (`passed_run`) | a count line of passed tests, progress of the list, line and dot reporters | counts; few printed lines | flaky, interrupted, not run |
+| `swift test` | `RE_NO_CAUSE` lines, no skipped test | counts | a skip, a compiler warning, a printed line |
+| `dotnet test` | TRX counts, `text_adds_no_cause`, no compiler warning, no line that names a skipped test | counts; few console lines | a named skip, a warning |
+| eslint | JSON or text whose totals equal the findings | each rule group; few other lines | a failed run with an unknown line |
+| mypy, rubocop (`clean_text`), oxlint, biome check (`clean_text`) | the line that says no finding, for text without an exit code too | few other lines | a finding line that the parser does not group |
+| swiftlint | a JSON report with known fields, or `Done linting! Found 0 violations` | few other stderr lines | a field or severity that skim does not know |
+| black (`clean_run`) | exit 0 and `N files would be left unchanged` | few other lines, also a warning | `would reformat`, an error line |
+| `npm install` | on stdout only counts, the funding note and `found 0 vulnerabilities` | counts; stderr | an install script, an audit finding |
+| `pip install`, `pnpm install`, `yarn install` (`passed_install`, `pkg/mod.rs`) | exit 0, the end line, progress lines | counts; the names of the added packages; few other lines; stderr | a line that starts with `ERR` or `error` |
+| `npm ls` (`passed_tree`) | the root line and direct dependencies without a mark | each package; few other lines | a deeper level, a mark such as `extraneous` |
+| `pip list --outdated` (`passed_outdated_table`) | the four-column head | each row; few other lines | `pip list` alone, an editable install |
+
+`ruff check` and `golangci-lint` have no text proof: `All checks passed!` and `0 issues.` are as short as the view.
+
+A passed `biome` or `oxlint` run with warnings only is complete (`of_the_run` in `cmd/lint/mod.rs`): without it the run prints the JSON that skim asked for. A failed run with warnings only stays raw.
+
+A passed `go test` of the local folder shows what the tests print, so the text that skim makes from the events keeps it (`PackageRun::passed`).
+
+`cargo test` proves stderr apart: a stderr line that is no cargo step shows next to the view. Piped text holds both streams, so cargo steps are known lines there.
+
+The after-run hook gives a parser stdout only, without an exit code. These proofs work from that text: `cargo test`, pytest, eslint text with its totals, mypy, rubocop, oxlint, biome check, swiftlint. A proof of a build or package parser needs exit 0, or no exit code.
+
 ## `cargo check` and `cargo fmt` Handlers
 
 `cargo check` (`run_check`) uses the exact same `run_with_json_format("check", ...)` path as `cargo build` — it injects `--message-format=json` and runs the same three-tier NDJSON parser. The JSON schema for `cargo check` is identical to `cargo build` (both go through the rustc compiler message pipeline).
 
-`cargo fmt` (`run_fmt`) runs on explicit use or through a wrapper link. The hook leaves the write form as typed. Its parser is different from the build parser:
-
-- **No flag injection**: `cargo fmt` has no structured output mode. `run_fmt` directly calls `run_parsed_command("cargo", &full_args, &[("CARGO_TERM_COLOR", "never")], ..., parse_fmt)` — no `--message-format` injection occurs.
-- **Two-tier parser** (`parse_fmt`): If combined stdout+stderr (trimmed) is empty, returns `ParseResult::Full(BuildResult::new(success, ...))` where `success = output.exit_code == Some(0)`. If combined output is non-empty, returns `ParseResult::Passthrough(trimmed)` — no `Degraded` tier exists for fmt.
-- **Signal-killed treated as failure**: `output.exit_code == Some(0)` strictly — `None` (signal kill) and non-zero both produce `success = false`.
-- **Module placement**: `run_fmt` lives in `cmd/build/cargo.rs` despite `cargo fmt` being categorized as a LINT operation by the rewrite engine. This is intentional: `cargo fmt` shares the `cargo` executable, `run_parsed_command`, and all cargo plumbing. The rewrite engine's categorization and the handler's module location are deliberately decoupled.
+`cargo fmt` (`run_fmt`) runs on explicit use or through a wrapper link. The hook leaves it as typed. No flag is added, and `parse_fmt` gives both streams as `Passthrough`: a clean run prints nothing, so there is no view to serve. The handler lives in `cmd/build/cargo.rs` because it shares the cargo start and the recording.
 
 Both `run_check` and `run_fmt` are dispatched through `build/mod.rs`: `"check" => cargo::run_check(...)`, `"fmt" => cargo::run_fmt(...)`. The dispatcher in `cmd/dispatch.rs` also routes `"check"` and `"fmt"` via `build::run(&prepend_without(...), analytics)`.
 
@@ -313,6 +350,8 @@ Tier 1 recognizes four pattern types on the combined stdout+stderr stream:
 
 `success` in Tier 1 requires all three conditions: `exit_code == Some(0) && errors == 0 && !BUILD_FAILED_RE.is_match(combined)`. If gradle exits 0 and the text says `BUILD FAILED`, the summary reads as failed, so skim prints gradle's own text and exits 0.
 
+A run with exit 0 takes `passed_run` first: each line that is no task, progress or count line stays in the view.
+
 Duration parsing handles the `3.456 secs` format only (extracts the first token and multiplies by 1000). The `1 min 2 secs` format is not parsed — `parse_gradle_duration` returns `None` for multi-word durations.
 
 ## Maven Parser Details
@@ -324,6 +363,8 @@ Tier 1 pattern types on the combined stream:
 - Warning lines: `[WARNING] message` via `MAVEN_WARN_RE`
 - Build outcome: `[INFO] BUILD SUCCESS` and `[INFO] BUILD FAILURE` via `MAVEN_SUCCESS_RE` / `MAVEN_FAILURE_RE`
 - Total time: `[INFO] Total time:  2.345 s` via `MAVEN_TIME_RE`
+
+A run with exit 0 takes `passed_run` first: each line that is no progress stays in the view.
 
 `success` requires `exit_code == Some(0) && MAVEN_SUCCESS_RE.is_match(combined) && errors == 0`. Unlike gradle, maven requires the `BUILD SUCCESS` marker in the output. A zero exit code without the marker gives `success = false`, so skim prints maven's own text and exits 0.
 
@@ -497,19 +538,15 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored
 
 `View` is all that the reader gets of a run with a summary: a notice, the summary, and the failure context below the banner `--- failure context ---`. `run_test_runner` (vitest, jest, playwright, cypress, dotnet, swift), pytest and go use it.
 
-- **The notice** of a failed run is the hint `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` In the build and test runners, the notice of a run that passed counts the hidden warnings (`hidden_warnings_notice`). The shared runner and pytest have no such line, because they show the stderr itself (KB-INV-14).
+- **The notice** of a failed run is the hint `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` A view of a passed run goes out only with a proof, so it has no notice. The build runner has `hidden_warnings_notice` for a build parser that does not read stderr.
 - **`View::write`** writes the notice to stderr BEFORE the body, so a harness that shows only the start of a large output still shows it.
 - **`View::is_smaller_than`** compares the whole view with the text of the tool: the notice, the summary and the failure context count together. If the view is not smaller, only the text of the tool shows, one time, without a notice and without an added line end.
 
-Two cases have no failure context:
-
-- Skim serves the own text of the tool.
-- Skim added the JSON flag and `TestResult::replaces_reports` is true: the summary holds each text of the reports.
+A run that passed, and a run with the own text of the tool, have no failure context.
 
 The size comparison has these exceptions:
 
 - **Piped text** has no plain command. In `run_test_runner` only the summary counts there. go and pytest do not compare it.
-- **JSON that skim asked for** (jest, playwright, cypress) is not what the plain command prints. So its size does not count: a summary that KB-INV-10 allows always shows.
 - **pytest** compares only a failed run. Skim adds only `--tb=short`. Do not add `-q`: the child then prints less than the typed command, and that shorter text becomes the raw size in `skim stats`. The recorded size of a failed run is a little low, because its tracebacks are short.
 - **go** compares a run that passed only if skim has its events (`-json`), and not if the summary counts a skipped test and has no coverage lines. Plain `go test` does not name that test.
 
@@ -529,15 +566,9 @@ vitest, jest, playwright and cypress can print more than one JSON report, for ex
 - `complete`: the parser read all, and each counted failure has an entry (`has_each_failure`).
 - `replaces_reports`: `complete`, and each failure has a text. Playwright and Cypress clear it if a report holds a text that the summary does not show. For Playwright, a flaky test, a failed test without an error and printed text also make the summary not complete.
 
-**The report file of vitest (`cmd/test/report_file.rs`).** The JSON report of vitest has no difference of a `toEqual`, no error of a `beforeAll` in a `describe` and no error outside a test. vitest 5 also writes it to a file and prints only the path. So skim adds `--reporter=<text reporter> --reporter=json --outputFile=<file>`, with the file in a private temporary folder (mode 0700). It reads the file after the run and removes the folder (`TestRunnerConfig::report_to_file`). It adds no flag if the user gives a reporter or an output file (`chooses_a_report`). The report gives the counts of a run that passed, and the net-savings guard compares them with the text of vitest. Its result is never complete, so a failed run shows the text of vitest, with no hint and no failure context. The line about the file of skim never shows. Do not use `--outputFile.json=<file>`: one path in `outputFile` of the config wins over it, and vitest 4 and 5 then write the JSON to that path, for example `junit.xml`. A config with `reporters: [['json', { outputFile }]]` wins over the plain flag too: skim gets no report, and the text of vitest shows.
+**vitest and jest get no added argument** (`cmd/test/vitest.rs`). A JSON report of these tools does not hold what a test printed, and a second run is not allowed: tests run code. So skim reads the text of the typed command. A passed run is short only with `passed_text`: each line is the header, a passed or not-run line, a count line or a time line. In jest, a line of a `describe` group counts only before a deeper test line. A `console.` line or another line gives the text of the tool. A JSON report that the user asked for or piped keeps its parser.
 
-**The text reporter of vitest (`text_reporter` in `cmd/test/vitest_reporter.rs`).** If skim adds only the `json` reporter, vitest prints no text of its own. So skim also names the reporter that plain vitest chooses: `agent` in an AI agent, else `default`. `agent` prints the failed tests, each error and the totals, but not what a passed test printed. Skim uses `agent` only if all these conditions are true:
-
-- `in_agent`: the environment shows an agent. `AGENT_VARIABLES` and this function are the rule of `std-env` 4.3, the library that vitest 4.1 and 5 use. Keep them equal to that rule.
-- `has_agent_reporter`: the version is 4.1 to 5.x and no prerelease. An older vitest stops with an error if it gets `agent`. `installed_version` reads the `package.json` of the copy that starts (`node_package_file` in `runner.rs`), and starts no process. An unknown version gives `default`.
-- `config_can_choose` is false: the arguments have no `--root`, `-r`, `--config` or `-c`, and the config file has no text `reporters` or `mergeConfig`. An unreadable config gives `default`. A config that imports its reporters without one of these words still gets `agent`.
-
-A test of this rule must set or remove the variables of an agent, because the test can run in an agent.
+`playwright` and `cypress` get no reporter argument for the same reason. Their short view comes from a JSON report that the user asked for or piped.
 
 The exit code comes from `ExitSource::code` (KB-INV-12). If a runner passes and skim cannot read its report, skim prints the text and exits 0. For a failed child, `raw_output` is stdout only (`text_to_parse`), and its stderr follows on stderr.
 
@@ -933,7 +964,6 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 - `crates/rskim/src/cmd/rewrite/hook.rs` — `run_hook_mode`, `parse_agent_flag`, `audit_hook`; `inject_session_id_into_parts` removed (#350); session attribution via `write_session_id` sidecar only; `hook_cwd`, `local_bin_probe` and `hook_rewrite` (the npx probe, applied to the rewrite before the auto-mode withhold arm in the response `match`)
 - `crates/rskim/src/cmd/test/cargo.rs` — `run(args, is_nextest, show_stats, rec)` for `skim cargo test` and `skim cargo nextest run`; `build_cargo_args(args, is_nextest)` and `cargo_expected_exit_codes(is_nextest)` as pure extracted helpers (#367); `parse_failure_details` state machine for stable-toolchain `---- name stdout/stderr ----` blocks (#317)
 - `crates/rskim/src/cmd/test/shared.rs` — `run_test_runner`, `scrape_failures`, `failure_context_body` (#317), `View`, `context_shows_the_rest`, `json_reports`, `result_of_reports`, `piped_text_failed`, `text_to_parse`, `try_read_stdin`, `run_passthrough`, `TestKind`, `ArgPreparation`, `TestRunnerConfig`; net-savings guard applied in `run_test_runner` (#350)
-- `crates/rskim/src/cmd/test/vitest_reporter.rs` — `text_reporter` (the reporter that plain vitest chooses), `AGENT_VARIABLES`
 - `crates/rskim/tests/fixtures/cmd/build/` — fixture files: `cargo_build_fail.json`, `cargo_build_ok.json`, `clippy_fail.json`, `clippy_warnings.json`, `make_errors.txt`, `make_nothing.txt`, `make_recursive.txt`, `make_success.txt`, `make_warnings_only.txt`, `tsc_errors.txt`
 - `crates/rskim/tests/fixtures/cmd/test/` — fixture files: `cargo_pass.json`, `cargo_fail.json`, `cargo_panic_char_boundary.txt` (regression for Addendum 2 char-boundary panic)
 

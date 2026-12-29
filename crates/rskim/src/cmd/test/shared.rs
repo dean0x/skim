@@ -18,16 +18,14 @@ use std::time::Instant;
 use regex::Regex;
 
 use crate::cmd::execution::{
-    ExitSource, OutputFormat, SavingsDecision, StdoutStatus, adds_json_format,
-    emit_raw_passthrough_exact, emit_signal_notice_if_due, hidden_warnings_notice, is_npm_header,
-    pipe_closed_exit, raw_unless_view_is_proven, savings_decision, stream_passthrough_raw,
-    write_line_to_stderr, write_line_to_stdout, write_to_stderr, write_to_stdout,
+    ExitSource, SavingsDecision, StdoutStatus, emit_raw_passthrough_exact,
+    emit_signal_notice_if_due, is_npm_header, pipe_closed_exit, raw_unless_view_is_proven,
+    savings_decision, stream_passthrough_raw, write_line_to_stderr, write_line_to_stdout,
+    write_to_stderr, write_to_stdout,
 };
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::output::{ParseResult, compressed_output_hint};
 use crate::runner::{CommandOutput, CommandRunner, node_command};
-
-use super::report_file::{ReportFile, ReportToFile};
 
 // ============================================================================
 // Shared run_test_runner pipeline
@@ -76,9 +74,6 @@ pub(super) struct TestRunnerConfig<'a> {
     /// Extra environment variables for the process, but not with
     /// `SKIM_PASSTHROUGH=1`. Pass `&[]` if none are needed.
     pub env_overrides: &'a [(&'a str, &'a str)],
-    /// Set for a tool that writes its JSON report to a file for skim. `None` if the
-    /// tool prints its report, or if the user chose where it goes.
-    pub report_to_file: Option<ReportToFile>,
 }
 
 /// Orchestrate the full test-runner pipeline.
@@ -88,16 +83,12 @@ pub(super) struct TestRunnerConfig<'a> {
 ///    returns immediately.
 /// 2. Stdin — if the caller has piped stdin (`try_read_stdin`), use that as
 ///    the raw output.
-/// 3. Spawn — otherwise, spawn the process via `spawn_runner`. With
-///    `report_to_file`, read the report from its file.
-/// 4. Parse — use the result of the report file, else call `parse_fn` on the raw
-///    output string.
+/// 3. Spawn — otherwise, spawn the process via `spawn_runner`.
+/// 4. Parse — call `parse_fn` on the raw output string. It proves the view of a run
+///    that passed; a failed run can also have its proof in the failure context.
 /// 5. Emit — print the [`View`] if it is smaller than the text of the tool, else that
 ///    text. The view of a failed run has the hint, the summary and the failure
-///    context, but no JSON that only skim asked for and that the summary replaces. The
-///    view of a run that passed counts the warnings of its stderr in one line. A
-///    report in a file never shows, and no line about that file. The stderr of a
-///    failed process goes to stderr, after the body.
+///    context. The stderr of a failed process goes to stderr, after the body.
 /// 6. Stats — emit token-reduction stats when `show_stats` is `true`.
 /// 7. Analytics — record usage via [`crate::analytics::try_record_command`].
 ///
@@ -145,58 +136,37 @@ where
     let start = Instant::now();
 
     // Prefer stdin if piped; otherwise spawn the process.
-    let mut json_added = false;
-    let mut report = None;
-    let (raw_output, stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
-        (text, String::new(), ExitSource::Stdin)
+    // `raw_output` is the text to parse. `stdout` and `stderr` are the streams of the
+    // tool: without a view, the reader gets them apart.
+    let (raw_output, stdout, stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
+        (text.clone(), text, String::new(), ExitSource::Stdin)
     } else {
-        let mut prepared = (arg_prep.normal)(args);
-        let report_file = config.report_to_file.and_then(ReportFile::create);
-        prepared.extend(report_file.iter().flat_map(|file| file.flags(args)));
-        json_added = adds_json_format(args, &prepared);
+        let prepared = (arg_prep.normal)(args);
         let prepared: Vec<&str> = prepared.iter().map(String::as_str).collect();
-        let mut output = spawn_runner(config, &prepared)?;
-        if let Some(file) = report_file {
-            let read = file.take(&output.stdout);
-            output.stdout = read.stdout;
-            report = read.report;
-        }
-        // A report in a file is not a part of the text.
-        json_added &= report.is_none();
+        let output = spawn_runner(config, &prepared)?;
         let source = ExitSource::Process(output.exit_code);
-        (text_to_parse(&output), output.stderr, source)
+        let raw_output = text_to_parse(&output);
+        let stdout = crate::output::strip_ansi(&output.stdout);
+        (raw_output, stdout, output.stderr, source)
     };
     emit_signal_notice_if_due(true, config.program, exit_source);
 
-    let parsed = match report {
-        Some(summary) => ParseResult::Full(summary),
-        // A short text is in the failure context as a whole.
-        None => parse_fn(&raw_output).map(|summary| {
-            let proof = summary.is_complete() || context_shows_the_rest(&raw_output, |_| false);
-            summary.complete_if(proof)
-        }),
-    };
+    let parsed = parse_fn(&raw_output);
     let failed = exit_source.failed(|| piped_text_failed(&parsed, config.kind, &raw_output));
     let code = exit_source.code(failed);
+    // A failed run shows its failure context, so a short text is there as a whole.
+    // A run that passed has no context: only its parser can prove its view.
+    let parsed = parsed.map(|summary| {
+        let proof =
+            summary.is_complete() || failed && context_shows_the_rest(&raw_output, |_| false);
+        summary.complete_if(proof)
+    });
     let mut result = raw_unless_view_is_proven(parsed, failed, || raw_output.clone());
 
     let view = match &result {
-        ParseResult::Full(summary) | ParseResult::Degraded(summary, _) => {
-            // Only skim asked for this JSON, so its size does not count, and it shows only
-            // if the summary does not have all of it.
-            let json_of_skim = json_added && result.is_full();
-            let notice = if failed {
-                Some(compressed_output_hint(code.into()))
-            } else {
-                let stderr = crate::output::strip_ansi_cow(&stderr);
-                hidden_warnings_notice(
-                    config.program,
-                    OutputFormat::Text,
-                    &stderr,
-                    result.content(),
-                )
-            };
-            let context = if failed && !(json_of_skim && summary.replaces_reports) {
+        ParseResult::Full(_) | ParseResult::Degraded(..) => {
+            let notice = failed.then(|| compressed_output_hint(code.into()));
+            let context = if failed {
                 failure_context_body(&raw_output)
             } else {
                 None
@@ -207,7 +177,7 @@ where
                 ExitSource::Stdin => {
                     savings_decision(&raw_output, result.content()) == SavingsDecision::Keep
                 }
-                ExitSource::Process(_) => json_of_skim || view.is_smaller_than(&raw_output),
+                ExitSource::Process(_) => view.is_smaller_than(&raw_output),
             };
             shows.then_some(view)
         }
@@ -220,10 +190,11 @@ where
     let _ = result.emit_markers(&mut io::stderr().lock());
     let status = match &view {
         Some(view) => view.write()?,
-        None => emit_raw_passthrough_exact(&raw_output)?.1,
+        None => emit_raw_passthrough_exact(&stdout)?.1,
     };
+    // A proven view of a passed run holds what its stderr had.
     if status == StdoutStatus::PipeClosed
-        || (failed && write_to_stderr(&stderr)? == StdoutStatus::PipeClosed)
+        || ((failed || view.is_none()) && write_to_stderr(&stderr)? == StdoutStatus::PipeClosed)
     {
         return Ok(pipe_closed_exit());
     }
@@ -266,7 +237,7 @@ pub(super) fn piped_text_failed(
 ///
 /// Each pattern has the form of such a line, so a test name with `failed` in it
 /// or a count of 0 is not a failure.
-fn text_shows_failure(text: &str, kind: TestKind) -> bool {
+pub(super) fn text_shows_failure(text: &str, kind: TestKind) -> bool {
     let lines = match kind {
         TestKind::Cargo => {
             r"^(?:test .+ \.\.\. FAILED|test result: FAILED\.|error: (?:test failed, to rerun|could not compile |\d+ targets? failed|test run failed)|\s*(?:FAIL|TIMEOUT|ABORT|SIG[A-Z]+) \[|\s*Summary \[.*\b[1-9]\d* (?:failed|timed out)\b)"
@@ -637,6 +608,18 @@ pub(super) fn last_n_lines(text: &str, n: usize) -> &str {
     }
     // Fewer than `n` newlines → return the whole input
     text
+}
+
+/// One line for each test that did not run.
+pub(super) fn skip_lines(entries: &[TestEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| entry.outcome == TestOutcome::Skip)
+        .map(|entry| match &entry.detail {
+            Some(reason) => format!(" SKIP: {}, {reason}", entry.name),
+            None => format!(" SKIP: {}", entry.name),
+        })
+        .collect()
 }
 
 /// Whether each failure that the summary counts has an entry.

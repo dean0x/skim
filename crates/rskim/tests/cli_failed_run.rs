@@ -117,6 +117,9 @@ struct Row {
     /// Whether the summary can show. If not, it is never shorter than the text of
     /// the tool.
     summary_shows: bool,
+    /// Whether skim has no proof for a run that passed. Then the text of the tool
+    /// shows as it is.
+    raw_when_passed: bool,
     /// Whether the tool prints nothing when it finds nothing. Then skim prints nothing
     /// too, and only its JSON view shows that the parser knows the report.
     silent_when_clean: bool,
@@ -167,6 +170,7 @@ const fn row(argv: &'static [&'static str], good: Text) -> Row {
         code: 1,
         parsed: true,
         summary_shows: true,
+        raw_when_passed: false,
         silent_when_clean: false,
         script: None,
         json: JsonFlag::Unknown,
@@ -197,6 +201,11 @@ impl Row {
 
     const fn summary_never_shows(mut self) -> Self {
         self.summary_shows = false;
+        self
+    }
+
+    const fn raw_when_passed(mut self) -> Self {
+        self.raw_when_passed = true;
         self
     }
 
@@ -560,6 +569,9 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
         true
     } else if row.silent_when_clean {
         passed.start().is_empty() && json_view().matches(&SUCCESS)
+    } else if row.raw_when_passed {
+        // The text of the tool, and no summary of it.
+        !passed.matches(&SUCCESS)
     } else if !row.summary_shows {
         passed.stdout == good
     } else if passed.matches(&SUCCESS) {
@@ -619,7 +631,8 @@ fn a_failed_test_runner_never_looks_like_a_success() {
                 "=== RUN   TestLog\nFAIL\n--- PASS: TestLog (0.00s)\n=== RUN   TestAdd\n\
                  --- PASS: TestAdd (0.00s)\nPASS\nok  \texample.com/a\t0.105s\n",
             ),
-        ),
+        )
+        .raw_when_passed(),
         row(&["pytest"], File("test/pytest_pass.txt"))
             .failing(File("test/pytest_fail.txt"), "test_divide"),
         row(&["vitest", "run"], File("test/vitest_run/pass.out"))
@@ -633,10 +646,12 @@ fn a_failed_test_runner_never_looks_like_a_success() {
             .failing(File("test/playwright_fail.json"), "should work"),
         row(&["cypress", "run"], File("test/cypress_pass.json"))
             .failing(File("test/cypress_fail.json"), "should login successfully"),
-        row(&["dotnet", "test"], File("test/dotnet_pass.txt")).failing(
-            File("test/dotnet_fail.txt"),
-            "Add_TwoPositiveNumbers_ReturnsSum",
-        ),
+        row(&["dotnet", "test"], File("test/dotnet_pass.txt"))
+            .raw_when_passed()
+            .failing(
+                File("test/dotnet_fail.txt"),
+                "Add_TwoPositiveNumbers_ReturnsSum",
+            ),
         row(&["swift", "test"], File("test/swift_pass.txt"))
             .failing(File("test/swift_fail.txt"), "testFailingExample"),
         row(&["npm", "test"], vitest_pass)
@@ -1111,18 +1126,11 @@ fn playwright_report(specs: &[&str]) -> String {
 #[test]
 fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
     let go = Text::File("test/failed_run/go_count_pass.json").read();
-    let cases: &[(&[&str], String, &str)] = &[
-        (
-            &["go", "test", "-count=2", "."],
-            go,
-            "pass: 1 fail: 0 skip: 1 280ms\n",
-        ),
-        (
-            &["playwright", "test"],
-            playwright_report(&[FLAKY]),
-            "pass: 21 fail: 0 skip: 0 900ms\n",
-        ),
-    ];
+    let cases: &[(&[&str], String, &str)] = &[(
+        &["go", "test", "-count=2", "."],
+        go,
+        "pass: 1 fail: 0 skip: 1 280ms\n",
+    )];
     for (argv, report, summary) in cases {
         let (code, stdout, stderr) = run_fake(argv, report, "", "exit 0");
         assert_eq!(
@@ -1131,6 +1139,12 @@ fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
             "{argv:?}"
         );
     }
+
+    // A flaky test failed one time, and a summary does not name it.
+    let report = playwright_report(&[FLAKY]);
+    let (code, stdout, _) = run_fake(&["playwright", "test"], &report, "", "exit 0");
+    assert_eq!(code, Some(0));
+    assert_eq!(stdout.trim_end(), report.trim_end());
 }
 
 #[test]
@@ -1161,15 +1175,15 @@ fn a_failed_build_never_looks_like_a_success() {
             .progress(progress)
             .failing(File(CLIPPY_DENY), "unused import")
             .code(101),
-        row(&["cargo", "clippy"], File(CARGO_WARNINGS)).code(101),
+        row(&["cargo", "clippy"], File(CARGO_WARNINGS)).raw_when_passed().code(101),
         row(&["cargo", "fmt", "--check"], Inline(""))
             .failing(File("lint/rustfmt_check_fail.txt"), "src/lib.rs")
             .summary_never_shows(),
         row(&["make"], File("build/make_success.txt"))
             .failing(File("build/make_errors.txt"), "'foo' undeclared")
             .code(2),
-        row(&["make"], File("build/make_nothing.txt")).code(2),
-        row(&["make"], File("build/make_warnings_only.txt")).code(2),
+        row(&["make"], File("build/make_nothing.txt")).raw_when_passed().code(2),
+        row(&["make"], File("build/make_warnings_only.txt")).raw_when_passed().code(2),
         row(&["tsc"], Inline(""))
             .failing(tsc_fail, "TS1005")
             .code(2),
@@ -1215,6 +1229,7 @@ fn a_failed_linter_never_looks_like_a_success() {
             .failing(biome_fail, "noDoubleEquals")
             .json(JsonFlag::View),
         row(&["biome", "format"], File("lint/biome_format_pass.txt"))
+            .raw_when_passed()
             .failing(
                 File("lint/biome_format_fail.txt"),
                 "src/components/Header.tsx",
@@ -1227,14 +1242,18 @@ fn a_failed_linter_never_looks_like_a_success() {
         .failing(File("lint/black_check_fail.txt"), "src/utils.py")
         .json(JsonFlag::View),
         row(&["dprint", "check"], Inline(""))
+            .raw_when_passed()
             .failing(File("lint/dprint_check_fail.txt"), "src/utils.ts")
             .json(JsonFlag::View),
-        row(&["dprint", "fmt"], File("lint/dprint_fmt_output.txt")).json(JsonFlag::View),
+        row(&["dprint", "fmt"], File("lint/dprint_fmt_output.txt"))
+            .raw_when_passed()
+            .json(JsonFlag::View),
         row(&["eslint", "."], File("lint/eslint_pass.json"))
             .silent_when_clean()
             .failing(eslint_fail, "no-explicit-any")
             .json(JsonFlag::View),
         row(&["gofmt", "-l", "."], Inline(""))
+            .raw_when_passed()
             .failing(File("lint/gofmt_list_fail.txt"), "cmd/server.go")
             .forwarded()
             .json(JsonFlag::View),
@@ -1255,12 +1274,14 @@ fn a_failed_linter_never_looks_like_a_success() {
             &["prettier", "--check", "."],
             File("lint/prettier_check_pass.txt"),
         )
+        .raw_when_passed()
         .failing(prettier_fail, "src/utils/format.ts")
         .json(JsonFlag::View),
         row(
             &["prettier", "--write", "."],
             File("lint/prettier_write_output.txt"),
         )
+        .raw_when_passed()
         .json(JsonFlag::View),
         row(&["rubocop"], File("lint/rubocop_pass.json"))
             .failing(File("lint/rubocop_fail.json"), "Style/StringLiterals")
@@ -1269,9 +1290,11 @@ fn a_failed_linter_never_looks_like_a_success() {
             .failing(File("lint/ruff_fail.json"), "E501")
             .json(JsonFlag::View),
         row(&["ruff", "format"], File("lint/ruff_format_pass.txt"))
+            .raw_when_passed()
             .failing(File("lint/ruff_format_check_fail.txt"), "src/utils.py")
             .json(JsonFlag::View),
         row(&["rustfmt", "--check", "a.rs"], Inline(""))
+            .raw_when_passed()
             .failing(File("lint/rustfmt_check_fail.txt"), "src/lib.rs")
             .json(JsonFlag::View),
         row(&["swiftlint"], File("lint/swiftlint_pass.json"))
@@ -1291,6 +1314,7 @@ fn a_failed_linter_never_looks_like_a_success() {
             &["npm", "run", "lint"],
             File("lint/prettier_check_pass.txt"),
         )
+        .raw_when_passed()
         .failing(prettier_fail, "src/utils/format.ts")
         .json(JsonFlag::View)
         .script("prettier --check ."),
@@ -1490,9 +1514,9 @@ fn a_pytest_coverage_limit_next_to_a_failed_test_shows_once() {
     }
 }
 
-/// A run with warnings has its normal summary, and a failed test has one entry.
+/// A run that passed keeps its warnings, and a failed test has one entry.
 #[test]
-fn a_pytest_run_with_warnings_has_a_summary() {
+fn a_pytest_run_with_warnings_keeps_them_on_a_pass() {
     let warnings = "=============================== warnings summary ===============================\n\
                     tests/test_math.py::test_add\n  \
                     /w/tests/test_math.py:3: DeprecationWarning: old call\n    old()\n\n\
@@ -1505,7 +1529,12 @@ fn a_pytest_run_with_warnings_has_a_summary() {
     );
     let (code, stdout, _) = run_fake(&["pytest"], &good, "", "exit 0");
     assert_eq!(code, Some(0));
+    // The view keeps each line of the warnings and their count.
     assert!(stdout.starts_with("pass: 5 fail: 0"), "{stdout}");
+    let count = "5 passed, 2 warnings in 0.10s";
+    for line in warnings.lines().chain([count]) {
+        assert!(stdout.contains(line), "{line}: {stdout}");
+    }
 
     let list = "=========================== short test summary info";
     let failing = Text::File("test/pytest_fail.txt")
@@ -1744,17 +1773,6 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
         (&["dotnet", "test"], dotnet, 1),
         (&["go", "test", "-v", "./..."], go, 1),
         (&["pytest"], pytest, 1),
-        (&["jest"], File("test/vitest_fail.json").read(), 1),
-        (
-            &["playwright", "test"],
-            File("test/playwright_fail.json").read(),
-            1,
-        ),
-        (
-            &["cypress", "run"],
-            File("test/cypress_fail.json").read(),
-            1,
-        ),
         (&["swift", "test"], swift, 1),
         (&["cargo", "build"], File(CARGO_MIXED).read(), 101),
         (&["cargo", "check"], File(CARGO_MIXED).read(), 101),
@@ -1804,6 +1822,25 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+
+    // skim adds no reporter to these tools, so a JSON report is what the reader
+    // asked for. It stays.
+    for (argv, report) in [
+        (&["jest", "--json"][..], File("test/vitest_fail.json")),
+        (
+            &["playwright", "test", "--reporter=json"],
+            File("test/playwright_fail.json"),
+        ),
+        (
+            &["cypress", "run", "--reporter=json"],
+            File("test/cypress_fail.json"),
+        ),
+    ] {
+        let report = report.read();
+        let (code, stdout, _) = run_fake(argv, &report, "", "exit 1");
+        assert_eq!(code, Some(1), "{argv:?}");
+        assert_eq!(stdout.trim_end(), report.trim_end(), "{argv:?}");
+    }
 
     let script = serde_json::json!({ "check": "eslint ." });
     let (code, stdout, _) = run_script(&script, &eslint_text(9, 1), "", 1);

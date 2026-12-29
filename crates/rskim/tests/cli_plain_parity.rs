@@ -330,27 +330,22 @@ fn passthrough_reaches_the_build_tools_without_a_terminal() {
 }
 
 #[test]
-fn build_notice_names_the_way_that_works() {
+fn a_passed_build_with_warnings_shows_the_text_of_cargo() {
     let tools = Tools::new();
     let (json, plain) = (read("cargo_warnings.json"), read("cargo_warnings.stderr"));
     tools.stub("cargo", CARGO_JSON, (&json, ""), ("", &plain), 0);
 
     let run = tools.skim(&["cargo", "check"]);
 
-    assert!(run.stdout.contains("warnings: 2"), "{}", run.stdout);
-    assert!(
-        run.stderr.contains("2 diagnostics summarised")
-            && run.stderr.contains("SKIM_PASSTHROUGH=1 for full output"),
-        "{}",
-        run.stderr
-    );
-    assert!(!run.stderr.contains("directly"), "{}", run.stderr);
-    assert_not_longer(&run, &tools.plain(&["cargo", "check"]));
+    assert_eq!(run.stdout, "");
+    let helps = "help: if this is intentional";
+    assert!(run.stderr.contains(helps), "{}", run.stderr);
+    assert!(plain.contains(helps));
 }
 
 /// A warning of cargo itself is on stderr, and no summary has it.
 #[test]
-fn a_good_cargo_build_counts_the_warnings_of_cargo_that_it_hides() {
+fn a_good_cargo_build_keeps_the_warnings_of_cargo() {
     let tools = Tools::new();
     let finished = "{\"reason\":\"build-finished\",\"success\":true}\n";
     let progress = "   Compiling demo v0.1.0 (/tmp/demo)\n".repeat(20);
@@ -359,8 +354,11 @@ fn a_good_cargo_build_counts_the_warnings_of_cargo_that_it_hides() {
 
     let run = tools.skim(&["cargo", "build"]);
 
-    assert_eq!(run.stdout, "OK warnings: 0 errors: 0\n");
-    assert_eq!(run.stderr, not_shown("cargo", "1 warning"));
+    assert_eq!(
+        run.stdout,
+        "OK warnings: 0 errors: 0\n warning: unused manifest key: package.nme\n"
+    );
+    assert_eq!(run.stderr, "");
 }
 
 /// With `--all-targets`, cargo gives the JSON of a message for the library and for its
@@ -383,15 +381,14 @@ fn cargo_shows_a_message_of_two_targets_once() {
     let run = tools.skim(&argv);
     assert_eq!((run.stdout.as_str(), run.stderr), ("", plain));
 
-    // The summary is shorter.
+    // A warning has no short view.
     let tools = Tools::new();
     let (json, plain) = (read("cargo_warnings.json"), read("cargo_warnings.stderr"));
     tools.stub("cargo", CARGO_JSON, (&twice(&json), ""), ("", &plain), 0);
     let run = tools.skim(&argv);
-    assert!(run.stdout.contains("warnings: 2 "), "{}", run.stdout);
-    assert_eq!(run.stdout.matches("left_over").count(), 1, "{}", run.stdout);
-    assert!(run.stderr.contains(" 2 diagnostics "), "{}", run.stderr);
-    assert_not_longer(&run, &tools.plain(&argv));
+    assert_eq!(run.stdout, "");
+    let once = run.stderr.matches("let left_over = 1;").count();
+    assert_eq!((once, plain.matches("let left_over = 1;").count()), (1, 1));
 }
 
 /// Run skim, and check that the recorded run saved nothing: the reader got the text of
@@ -619,19 +616,18 @@ fn go_test_of_the_current_folder_shows_the_coverage() {
 const VITEST_FAIL: &str = include_str!("fixtures/cmd/test/vitest_fail.json");
 
 #[test]
-fn a_failed_jest_run_shows_no_json_report() {
+fn a_piped_jest_report_shows_the_summary() {
     let tools = Tools::new();
-    let noise = "stderr | a.test.js\nconsole noise of a failing test\n";
-    tools.stub("jest", "--json", (VITEST_FAIL, noise), ("", ""), 1);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, VITEST_FAIL).unwrap();
 
-    let run = tools.skim(&["jest", "run"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["jest"], &[], report);
 
     assert_eq!(run.code, Some(1));
-    assert_eq!(
-        run.stdout,
-        "pass: 1 fail: 1 skip: 1\n FAIL: math > divides\n  Expected 0, received Infinity\n"
-    );
-    assert!(run.stderr.ends_with(noise), "{}", run.stderr);
+    let summary =
+        "pass: 1 fail: 1 skip: 1\n FAIL: math > divides\n  Expected 0, received Infinity\n";
+    assert!(run.stdout.starts_with(summary), "{}", run.stdout);
 }
 
 /// Skim adds nothing to a failed vitest run: no summary, no report and no line
@@ -683,12 +679,14 @@ fn a_json_report_that_the_caller_asked_for_stays() {
 }
 
 #[test]
-fn a_json_report_next_to_an_unknown_line_stays() {
+fn a_piped_report_next_to_an_unknown_line_stays() {
     let tools = Tools::new();
     let out = format!("the database is not there\n{VITEST_FAIL}");
-    tools.stub("jest", "--json", (&out, ""), ("", ""), 1);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, &out).unwrap();
 
-    let run = tools.skim(&["jest", "run"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["jest"], &[], report);
 
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.contains("FAIL: math"), "{}", run.stdout);
@@ -703,19 +701,20 @@ fn a_jest_file_that_does_not_load_keeps_its_error() {
         {\"status\":\"passed\",\"fullName\":\"ok\",\"failureMessages\":[]}]},\
         {\"name\":\"/w/a.test.js\",\"status\":\"failed\",\"message\":\"Failed to load url ./nope.js\",\
         \"assertionResults\":[]}]}";
-    tools.stub("jest", "--json", (json, ""), ("", ""), 1);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, json).unwrap();
 
-    let run = tools.skim(&["jest", "run"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["jest"], &[], report);
 
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.starts_with("pass: 1 fail: 1"), "{}", run.stdout);
     assert!(run.stdout.contains("FAIL: /w/a.test.js"), "{}", run.stdout);
     assert!(run.stdout.contains("Failed to load url ./nope.js"));
-    assert!(!run.stdout.contains("testResults"), "{}", run.stdout);
 }
 
 #[test]
-fn a_failed_playwright_run_shows_the_errors_outside_the_tests() {
+fn a_piped_playwright_report_shows_the_errors_outside_the_tests() {
     let tools = Tools::new();
     let json = r#"{
   "suites": [{"title": "a.spec.ts", "specs": [
@@ -725,15 +724,16 @@ fn a_failed_playwright_run_shows_the_errors_outside_the_tests() {
   "stats": {"expected": 0, "unexpected": 1, "flaky": 0, "skipped": 0, "duration": 12.0}
 }
 "#;
-    tools.stub("playwright", "--reporter=json", (json, ""), ("", ""), 1);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, json).unwrap();
 
-    let run = tools.skim(&["playwright", "test"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["playwright", "test"], &[], report);
 
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.contains("FAIL: logs in"), "{}", run.stdout);
     assert!(run.stdout.contains("expected 1 to be 2"));
     assert!(run.stdout.contains("SyntaxError: b.spec.ts"));
-    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
 }
 
 #[test]
@@ -748,11 +748,13 @@ fn cypress_counts_and_shows_the_failures_of_each_spec() {
         )
     };
     let json = format!("{}{}", spec("login", 2), spec("cart", 3));
-    tools.stub("cypress", "json", (&json, ""), ("", ""), 2);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, &json).unwrap();
 
-    let run = tools.skim(&["cypress", "run"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["cypress", "run"], &[], report);
 
-    assert_eq!(run.code, Some(2));
+    assert_eq!(run.code, Some(1));
     assert!(run.stdout.starts_with("pass: 5 fail: 4"), "{}", run.stdout);
     for text in [
         "login broke",
@@ -762,7 +764,6 @@ fn cypress_counts_and_shows_the_failures_of_each_spec() {
     ] {
         assert!(run.stdout.contains(text), "{text}: {}", run.stdout);
     }
-    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
 }
 
 // ============================================================================
@@ -1193,36 +1194,14 @@ fn a_short_failed_test_run_shows_the_text_of_the_tool_once() {
     }
 }
 
-/// Only skim asked for the JSON report. It does not show, also if it is so short that the
-/// summary with its hint is longer.
+/// vitest gets no added argument, so its text shows.
 #[test]
-fn a_short_json_report_that_only_skim_asked_for_does_not_show() {
-    let jest =
+fn a_short_failed_vitest_run_shows_its_text() {
+    let report =
         r#"{"numFailedTests":0,"testResults":[{"name":"t","status":"failed","message":"no"}]}"#;
-    let playwright = r#"{"stats":{"unexpected":1},"suites":[{"specs":[{"title":"t","ok":false,"tests":[{"results":[{"status":"failed","error":{"message":"no"}}]}]}]}]}"#;
-    let cypress =
-        r#"{"stats":{"failures":1},"failures":[{"fullTitle":"t","err":{"message":"no"}}]}"#;
-    for (argv, json) in [
-        (["jest", "a.test.js"], jest),
-        (["playwright", "test"], playwright),
-        (["cypress", "run"], cypress),
-    ] {
-        let tools = Tools::new();
-        tools.stub(argv[0], "*json", (json, ""), ("", ""), 1);
-
-        let run = tools.skim(&argv);
-
-        let (code, all) = (run.code, run.all());
-        assert_eq!(code, Some(1), "{argv:?}: {all}");
-        assert!(run.stdout.starts_with("pass: 0 fail: 1"), "{argv:?}: {all}");
-        assert!(run.stdout.contains("FAIL: t\n"), "{argv:?}: {all}");
-        assert!(run.stdout.trim_end().ends_with("no"), "{argv:?}: {all}");
-        assert!(!all.contains('{'), "{argv:?}: {all}");
-    }
-
     let tools = Tools::new();
     let text = " FAIL  a.test.js > t\nno\n";
-    common::make_vitest_stub(tools.0.path(), text, "", jest, 1);
+    common::make_vitest_stub(tools.0.path(), text, "", report, 1);
     let run = tools.skim(&["vitest", "run"]);
     assert_eq!(outcome(&run), (text, "", 1));
 }
