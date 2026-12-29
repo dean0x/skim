@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A search for several words needs less CPU time in some projects. The answers do not change.
+- `skim graph --help` says that `callers`, `impact` and `path` read plain items in Rust brace macro blocks.
+
 ## [3.19.0] - 2026-12-29
 
 A `skim search` for several words now ignores case and common words such as `the`.

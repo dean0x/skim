@@ -112,8 +112,10 @@ It applies to new and reused clones. The clone guard verifies the tree and contr
 Which HARD checks run on an entry is decided in one place, `PlannedQuery::checks` (the ledger is validated against the
 same plan, so a ledger entry can never name a check that does not run):
 
-- `lexical.recall`, `.precision`, `.silent_fn` compare skim's full list (the files with `words_matched` =
-  `words_total`) with the regex oracle's files that hold every counted word of the query (an AND set).
+- `lexical.recall`, `.precision`, `.silent_fn` compare the full rows of skim's full list (`ResultRow::holds_each_word`:
+  `words_matched` = `words_total`) with the regex oracle's files that hold every counted word of the query (an AND set).
+  Only full rows give `occurrences` and `line_counts`. The order, paging, prefix, unique-path and concept checks and
+  metrics read all rows, so a partial file above the right file lowers its rank.
 - `pagination.*` only on `[[pagination]]`, `order.prefix_consistent` only on `[[prefix]]` entries.
   `results.unique_paths` runs within each search list, except on `[[lookup]]`. It does not run on `[[graph]]`.
 - The frozen-answer checks run on their own entry kind only. No `lexical.*` or order check runs on
@@ -248,7 +250,8 @@ cited copy**, so a policy change on skim's side shows up as a scoreboard diff in
   ground truth, the `*.baseline_*` columns and the byte, token and parse-cost ratchets. No check reads `words`,
   `ignored_words` or `added_definition`;
 - `golden.rs` `check_pagination`: in a multi-word entry, at least `PAGINATION_MIN_FILES` = 3 files must hold each typed
-  word with its case. With fewer, the word view lists partial files that are not in the ground truth;
+  word with its case. With fewer, the word view lists partial files without a limit on their number, and the page bound
+  can not count them. The bound of a multi-word entry leaves room for `PAGINATION_ADDED_FILES` = 10 more files;
 - `universe.rs`: `MAX_FILE_BYTES` (5 MiB), the left-out reasons, the hidden-component rule for untracked files;
 - `golden.rs`: `LOOKUP_MAX_LINES` (200) and `LOOKUP_MAX_BYTES` (24,000) copy the search definition text caps.
   `LOOKUP_IDENT` also has its own copy of the bare-identifier rule;

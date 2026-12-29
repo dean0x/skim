@@ -207,6 +207,9 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
   full counted file. `ADDED_WORD_SCORE_DIVISOR` keeps the scores of the second group below the first.
 - An exact match with no counted hit is not a row. It goes to `ScanOutput.link_only`: it takes part in the exact rank and
   can give `called:` links.
+- The first pass of an exact file (`collect_lines`, `roles_replaced`) asks for a role only for a definition line or a line
+  that gets a record. It leaves the role counts empty: the second pass writes them, and no output reads those of a
+  `link_only` file. A new reader of first-pass roles must change this rule.
 - A new file or word must not remove a pointer or definition line of the exact group. `merge_counted_file` protects the
   exact definition lines (`protected_defs`) and keeps the exact best declaration.
 - The scoreboard oracle has its own copy of this rule. Change both (see `search-scoreboard`).

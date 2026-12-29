@@ -94,6 +94,9 @@ rule.
 - A list ignores case. Words that differ only in ASCII case are one counted word. The 60 `COMMON_WORDS` (such as `the`
   and `where`) do not count, unless fewer than two words would remain. A list has at most 16 counted words.
 - A file is in the ground truth when it holds every counted word.
+- The list of skim can also hold partial files: files with only some of the counted words. A partial file takes a place
+  in the list. The concept metrics, `concept.first_right_top5`, the order, the paging and the unique-path checks read it.
+  The `lexical.*` checks, the occurrences and the line counts read only the files with every counted word.
 
 The `occurrence-count` baseline counts the same words under the same case rule.
 
