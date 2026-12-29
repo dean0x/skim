@@ -115,7 +115,8 @@ pub(crate) fn run(
                 && report.summary.fail == 0
                 && !events.as_ref().is_some_and(|run| run.failed);
             let proof = if ran_to_the_end {
-                let kept = passed_lines(&left_out, &shown_coverage);
+                let failed_line = shared::text_shows_failure(&left_out, TestKind::Go);
+                let kept = passed_lines(&left_out, &shown_coverage).filter(|_| !failed_line);
                 let known = kept.is_some();
                 skipped = kept.unwrap_or_default();
                 known

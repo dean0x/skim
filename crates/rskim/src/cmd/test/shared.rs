@@ -237,7 +237,7 @@ pub(super) fn piped_text_failed(
 ///
 /// Each pattern has the form of such a line, so a test name with `failed` in it
 /// or a count of 0 is not a failure.
-fn text_shows_failure(text: &str, kind: TestKind) -> bool {
+pub(super) fn text_shows_failure(text: &str, kind: TestKind) -> bool {
     let lines = match kind {
         TestKind::Cargo => {
             r"^(?:test .+ \.\.\. FAILED|test result: FAILED\.|error: (?:test failed, to rerun|could not compile |\d+ targets? failed|test run failed)|\s*(?:FAIL|TIMEOUT|ABORT|SIG[A-Z]+) \[|\s*Summary \[.*\b[1-9]\d* (?:failed|timed out)\b)"

@@ -23,7 +23,7 @@ use crate::output::kept_lines::{Line, lines_of_view};
 use super::shared::{
     ArgPreparation, JsonReports, TestKind, TestRunnerConfig, context_shows_the_rest,
     has_each_failure, json_reports, result_of_reports, run_test_runner, scrape_failures,
-    skip_lines,
+    skip_lines, text_shows_failure,
 };
 
 // ============================================================================
@@ -176,8 +176,7 @@ fn describe_lines(lines: &[&str]) -> HashSet<usize> {
 /// failed test gives `None`.
 pub(crate) fn passed_text(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
-    let no_parse = ParseResult::Passthrough(String::new());
-    if super::shared::piped_text_failed(&no_parse, TestKind::Vitest, &cleaned) {
+    if text_shows_failure(&cleaned, TestKind::Vitest) {
         return None;
     }
     let lines: Vec<&str> = without_npm_header(&cleaned).lines().collect();

@@ -653,7 +653,9 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
         let complete = each_line_shows && has_each_failure(&result.summary, &result.entries);
         result.complete_if(complete)
     } else {
-        match passed_lines(output) {
+        // A line of a failed run, for example a coverage limit, has no short view.
+        let failed_line = shared::text_shows_failure(output, TestKind::Pytest);
+        match passed_lines(output).filter(|_| !failed_line) {
             Some(kept) => result.with_lines(&kept.join("\n")).complete_if(true),
             None => result,
         }

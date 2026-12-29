@@ -30,7 +30,7 @@ use crate::runner::CommandOutput;
 
 use super::shared::{
     TestKind, context_shows_the_rest, failure_context_body, has_each_failure, piped_text_failed,
-    scrape_failures, skip_lines,
+    scrape_failures, skip_lines, text_shows_failure,
 };
 
 // Static regex patterns compiled once via LazyLock (avoids per-call compilation).
@@ -219,6 +219,10 @@ fn passed_view(
     if !piped && output.exit_code != Some(0) {
         return None;
     }
+    // A passed run with a line of a failed one has no short view.
+    if text_shows_failure(&combined_text(output), TestKind::Cargo) {
+        return None;
+    }
     let (result, knows_stderr) = if !is_nextest {
         let result = passed_libtest(&output.stdout, piped, has(&["-q", "--quiet"]))?;
         (result, only_cargo_steps(&output.stderr))
@@ -234,9 +238,7 @@ fn passed_view(
 /// The proof of a passed libtest run from the text of stdout alone, for a caller
 /// with no exit code and no stderr. A line of a failed run gives `None`.
 fn passed_from_text(output: &CommandOutput) -> Option<TestResult> {
-    let no_parse = ParseResult::Passthrough(String::new());
-    let may_have_passed = matches!(output.exit_code, None | Some(0))
-        && !piped_text_failed(&no_parse, TestKind::Cargo, &output.stdout);
+    let may_have_passed = matches!(output.exit_code, None | Some(0));
     let result = may_have_passed.then(|| passed_libtest(&output.stdout, true, false))?;
     result.map(|result| result.complete_if(true))
 }
@@ -269,6 +271,9 @@ static RE_LIBTEST_DOTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[.i]+(?: \d+/\d+)?$").expect("valid regex"));
 
 fn passed_libtest(text: &str, piped: bool, quiet: bool) -> Option<TestResult> {
+    if text_shows_failure(text, TestKind::Cargo) {
+        return None;
+    }
     let (mut pass, mut skip, mut filtered, mut binaries) = (0, 0, 0, 0);
     let mut entries = Vec::new();
     let other = lines_of_view(text.lines(), |line| {
