@@ -25,7 +25,7 @@ use crate::cmd::execution::{ExitSource, knows_fields, raw_unless_view_is_proven}
 use crate::cmd::{OutputFormat, ParsedCommandConfig, run_parsed_command_with_exit};
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
-use crate::output::kept_lines::{Line, lines_of_view};
+use crate::output::kept_lines::{Line, ViewOfStderr, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::shared::{
@@ -182,8 +182,8 @@ pub(crate) fn run(
                         other => other,
                     };
                     raw_unless_view_is_proven(parsed, failed, || output.stdout.clone()).map(
-                        |result| CargoView {
-                            result,
+                        |view| ViewOfStderr {
+                            view,
                             knows_stderr: false,
                         },
                     )
@@ -198,44 +198,6 @@ pub(crate) fn run(
 // Passed runs
 // ============================================================================
 
-/// A test view, with what its parser proved about stderr.
-#[derive(serde::Serialize)]
-#[serde(transparent)]
-struct CargoView {
-    result: TestResult,
-    #[serde(skip)]
-    knows_stderr: bool,
-}
-
-impl AsRef<str> for CargoView {
-    fn as_ref(&self) -> &str {
-        self.result.as_ref()
-    }
-}
-
-impl ReportsFailure for CargoView {
-    fn reports_failure(&self) -> bool {
-        self.result.reports_failure()
-    }
-
-    fn reads_as_failed_run(&self) -> bool {
-        self.result.reads_as_failed_run()
-    }
-
-    fn is_complete(&self) -> bool {
-        self.result.is_complete()
-    }
-
-    fn complete_if(mut self, proof: bool) -> Self {
-        self.result = self.result.complete_if(proof);
-        self
-    }
-
-    fn knows_stderr(&self) -> bool {
-        self.knows_stderr
-    }
-}
-
 /// The view of a run that passed, only if each line that it leaves out has a known
 /// form. A printed line of a test, a slow or flaky test and each other line that no
 /// form matches give `None`: then the reader gets the text of the tool.
@@ -247,7 +209,7 @@ fn passed_view(
     source: ExitSource,
     args: &[String],
     is_nextest: bool,
-) -> Option<CargoView> {
+) -> Option<ViewOfStderr<TestResult>> {
     let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
     // The user asked for the text that the tests print.
     if has(&["--nocapture", "--no-capture", "--show-output"]) {
@@ -263,8 +225,8 @@ fn passed_view(
     } else {
         (passed_nextest(&combined_text(output))?, true)
     };
-    Some(CargoView {
-        result: result.complete_if(true),
+    Some(ViewOfStderr {
+        view: result.complete_if(true),
         knows_stderr,
     })
 }

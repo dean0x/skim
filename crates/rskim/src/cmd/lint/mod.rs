@@ -31,6 +31,7 @@ use super::execution::{
 };
 use super::{RunContext, ToolRunConfig, extract_show_stats};
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure};
+use crate::output::kept_lines::ViewOfStderr;
 use crate::output::{ParseResult, compressed_output_hint, escape_text};
 use crate::runner::CommandOutput;
 
@@ -41,6 +42,10 @@ const SILENT_WHEN_CLEAN: &[&str] = &["eslint", "golangci-lint"];
 /// The linters that say on stderr why a run without a finding failed. Their JSON
 /// report has only zeros then.
 const REASON_ON_STDERR: &[&str] = &["biome"];
+
+/// The linters whose parser reads the stderr of a passed run. A proven view holds
+/// each line of it that tells a thing.
+const READS_STDERR: &[&str] = &["black", "swiftlint"];
 
 /// Run a linter through the shared pipeline. A lint result with no issues
 /// cannot explain a failed run, so the tool's diagnostics replace it.
@@ -129,6 +134,11 @@ fn run_linter_on(
             }
             hides_nothing = whole && !ctx.json_output;
             report.with_text(list)
+        });
+        let reads_stderr = READS_STDERR.contains(&program) && !failed;
+        let shown = shown.map(|report| ViewOfStderr {
+            knows_stderr: reads_stderr && report.is_complete(),
+            view: report,
         });
         ((shown, hides_nothing), failed)
     };

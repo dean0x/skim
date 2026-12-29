@@ -4,6 +4,47 @@
 //! a known form. The parser of a tool names these forms, and this module applies
 //! the one bound on the lines that have none.
 
+use super::canonical::ReportsFailure;
+
+/// A view, with what its parser proved about stderr.
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+pub(crate) struct ViewOfStderr<T> {
+    pub(crate) view: T,
+    /// See [`ReportsFailure::knows_stderr`].
+    #[serde(skip)]
+    pub(crate) knows_stderr: bool,
+}
+
+impl<T: AsRef<str>> AsRef<str> for ViewOfStderr<T> {
+    fn as_ref(&self) -> &str {
+        self.view.as_ref()
+    }
+}
+
+impl<T: ReportsFailure> ReportsFailure for ViewOfStderr<T> {
+    fn reports_failure(&self) -> bool {
+        self.view.reports_failure()
+    }
+
+    fn reads_as_failed_run(&self) -> bool {
+        self.view.reads_as_failed_run()
+    }
+
+    fn is_complete(&self) -> bool {
+        self.view.is_complete()
+    }
+
+    fn complete_if(mut self, proof: bool) -> Self {
+        self.view = self.view.complete_if(proof);
+        self
+    }
+
+    fn knows_stderr(&self) -> bool {
+        self.knows_stderr
+    }
+}
+
 /// The most lines without a known form that the view of a passed run keeps.
 ///
 /// A usual warning, with its place and its source line, fits in this bound, and the

@@ -776,6 +776,35 @@ fn a_warning_of_a_passed_golangci_lint_run_stays() {
     assert_eq!(text(&run.stderr), stderr, "{}", both(&run));
 }
 
+const SWIFTLINT_PROGRESS: &str = "Linting Swift files at paths \nLinting 'A.swift' (1/3)\nLinting 'B.swift' (2/3)\nLinting 'C.swift' (3/3)\nDone linting! Found 0 violations, 0 serious in 3 files.\n";
+
+#[test]
+fn a_passed_swiftlint_run_is_one_line() {
+    let run = skim_with_stub("swiftlint", "[\n\n]\n", SWIFTLINT_PROGRESS, &["swiftlint"]);
+    let piped = skim_on_pipe(&["swiftlint"], SWIFTLINT_PROGRESS);
+
+    assert_view(&run, "swiftlint OK 0 issues\n");
+    assert_view(&piped, "swiftlint OK 0 issues\n");
+}
+
+#[test]
+fn the_warnings_and_other_lines_of_a_passed_swiftlint_run_stay() {
+    let report = serde_json::json!([{
+        "character": 1, "file": "/w/A.swift", "line": 3, "reason": "too long",
+        "rule_id": "line_length", "severity": "Warning", "type": "Line Length"
+    }])
+    .to_string();
+    let stderr = format!("{SWIFTLINT_PROGRESS}warning: {CAUSE}\n");
+
+    let run = skim_with_stub("swiftlint", &report, &stderr, &["swiftlint"]);
+
+    assert_eq!(run.status.code(), Some(0));
+    let view = text(&run.stdout);
+    assert!(view.contains("line_length"), "{}", both(&run));
+    assert!(view.contains(CAUSE), "{}", both(&run));
+    assert_eq!(text(&run.stderr), "");
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================
