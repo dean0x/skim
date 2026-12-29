@@ -301,6 +301,24 @@ fn a_log_view_keeps_the_indent_of_a_dump() {
     );
 }
 
+/// One space parts the time from the text. More spaces are the indent of the text.
+#[test]
+fn a_log_view_keeps_the_indent_behind_a_time() {
+    let time = "2026-12-01T10:00:09Z";
+    let dump = format!("{time} config:\n{time}   server:\n{time}     port: 8080\n");
+    // A level can have more than one space before it.
+    let log = format!("{}{dump}", repeated(&format!("{time}  INFO ready"), 40));
+
+    let run = skim_with_stub("docker", &log, "", &["docker", "logs", "web"]);
+
+    let view = text(&run.stdout);
+    assert!(view.contains("\n INFO: ready (×40)\n"), "{view}");
+    assert!(
+        view.ends_with("\n config:\n   server:\n     port: 8080\n"),
+        "{view}"
+    );
+}
+
 #[test]
 fn a_log_view_keeps_debug_lines() {
     let stdout = format!("{}DEBUG: {CAUSE}\n", repeated("INFO: tick", 30));

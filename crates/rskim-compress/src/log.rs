@@ -390,7 +390,8 @@ const MAX_CONTINUATIONS_PER_FRAME: usize = 4;
 // Static regex patterns
 // ============================================================================
 
-/// Matches ISO8601 / common log timestamp prefix to strip before dedup.
+/// Matches ISO8601 / common log timestamp prefix to strip before dedup, with the one space
+/// that parts it from the text. More spaces are the indent of the text.
 ///
 /// # Safety
 ///
@@ -402,7 +403,7 @@ const MAX_CONTINUATIONS_PER_FRAME: usize = 4;
 #[allow(clippy::expect_used)]
 static RE_LOG_TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?\s*",
+        r"^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]? ?",
     )
     .expect("static regex RE_LOG_TIMESTAMP is valid")
 });
@@ -666,7 +667,10 @@ fn try_parse_regex_logs_lossless(input: &str, flags: &LogFlags) -> Option<LogRes
         let (without_ts, captured_ts) = strip_timestamp_lossless(trimmed, flags.keep_timestamps);
 
         // Traceback header.
-        if without_ts.starts_with("Traceback (most recent call last)") {
+        if without_ts
+            .trim_start()
+            .starts_with("Traceback (most recent call last)")
+        {
             if let Some((_, msg, _)) = all_entries.last_mut() {
                 msg.push('\n');
                 msg.push_str(trimmed);
@@ -680,8 +684,12 @@ fn try_parse_regex_logs_lossless(input: &str, flags: &LogFlags) -> Option<LogRes
         }
 
         // Chained exception separator.
-        if without_ts.starts_with("During handling of the above exception")
-            || without_ts.starts_with("The above exception was the direct cause")
+        if without_ts
+            .trim_start()
+            .starts_with("During handling of the above exception")
+            || without_ts
+                .trim_start()
+                .starts_with("The above exception was the direct cause")
         {
             try_flush_stack_lossless(&mut all_entries, &mut pending_stack)?;
             frame_ctx = FrameContext::Idle;
@@ -938,7 +946,10 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         let without_ts = strip_timestamp(trimmed, flags.keep_timestamps);
 
         // Step 5: Traceback header.
-        if without_ts.starts_with("Traceback (most recent call last)") {
+        if without_ts
+            .trim_start()
+            .starts_with("Traceback (most recent call last)")
+        {
             if let Some((_, msg)) = all_entries.last_mut() {
                 msg.push('\n');
                 msg.push_str(trimmed);
@@ -953,8 +964,12 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         }
 
         // Step 6: chained exception separator.
-        if without_ts.starts_with("During handling of the above exception")
-            || without_ts.starts_with("The above exception was the direct cause")
+        if without_ts
+            .trim_start()
+            .starts_with("During handling of the above exception")
+            || without_ts
+                .trim_start()
+                .starts_with("The above exception was the direct cause")
         {
             flush_stack_frames(
                 &mut all_entries,
@@ -989,7 +1004,8 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         } else if without_ts.len() < trimmed.len() {
             all_entries.push((None, without_ts.to_string()));
         } else {
-            // The indent of a dump, for example YAML, is a part of its text.
+            // The indent of a dump, for example YAML, is a part of its text. A dump with
+            // a time on each line keeps it in the branch above.
             all_entries.push((None, line.trim_end().to_string()));
         }
     }
@@ -1065,7 +1081,10 @@ fn strip_timestamp(line: &str, keep_timestamps: bool) -> &str {
     }
 }
 
+/// The level and the message of a line without its time. More than one space can stand
+/// between the time and the level.
 fn classify_log_line(line: &str) -> Option<(String, String)> {
+    let line = line.trim_start();
     if let Some(caps) = RE_LOG_LEVEL_BRACKET.captures(line) {
         return Some((caps[1].to_uppercase(), caps[2].trim().to_string()));
     }
@@ -1566,6 +1585,37 @@ mod tests {
                     .all(|e| !e.message.contains("2024-01-15")),
                 "Default should strip timestamps from messages"
             );
+        }
+
+        /// One space parts the time from the text. More spaces are the indent of a line
+        /// without a level, so lines with another indent are not equal.
+        #[test]
+        fn the_indent_behind_a_time_stays() {
+            let time = "2024-01-15T10:30:00Z";
+            let input = format!(
+                "{time}  INFO a: ready\n[{time}]   [WARN] slow\n{time} tree:\n{time}   a\n{time}   a\n{time}     a\n{time}a\n"
+            );
+            let lossy = try_parse_regex_logs(&input, &make_flags()).unwrap();
+            let lossless = try_parse_regex_logs_lossless(&input, &make_flags()).unwrap();
+
+            for result in [lossy, lossless] {
+                let entries: Vec<_> = result
+                    .entries
+                    .iter()
+                    .map(|e| (e.level.as_deref(), e.message.as_str(), e.count))
+                    .collect();
+                assert_eq!(
+                    entries,
+                    [
+                        (Some("INFO"), "a: ready", 1),
+                        (Some("WARN"), "slow", 1),
+                        (None, "tree:", 1),
+                        (None, "  a", 2),
+                        (None, "    a", 1),
+                        (None, "a", 1),
+                    ]
+                );
+            }
         }
 
         #[test]
