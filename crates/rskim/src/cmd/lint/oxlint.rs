@@ -19,7 +19,8 @@ use crate::runner::CommandOutput;
 
 use super::run_linter;
 use super::{
-    UNKNOWN_RULE, combine_stdout_stderr, group_issues, has_error, known_report, report_with_list,
+    UNKNOWN_RULE, combine_stdout_stderr, group_issues, has_error, known_report, of_the_run,
+    report_with_list,
 };
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
@@ -69,7 +70,7 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     if let Some(result) =
         try_parse_json(&output.stdout).or_else(|| try_parse_report(&output.stdout))
     {
-        return ParseResult::Full(result);
+        return ParseResult::Full(of_the_run(result, output.exit_code));
     }
 
     let combined = combine_stdout_stderr(output);

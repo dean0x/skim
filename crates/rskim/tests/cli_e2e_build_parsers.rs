@@ -160,7 +160,6 @@ fn test_build_make_real_execution_success() {
         "\t@echo 'gcc -O2 -c src/qux.c -o build/qux.o'\n",
         "\t@echo 'gcc -O2 -c src/quux.c -o build/quux.o'\n",
         "\t@echo 'gcc build/foo.o build/bar.o build/baz.o build/qux.o build/quux.o -o myapp'\n",
-        "\t@echo 'Build complete.'\n",
     );
     std::fs::write(dir.path().join("Makefile"), makefile).expect("failed to write Makefile");
 
@@ -240,7 +239,6 @@ fn test_zero_diagnostics_emits_no_marker_on_the_keep_branch() {
         "gcc -O2 -c src/qux.c -o build/qux.o\n",
         "gcc -O2 -c src/quux.c -o build/quux.o\n",
         "gcc build/foo.o build/bar.o build/baz.o build/qux.o build/quux.o -o myapp\n",
-        "Build complete.\n",
     );
     common::make_stub(dir.path(), "make", noisy, "", 0);
 

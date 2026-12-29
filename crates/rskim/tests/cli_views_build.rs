@@ -369,3 +369,265 @@ fn the_text_of_a_second_command_of_a_passed_npm_script_stays() {
 
     assert_raw(&run, &stdout, "");
 }
+
+// ============================================================================
+// pytest
+// ============================================================================
+
+const PYTEST_HEADER: &str = "============================= test session starts ==============================\nplatform darwin -- Python 3.12.0, pytest-8.3.0, pluggy-1.5.0\nrootdir: /w/demo\nplugins: xdist-3.6.1\ncollected 3 items\n\n";
+
+#[test]
+fn a_passed_pytest_run_is_one_line() {
+    let stdout = format!(
+        "{PYTEST_HEADER}tests/test_a.py ...                                                      [100%]\n\n============================== 3 passed in 0.02s ===============================\n"
+    );
+
+    let run = skim_with_stub("pytest", &stdout, "", &["pytest"]);
+
+    assert_view(&run, "pass: 3 fail: 0 skip: 0 20ms\n");
+}
+
+#[test]
+fn a_skip_reason_of_a_passed_pytest_run_stays() {
+    let stdout = format!(
+        "{PYTEST_HEADER}tests/test_a.py ..s                                                      [100%]\n\n=========================== short test summary info ============================\nSKIPPED [1] tests/test_a.py:9: {CAUSE}\n========================= 2 passed, 1 skipped in 0.02s =========================\n"
+    );
+
+    let run = skim_with_stub("pytest", &stdout, "", &["pytest", "-rs"]);
+
+    assert_view(
+        &run,
+        &format!("pass: 2 fail: 0 skip: 1 20ms\n SKIPPED [1] tests/test_a.py:9: {CAUSE}\n"),
+    );
+}
+
+#[test]
+fn another_line_of_a_passed_pytest_run_keeps_the_text() {
+    let end = "============================== 3 passed in 0.02s ===============================\n";
+    let dots = "tests/test_a.py ...                                                      [100%]\n";
+    for middle in [
+        // What a test prints with `-s`.
+        format!("tests/test_a.py {CAUSE}\n..."),
+        format!(
+            "{dots}\n=============================== warnings summary ===============================\ntests/test_a.py::test_one\n  /w/demo/app.py:3: UserWarning: {CAUSE}\n"
+        ),
+        format!("{dots}{CAUSE}\n"),
+    ] {
+        let stdout = format!("{PYTEST_HEADER}{middle}{end}");
+
+        let run = skim_with_stub("pytest", &stdout, "", &["pytest"]);
+
+        assert_raw(&run, &stdout, "");
+    }
+}
+
+// ============================================================================
+// go test
+// ============================================================================
+
+/// The events of `go test -json` for one package with a test that passed. `printed`
+/// is what the test writes.
+fn go_events(printed: &str) -> String {
+    let event = |action: &str, test: Option<&str>, output: Option<&str>| {
+        let mut event = serde_json::json!({"Action": action, "Package": "example.com/demo"});
+        if let Some(test) = test {
+            event["Test"] = test.into();
+        }
+        if let Some(output) = output {
+            event["Output"] = output.into();
+        }
+        format!("{event}\n")
+    };
+    let test = Some("TestOne");
+    [
+        event("start", None, None),
+        event("run", test, None),
+        event("output", test, Some("=== RUN   TestOne\n")),
+        event("output", test, Some(printed)),
+        event("output", test, Some("--- PASS: TestOne (0.00s)\n")),
+        event("pass", test, None),
+        event("output", None, Some("PASS\n")),
+        event("output", None, Some("ok  \texample.com/demo\t0.20s\n")),
+        event("pass", None, None),
+    ]
+    .concat()
+}
+
+#[test]
+fn a_passed_go_test_is_short() {
+    for args in [["go", "test"].as_slice(), &["go", "test", "./..."]] {
+        let run = skim_with_stub("go", &go_events(""), "", args);
+
+        assert_view(&run, "ok  \texample.com/demo\t0.20s\n");
+    }
+}
+
+#[test]
+fn the_text_that_a_passed_go_test_prints_stays() {
+    // Plain go prints it for the package of the local folder only.
+    let printed = format!("{CAUSE}\n");
+
+    let local = skim_with_stub("go", &go_events(&printed), "", &["go", "test"]);
+    let listed = skim_with_stub("go", &go_events(&printed), "", &["go", "test", "./..."]);
+
+    assert!(text(&local.stdout).contains(CAUSE), "{}", both(&local));
+    assert!(!both(&listed).contains(CAUSE), "{}", both(&listed));
+}
+
+#[test]
+fn a_line_of_go_on_stderr_stays() {
+    let warning = format!("go: warning: {CAUSE}\n");
+
+    let run = skim_with_stub("go", &go_events(""), &warning, &["go", "test", "./..."]);
+
+    assert!(text(&run.stderr).contains(&warning), "{}", both(&run));
+}
+
+#[test]
+fn the_printed_text_of_a_verbose_go_test_stays() {
+    let stdout = format!(
+        "=== RUN   TestOne\n{CAUSE}\n--- PASS: TestOne (0.00s)\nPASS\nok  \texample.com/demo\t0.20s\n"
+    );
+
+    let run = skim_with_stub("go", &stdout, "", &["go", "test", "-v"]);
+
+    assert_raw(&run, &stdout, "");
+}
+
+// ============================================================================
+// swift test, make, npm install
+// ============================================================================
+
+#[test]
+fn a_skip_reason_of_a_passed_swift_test_stays() {
+    let stdout = format!(
+        "Test Suite 'All tests' started at 2026-01-01 10:00:00.000.\nTest Case '-[DemoTests testOne]' started.\n/w/demo/Tests/A.swift:9: -[DemoTests testOne] : Test skipped - {CAUSE}\nTest Case '-[DemoTests testOne]' skipped (0.001 seconds).\nTest Suite 'All tests' passed at 2026-01-01 10:00:01.000.\n\t Executed 1 test, with 1 test skipped and 0 failures (0 unexpected) in 0.001 (0.002) seconds\n"
+    );
+
+    let run = skim_with_stub("swift", &stdout, "", &["swift", "test"]);
+
+    assert!(text(&run.stdout).contains(CAUSE), "{}", both(&run));
+}
+
+const MAKE_STEPS: &str = "make[1]: Entering directory '/w/demo/lib'\ngcc -Wall -O2 -c util.c -o util.o\nar rcs libutil.a util.o\nmake[1]: Leaving directory '/w/demo/lib'\ncc -o app main.c lib/libutil.a\n";
+
+#[test]
+fn a_passed_make_with_build_steps_is_one_line() {
+    let run = skim_with_stub("make", MAKE_STEPS, "", &["make"]);
+
+    assert_view(&run, "OK warnings: 0 errors: 0\n");
+}
+
+#[test]
+fn another_line_of_a_passed_make_keeps_the_text() {
+    for (stdout, stderr) in [
+        (format!("{MAKE_STEPS}{CAUSE}\n"), String::new()),
+        // One sub-make has nothing to do.
+        (
+            format!("make[1]: Nothing to be done for 'all'.\n{CAUSE}\n"),
+            String::new(),
+        ),
+        (MAKE_STEPS.to_string(), format!("{CAUSE}\n")),
+    ] {
+        let run = skim_with_stub("make", &stdout, &stderr, &["make"]);
+
+        assert_raw(&run, &stdout, &stderr);
+    }
+}
+
+const NPM_INSTALLED: &str = "\nadded 12 packages, and audited 13 packages in 2s\n\n2 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
+
+#[test]
+fn a_quiet_npm_install_is_short() {
+    let run = skim_with_stub("npm", NPM_INSTALLED, "", &["npm", "install"]);
+
+    assert_eq!(run.status.code(), Some(0));
+    assert!(run.stdout.len() < NPM_INSTALLED.len(), "{}", both(&run));
+    assert!(text(&run.stdout).contains("added: 12"), "{}", both(&run));
+}
+
+#[test]
+fn the_text_of_an_install_script_stays() {
+    let stdout = format!("\n> demo@1.0.0 postinstall\n> node setup.js\n\n{CAUSE}\n{NPM_INSTALLED}");
+
+    let run = skim_with_stub("npm", &stdout, "", &["npm", "install"]);
+
+    assert_raw(&run, &stdout, "");
+}
+
+#[test]
+fn a_warning_of_npm_shows_next_to_the_view() {
+    let warning = format!("npm warn deprecated {CAUSE}\n");
+
+    let run = skim_with_stub("npm", NPM_INSTALLED, &warning, &["npm", "install"]);
+
+    assert_eq!(text(&run.stderr), warning, "{}", both(&run));
+}
+
+// ============================================================================
+// Runs that passed and have no short view
+// ============================================================================
+
+#[test]
+fn a_passed_run_without_a_proof_gives_the_text_of_the_tool() {
+    let cases: [(&str, &[&str], String); 8] = [
+        (
+            "mvn",
+            &["mvn", "dependency:tree"],
+            format!(
+                "[INFO] --- dependency:3.6.0:tree (default-cli) @ demo ---\n[INFO] com.example:demo:jar:1.0\n[INFO] \\- {CAUSE}:jar:2.0:compile\n[INFO] BUILD SUCCESS\n"
+            ),
+        ),
+        (
+            "gradle",
+            &["gradle", "dependencies"],
+            format!(
+                "> Task :dependencies\n\nruntimeClasspath\n\\--- {CAUSE}:2.0\n\nBUILD SUCCESSFUL in 1s\n"
+            ),
+        ),
+        (
+            "gradle",
+            &["gradle", "run"],
+            format!("> Task :run\n{CAUSE}\n\nBUILD SUCCESSFUL in 1s\n"),
+        ),
+        (
+            "npm",
+            &["npm", "audit", "--audit-level=high"],
+            format!(
+                "# npm audit report\n\n{CAUSE}  <2.0.0\nSeverity: moderate\nfix available via `npm audit fix`\n\n1 moderate severity vulnerability\n"
+            ),
+        ),
+        (
+            "cargo",
+            &["cargo", "audit"],
+            format!(
+                "Crate:     demo\nVersion:   1.0.0\nWarning:   unmaintained\nTitle:     {CAUSE}\n\nwarning: 1 allowed warning found\n"
+            ),
+        ),
+        (
+            "pip",
+            &["pip", "install", "demo"],
+            format!(
+                "Collecting demo\nERROR: pip's dependency resolver found a conflict: {CAUSE}\nSuccessfully installed demo-1.0\n"
+            ),
+        ),
+        (
+            "pnpm",
+            &["pnpm", "install"],
+            format!("Packages: +1\n WARN  {CAUSE}\nDone in 1s\n"),
+        ),
+        (
+            "playwright",
+            &["playwright", "test"],
+            format!(
+                "\nRunning 2 tests using 1 worker\n\n  1) a.spec.ts:3:1 > one\n\n    Error: {CAUSE}\n\n  1 flaky\n    a.spec.ts:3:1 > one\n  1 passed (1.2s)\n"
+            ),
+        ),
+    ];
+    for (tool, argv, stdout) in cases {
+        let run = skim_with_stub(tool, &stdout, "", argv);
+
+        assert_eq!(run.status.code(), Some(0), "{argv:?}");
+        assert_eq!(text(&run.stdout), stdout, "{argv:?} {}", text(&run.stderr));
+    }
+}

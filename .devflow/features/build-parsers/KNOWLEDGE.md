@@ -284,7 +284,13 @@ A proof of a build parser covers both streams: the build runner shows no stderr 
 | `pytest` (`passed_lines`) | the session header, progress, passed tests, the summary line | counts; each skip line | a `warnings summary`, an expected failure, a printed line |
 | `go test` (`passed_lines` in `go.rs`) | `ok` and `?` lines; without a package argument also the text of each event | counts, coverage; each skipped test | a printed line, a warning, a skip reason |
 | `swift test` | `RE_NO_CAUSE` lines, no skipped test | counts | a skip, a compiler warning, a printed line |
-| `dotnet test` | TRX counts, `text_adds_no_cause`, no skip, no compiler warning | counts | a skip, a warning, a printed line |
+| `dotnet test` | TRX counts, `text_adds_no_cause`, no compiler warning, no line that names a skipped test | counts | a named skip, a warning, a printed line |
+| `make` (`is_quiet_build`) | folder changes, compiler and archiver commands, CMake progress; empty stderr | counts | each other line, also an echoed one |
+| `npm install` | on stdout only counts, the funding note and `found 0 vulnerabilities` | counts; stderr shows next to the view | an install script, an audit finding |
+
+A passed `biome` or `oxlint` run with warnings only is complete (`of_the_run` in `cmd/lint/mod.rs`): without it the run prints the JSON that skim asked for. A failed run with warnings only stays raw.
+
+A passed `go test` of the local folder shows what the tests print, so the text that skim makes from the events keeps it (`PackageRun::passed`).
 
 `cargo test` proves stderr apart (`CargoView::knows_stderr`): a stderr line that is no cargo step shows next to the view. Piped text holds both streams, so cargo steps are known lines there.
 

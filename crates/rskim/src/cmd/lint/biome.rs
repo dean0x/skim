@@ -29,7 +29,7 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
-use super::{combine_stdout_stderr, group_issues, known_report, run_linter_on};
+use super::{combine_stdout_stderr, group_issues, known_report, of_the_run, run_linter_on};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::{ToolRoute, knows_fields};
@@ -222,7 +222,7 @@ pub(crate) fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult
 
     if let Ok(report) = serde_json::from_str(output.stdout.trim()) {
         return match parse_report(&report) {
-            Some(result) => ParseResult::Full(result),
+            Some(result) => ParseResult::Full(of_the_run(result, output.exit_code)),
             None => ParseResult::Passthrough(combined.into_owned()),
         };
     }

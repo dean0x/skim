@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::output::ParseResult;
-use crate::output::canonical::{PkgOperation, PkgResult};
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 use super::combine_output;
@@ -64,6 +64,15 @@ fn parse_audit(output: &CommandOutput) -> ParseResult<PkgResult> {
 
     ParseResult::Passthrough(combined.into_owned())
 }
+
+/// The lines of a yarn audit without a finding.
+static RE_YARN_QUIET_AUDIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:yarn audit v[\d.]+|0 vulnerabilities found - Packages audited: \d+|",
+        r"Done in [\d.]+s\.)$",
+    ))
+    .expect("valid regex")
+});
 
 fn try_parse_ndjson(stdout: &str) -> Option<PkgResult> {
     let mut any_json = false;
@@ -149,7 +158,10 @@ fn try_parse_regex(text: &str) -> Option<PkgResult> {
         .and_then(|c| c[1].parse::<usize>().ok())
         .unwrap_or(0);
 
-    Some(PkgResult::new(
+    let complete = text
+        .lines()
+        .all(|line| line.trim().is_empty() || RE_YARN_QUIET_AUDIT.is_match(line.trim_end()));
+    let result = PkgResult::new(
         "yarn".to_string(),
         PkgOperation::Audit {
             critical: 0,
@@ -160,7 +172,8 @@ fn try_parse_regex(text: &str) -> Option<PkgResult> {
         },
         total == 0,
         vec![],
-    ))
+    );
+    Some(result.complete_if(complete))
 }
 
 // ============================================================================

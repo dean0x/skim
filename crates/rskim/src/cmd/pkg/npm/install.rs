@@ -3,9 +3,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{PkgOperation, PkgResult};
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 use super::combine_output;
@@ -61,14 +62,36 @@ fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
     // Tier 2: Regex
     let combined = combine_output(output);
     if let Some(result) = try_parse_install_regex(&combined) {
+        // The stderr of npm shows next to the view, so only stdout needs a proof.
+        let complete = output.stdout.lines().all(is_known_line);
         return ParseResult::Degraded(
-            result,
+            result.complete_if(complete),
             vec!["npm install: structured parse failed, using regex".to_string()],
         );
     }
 
     // Tier 3: Passthrough
     ParseResult::Passthrough(combined.into_owned())
+}
+
+/// A line of an install that passed and that tells nothing to act on: the counts,
+/// the funding note and an audit without a finding. A warning and the text of an
+/// install script have other forms.
+static RE_QUIET_INSTALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:(?:added|removed|changed) \d+ packages?",
+        r"(?:,(?: and)? (?:added|removed|changed) \d+ packages?)*",
+        r"(?:,? and audited \d+ packages?)? in \S+|",
+        r"up to date(?:, audited \d+ packages?)? in \S+|",
+        r"\d+ packages? (?:is|are) looking for funding|",
+        r"\s+run `npm fund` for details|",
+        r"found 0 vulnerabilities)$",
+    ))
+    .expect("valid regex")
+});
+
+fn is_known_line(line: &str) -> bool {
+    line.trim().is_empty() || RE_QUIET_INSTALL.is_match(line.trim_end())
 }
 
 /// Extract a `usize` from a JSON object field, returning 0 on missing/invalid.
@@ -95,7 +118,9 @@ fn try_parse_install_json(stdout: &str) -> Option<PkgResult> {
         .map(|obj| obj.len())
         .unwrap_or(0);
 
-    Some(PkgResult::new(
+    const FIELDS: &[&str] = &["added", "removed", "changed", "audited", "funding", "audit"];
+    let complete = warnings == 0 && knows_fields(&value, FIELDS);
+    let result = PkgResult::new(
         "npm".to_string(),
         PkgOperation::Install {
             added,
@@ -105,7 +130,8 @@ fn try_parse_install_json(stdout: &str) -> Option<PkgResult> {
         },
         true,
         vec![],
-    ))
+    );
+    Some(result.complete_if(complete))
 }
 
 fn try_parse_install_regex(text: &str) -> Option<PkgResult> {

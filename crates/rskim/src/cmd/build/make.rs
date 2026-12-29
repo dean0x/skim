@@ -26,7 +26,7 @@ use regex::Regex;
 
 use super::{BuildParser, run_parsed_command};
 use crate::output::ParseResult;
-use crate::output::canonical::BuildResult;
+use crate::output::canonical::{BuildResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -102,6 +102,28 @@ static CMAKE_PROGRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\[\s*\d+%\] (?:Building|Linking|Scanning|Generating)").expect("valid regex")
 });
 
+/// A line of a build that tells nothing to act on: a folder change, a compiler or
+/// archiver command and a CMake progress line. A program that a recipe starts can
+/// print each other line.
+static BUILD_STEP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:make(?:\[\d+\])?: (?:Entering|Leaving) directory '.*'|",
+        r"(?:[\w./-]*/)?(?:[\w.-]+-)?(?:gcc|g\+\+|cc|c\+\+|clang|clang\+\+)",
+        r"(?: \S+)* -(?:c|o)(?: \S+)+|",
+        r"(?:ar|ranlib) [-\w]+(?: \S+)+|",
+        r"\[\s*\d+%\] (?:Building|Linking|Scanning|Generating|Built target) .*)$",
+    ))
+    .expect("valid regex")
+});
+
+/// Whether a run passed with build steps only and nothing on stderr.
+fn is_quiet_build(output: &CommandOutput) -> bool {
+    let is_step = |line: &str| line.trim().is_empty() || BUILD_STEP_RE.is_match(line.trim_end());
+    output.exit_code == Some(0)
+        && output.stderr.trim().is_empty()
+        && output.stdout.lines().all(is_step)
+}
+
 // ============================================================================
 // Three-tier parser
 // ============================================================================
@@ -123,7 +145,12 @@ fn parse_make(output: &CommandOutput) -> ParseResult<BuildResult> {
 
     // Tier 2: Noise stripping
     if let Some(result) = try_tier2_noise_strip(&combined, output.exit_code) {
-        return result;
+        // A quiet build has nothing that its summary does not say.
+        return if is_quiet_build(output) {
+            result.map(|_| BuildResult::new(true, 0, 0, None, vec![]).complete_if(true))
+        } else {
+            result
+        };
     }
 
     // Tier 3: Passthrough
