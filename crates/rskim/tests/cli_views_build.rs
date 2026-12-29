@@ -706,6 +706,27 @@ fn another_line_of_a_passed_eslint_text_stays() {
     assert_kept(&run, &report, "eslint 0 errors, 8 warnings", CAUSE);
 }
 
+const MYPY_SUCCESS: &str = "Success: no issues found in 5 source files\n";
+
+#[test]
+fn a_passed_mypy_run_is_one_line() {
+    let run = skim_on_pipe(&["mypy"], MYPY_SUCCESS);
+
+    assert_view(&run, "mypy OK 0 issues\n");
+}
+
+#[test]
+fn another_line_of_a_passed_mypy_run_stays() {
+    let few = format!("app.py:3: note: {CAUSE}\n{MYPY_SUCCESS}");
+    let many = format!("{}{MYPY_SUCCESS}", format!("{CAUSE}\n").repeat(11));
+
+    let few_run = skim_on_pipe(&["mypy"], &few);
+    let many_run = skim_on_pipe(&["mypy"], &many);
+
+    assert!(text(&few_run.stdout).contains(CAUSE), "{}", both(&few_run));
+    assert_eq!(text(&many_run.stdout), many);
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================
