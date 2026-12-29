@@ -66,6 +66,10 @@ static RE_RUFF_SOURCE: LazyLock<Regex> =
 static RE_RUFF_SECOND_PLACE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^ *::: (.+):(\d+):\d+$").unwrap());
 
+/// `  |      -  ^`: the mark of a second place, and then the mark of the finding.
+static RE_RUFF_BOTH_MARKS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ *\| +-+ +\^").unwrap());
+
 /// `  |     ^^ label`: the marks below the line of a finding.
 static RE_RUFF_MARKS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^ *\| +\^+(?: .*)?$").unwrap());
@@ -484,7 +488,7 @@ fn try_parse_text(text: &str) -> Option<LintResult> {
 /// ```
 ///
 /// Ruff gives the place of the first mark, also if that mark is only for a second place.
-/// Then the finding is in the line with the marks `^`.
+/// Then the finding is in the line with the marks `^`, and the view gives no column.
 #[derive(Default)]
 struct SourceLines {
     /// The number of the last source line.
@@ -519,6 +523,10 @@ impl SourceLines {
         }
         match (self.marks, self.row) {
             (Marks::None, _) if !line.contains('^') => self.marks = Marks::SecondPlace,
+            (Marks::None, _) if RE_RUFF_BOTH_MARKS.is_match(line) => {
+                finding.column = 0;
+                self.marks = Marks::Finding;
+            }
             (Marks::SecondPlace, Some(row)) if RE_RUFF_MARKS.is_match(line) => {
                 finding.issue.line = row;
                 finding.column = 0;
@@ -841,6 +849,25 @@ mod tests {
         for mark in ["|_____^", "- other"] {
             assert!(!is_proven(&text.replace("^ `g`", mark)), "{mark}");
         }
+    }
+
+    /// Recorded from ruff 0.15.6, which gives the place of the first mark. With
+    /// `--output-format concise` it gives `two.py:2:9`.
+    #[test]
+    fn a_finding_after_a_second_place_in_its_line_has_no_column() {
+        let text = "B033 [*] Sets should not contain duplicate item `1`\n --> two.py:2:6\n  |\n\
+                    1 | import os, os\n2 | s = {1, 1}\n  |      -  ^\n  |      |\n  \
+                    |      Previous occurrence here\n3 | print(s, os)\n  |\n\
+                    help: Remove duplicate item\n\nFound 1 error.\n";
+        let report = try_parse_text(text).unwrap();
+        assert!(report.is_complete());
+        assert!(report.as_ref().contains("\n 2 [*] Sets should"), "{report}");
+        // A mark without a second place before it proves the column.
+        let report = try_parse_text(&text.replace("-  ^", "^  -")).unwrap();
+        assert!(
+            report.as_ref().contains("\n 2:6 [*] Sets should"),
+            "{report}"
+        );
     }
 
     #[test]
