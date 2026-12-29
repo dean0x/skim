@@ -321,8 +321,8 @@ The same file-account check applies, with `out_of_scope` as a separate term. It 
   This covers names, holders and PATH `seeds`. The text view escapes C0, C1 and bidi controls; JSON does not.
 - Quote paths in root notices. Put the root notice on stderr and in JSON `notices`. Send notices to stderr after stdout flushes or reports a closed pipe, except for unread macro notices on a hit.
 - Count unread Rust macro blocks with the whole queried name during the verified parse read. Edge caps do not discard counts from parse tasks that ran.
-- On a hit, send the unread count to stderr before stdout. On a miss, add it to the miss notice. Keep the coverage verdict and exit code.
-- In JSON, add `query.macro_blocks_not_read` only for a nonzero count. A path gives `from` and `to` counts in this field. Impact by file and cycles do not count blocks.
+- For a name or endpoint count, on a hit, send it to stderr before stdout. On a miss, add it to the miss notice. Keep the coverage verdict and exit code.
+- In JSON, add `query.macro_blocks_not_read` only for a nonzero count. A path gives `from` and `to` counts in this field. Impact by file counts all unread blocks of the file from the seed scan; its notice goes before stdout on a hit and on a miss. Cycles does not count blocks.
 - Errors use the `skim graph: ` prefix. If Skim cannot start the query, `--json` also gives an `error` object.
   Use `UsageError::message()`. Use `write_line_to_stderr` for best-effort diagnostics, also for `skim graph [debug]: ` lines.
 
