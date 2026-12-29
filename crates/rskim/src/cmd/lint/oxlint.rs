@@ -15,12 +15,13 @@ use serde_json::Value;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
 use super::{
-    UNKNOWN_RULE, combine_stdout_stderr, group_issues, has_error, known_report, of_the_run,
-    report_with_list,
+    UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, known_report, of_a_run,
+    of_the_run, report_with_list,
 };
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
@@ -67,10 +68,16 @@ fn prepare_args(cmd_args: &mut Vec<String>) {
 
 /// Three-tier parse function for oxlint output.
 pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
-    if let Some(result) =
-        try_parse_json(&output.stdout).or_else(|| try_parse_report(&output.stdout))
-    {
+    if let Some(result) = try_parse_json(&output.stdout) {
+        return ParseResult::Full(of_a_run(result, output.exit_code));
+    }
+    if let Some(result) = try_parse_report(&output.stdout) {
         return ParseResult::Full(of_the_run(result, output.exit_code));
+    }
+    if matches!(output.exit_code, None | Some(0))
+        && let Some(result) = clean_text(&output.stdout)
+    {
+        return ParseResult::Full(result);
     }
 
     let combined = combine_stdout_stderr(output);
@@ -95,6 +102,37 @@ const DIAGNOSTIC_FIELDS: &[&str] = &[
 /// exit code is 1. With `--no-error-on-unmatched-pattern`, and in oxlint 1.0 and 1.30, only
 /// the report says it, and the exit code is 0.
 const NO_FILES_FOUND: &str = "No files found to lint. Please check your paths and ignore patterns.";
+
+/// The two lines of the text of a clean run. A run on no file has another form.
+static RE_OXLINT_CLEAN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Found 0 warnings and 0 errors\.$").expect("valid regex"));
+
+static RE_OXLINT_FINISHED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^Finished in [\d.]+\p{L}{1,2} on [1-9]\d* files?(?: with \d+ rules)? ",
+        r"using \d+ threads\.$",
+    ))
+    .expect("valid regex")
+});
+
+/// The view of the plain text of a run without a finding: the line that says so,
+/// and each line without a known form, up to the bound of [`lines_of_view`].
+fn clean_text(stdout: &str) -> Option<LintResult> {
+    let mut clean = false;
+    let other = lines_of_view(stdout.lines(), |line| {
+        if RE_OXLINT_CLEAN.is_match(line) {
+            clean = true;
+        } else if !RE_OXLINT_FINISHED.is_match(line) {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    let report = group_report("oxlint", vec![], true);
+    clean.then(|| match other.is_empty() {
+        true => report,
+        false => report.with_note(other.join("\n")),
+    })
+}
 
 /// Tier 1: read the JSON report of oxlint 1, or `None` if a part of it is not known.
 ///
@@ -227,8 +265,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
 
     let reads_all = arr
         .iter()
-        .all(|file| knows_fields(file, super::eslint::FILE_FIELDS))
-        && has_error(&issues);
+        .all(|file| knows_fields(file, super::eslint::FILE_FIELDS));
     let report = report_with_list("oxlint", issues, &entries, "/column", reads_all);
     Some(report)
 }

@@ -826,6 +826,25 @@ fn a_warning_of_a_passed_black_check_stays() {
     assert_raw(&many_run, "", &many);
 }
 
+#[test]
+fn a_passed_oxlint_and_biome_text_is_one_line() {
+    let oxlint = "Found 0 warnings and 0 errors.\nFinished in 3ms on 3 files with 93 rules using 8 threads.\n";
+    let biome = "Checked 3 files in 4ms. No fixes applied.\n";
+
+    for (tool, clean) in [("oxlint", oxlint), ("biome", biome)] {
+        let few = format!("{CAUSE}\n{clean}");
+        let many = format!("{}{clean}", format!("{CAUSE}\n").repeat(11));
+
+        let run = skim_on_pipe(&[tool], clean);
+        let few_run = skim_on_pipe(&[tool], &few);
+        let many_run = skim_on_pipe(&[tool], &many);
+
+        assert_view(&run, &format!("{tool} OK 0 issues\n"));
+        assert!(text(&few_run.stdout).contains(CAUSE), "{}", both(&few_run));
+        assert_eq!(text(&many_run.stdout), many);
+    }
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================

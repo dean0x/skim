@@ -569,12 +569,15 @@ fn piped_biome_text_that_is_not_whole_shows_as_it_is() {
     );
     let not_shown = not_shown.replace("Found 4 warnings.", "Found 9 warnings.");
     let first_line: String = BIOME_WARNINGS.split_inclusive('\n').take(1).collect();
-    let clean = "Checked 1 file in 1931µs. No fixes applied.\n";
-    for text in [&not_shown, &first_line, clean] {
+    for text in [&not_shown, &first_line] {
         piped_biome("check", text)
             .success()
             .stdout(text.to_string());
     }
+    // This line says that biome checked a file and found nothing.
+    piped_biome("check", "Checked 1 file in 1931µs. No fixes applied.\n")
+        .success()
+        .stdout("biome OK 0 issues\n");
 }
 
 /// The JSON report has the same facts: an error is a failed run.
