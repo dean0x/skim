@@ -9,9 +9,12 @@
 //! is exactly the lines `git show` would show for that range.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 
 use rskim_core::{AstWalkConfig, DeclScan, Declaration, Language};
+
+use crate::cmd::is_partial_identifier;
 
 /// Most names a not-found message lists.
 pub(crate) const MAX_NEAREST_NAMES: usize = 10;
@@ -125,6 +128,30 @@ pub(crate) fn select<'a>(decls: &'a [Declaration], query: &str) -> Vec<&'a Decla
         .collect()
 }
 
+/// Count each opaque block whose original text contains the queried name.
+/// A qualifier cannot be checked without declarations, so test only the name.
+/// Use the same identifier boundaries as search and count each block once.
+pub(crate) fn unread_macro_blocks_with_name(
+    source: &str,
+    unread: &[Range<usize>],
+    query: &str,
+) -> usize {
+    let name = split_qualified(query).map_or(query, |(_, name)| name);
+    if name.is_empty() {
+        return 0;
+    }
+    unread
+        .iter()
+        .filter_map(|range| source.get(range.clone()))
+        .filter(|block| {
+            block.lines().any(|line| {
+                line.match_indices(name)
+                    .any(|(start, _)| !is_partial_identifier(line, &(start..start + name.len())))
+            })
+        })
+        .count()
+}
+
 /// The error for a query that selected nothing.
 ///
 /// When the walk stopped at a cap, a missing name may lie past it, so the
@@ -139,7 +166,13 @@ pub(crate) fn not_found(
     query: &str,
     scan: &DeclScan,
     language: Language,
+    unread: usize,
 ) -> SymbolError {
+    let unread_note = match unread {
+        0 => String::new(),
+        1 => "; 1 macro block not read".to_string(),
+        count => format!("; {count} macro blocks not read"),
+    };
     let markdown = language == Language::Markdown;
     if scan.truncated {
         if markdown {
@@ -150,7 +183,7 @@ pub(crate) fn not_found(
         }
         return SymbolError::NotFound(format!(
             "no declaration named {query:?} in {path:?}: the declaration walk stopped at its \
-             syntax-node or depth cap ({} nodes, depth {}), so the name may lie beyond it",
+             syntax-node or depth cap ({} nodes, depth {}), so the name may lie beyond it{unread_note}",
             AstWalkConfig::DEFAULT_MAX_NODES,
             AstWalkConfig::DEFAULT_MAX_DEPTH
         ));
@@ -199,7 +232,7 @@ pub(crate) fn not_found(
         ("declaration", "declarations")
     };
     SymbolError::NotFound(format!(
-        "no {noun} named {query:?} in {path:?}; {plural}: {}",
+        "no {noun} named {query:?} in {path:?}; {plural}: {}{unread_note}",
         listed.join(", ")
     ))
 }
@@ -776,7 +809,7 @@ fn f() {} fn f() {
     #[test]
     fn not_found_lists_declaration_names_quoted() {
         let scan = scan(RUST, Language::Rust);
-        let error = not_found(Path::new("lib.rs"), "missing", &scan, Language::Rust);
+        let error = not_found(Path::new("lib.rs"), "missing", &scan, Language::Rust, 0);
 
         assert_eq!(error.exit_code(), 1);
         assert_eq!(
@@ -791,7 +824,7 @@ fn f() {} fn f() {
         let source: String = (0..14).map(|i| format!("fn f{i:02}() {{}}\n")).collect();
         let source = format!("{source}fn the_RUN_loop() {{}}\n");
         let scan = scan(&source, Language::Rust);
-        let error = not_found(Path::new("a.rs"), "run", &scan, Language::Rust);
+        let error = not_found(Path::new("a.rs"), "run", &scan, Language::Rust, 0);
 
         let text = message(error);
         let listed = text.split("declarations: ").nth(1).unwrap();
@@ -818,7 +851,13 @@ fn f() {} fn f() {
             }],
             truncated: false,
         };
-        let text = message(not_found(Path::new("a.rs"), "x\ny", &scan, Language::Rust));
+        let text = message(not_found(
+            Path::new("a.rs"),
+            "x\ny",
+            &scan,
+            Language::Rust,
+            0,
+        ));
 
         assert!(
             !text.contains('\u{1b}'),
@@ -835,7 +874,7 @@ fn f() {} fn f() {
             decls: Vec::new(),
             truncated: true,
         };
-        let error = not_found(Path::new("big.rs"), "late", &scan, Language::Rust);
+        let error = not_found(Path::new("big.rs"), "late", &scan, Language::Rust, 0);
 
         assert_eq!(error.exit_code(), 1);
         assert_eq!(

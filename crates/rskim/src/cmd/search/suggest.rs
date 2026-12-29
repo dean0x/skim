@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use super::args::{
-    QueryFlags, QueryShape, SearchAction, SwitchFlag, ValueFlag, parse_flags, query_shape,
+    QueryFlags, QueryShape, SearchAction, SwitchFlag, ValueFlag, WordRule, parse_flags, query_shape,
 };
 use super::filter::PathFilter;
 use super::gitdir::{RootRules, SEARCH_ROOT_WORDS, resolve_scan_root};
@@ -236,8 +236,14 @@ impl CommandLine {
     fn shape(&self) -> Option<QueryShape> {
         let explicit =
             self.has(Kind::Switch(SwitchFlag::Fixed)) || self.has(Kind::Switch(SwitchFlag::Regex));
+        let rule = WordRule::for_flags(
+            self.has(Kind::Switch(SwitchFlag::IgnoreCase))
+                || self.has(Kind::Switch(SwitchFlag::SmartCase)),
+            self.has(Kind::Switch(SwitchFlag::Word)),
+            self.has(Kind::Switch(SwitchFlag::Def)),
+        );
         let pattern = self.parts.iter().find(|p| p.kind == Kind::Pattern)?;
-        query_shape(&pattern.text, explicit).ok()
+        query_shape(&pattern.text, explicit, rule).ok()
     }
 
     /// Add the budget before the pattern or its end-of-flags marker.

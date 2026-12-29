@@ -40,6 +40,212 @@ fn a_thread_limit_of_the_user_bounds_the_pool_and_keeps_the_answer() {
 }
 
 #[test]
+fn graph_uses_rust_macro_items_and_preserves_qualified_macro_calls() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "lib.rs",
+        "cfg_rt! {\n    crate::m::cfg_rt! {\n        crate::m::cfg_rt! { fn hidden() {} }\n        fn target() {}\n    }\n    fn outer_item() {}\n}\nfn caller() { target(); }\n",
+    );
+
+    for (op, field) in [("callers", "def_line"), ("impact", "definition")] {
+        let macros = repo.graph(&[op, "cfg_rt", "--json"]).json(0);
+        let sites = macros["edges"].as_array().unwrap();
+        assert_eq!(sites.len(), 3);
+        for (index, site) in sites.iter().enumerate() {
+            assert_eq!(site["namespace"], "macro");
+            assert_eq!(site["line"], index + 1);
+        }
+        let target = repo.graph(&[op, "target", "--json"]).json(0);
+        assert_eq!(target["query"]["definitions"], 1);
+        assert_eq!(target["edges"][0][field], 4);
+    }
+    let path = repo.graph(&["path", "caller", "target", "--json"]).json(0);
+    assert_eq!(path["chain"][0]["def_line"], 4);
+    let file = repo.graph(&["impact", "./lib.rs", "--json"]).json(1);
+    assert_eq!(file["seeds"], json!(["caller", "outer_item", "target"]));
+}
+
+#[test]
+fn graph_misses_report_exact_unread_macro_counts_for_each_query_name() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "bad! { \"target target\" => other }\nbad! { \"target\" => other }\nbad! { \"start\" => other }\n",
+    );
+    repo.write(
+        "b.rs",
+        "bad! { \"target\" => other }\nbad! { \"target_extra Target étarget $target\" => other }\n",
+    );
+    let count = "3 macro blocks in 2 files not read";
+    let cases: [(&[&str], String, Value); 3] = [
+        (
+            &["callers", "target"],
+            format!("no call of \"target\" in 2 parsed files (0 definitions); {count}"),
+            json!(3),
+        ),
+        (
+            &["impact", "target"],
+            format!("no use of \"target\" in 2 parsed files (0 definitions); {count}"),
+            json!(3),
+        ),
+        (
+            &["path", "start", "target"],
+            format!(
+                "no chain from \"start\" to \"target\" within 3 hops in 2 parsed files (0 definitions and 0 definitions); \"start\": 1 macro block in 1 file not read; \"target\": {count}"
+            ),
+            json!({"from": 1, "to": 3}),
+        ),
+    ];
+    for (args, note, counts) in cases {
+        let text = repo.graph(args);
+        assert_eq!(text.code, 1, "{text:?}");
+        assert_eq!(text.stdout, "complete: true\n");
+        assert_eq!(text.stderr, format!("skim graph: {note}\n"));
+
+        let json_args = args.iter().copied().chain(["--json"]).collect::<Vec<_>>();
+        let value = repo.graph(&json_args).json(1);
+        assert_eq!(value["complete"], true);
+        assert_eq!(value["query"]["macro_blocks_not_read"], counts);
+        assert_eq!(value["notices"], json!([note]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_hit_notices_report_unread_macros_before_the_text_answer() {
+    use std::io::Read as _;
+
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "fn target() {}\nfn start() { target(); }\nbad! { target => start }\n",
+    );
+    let target = "skim graph: \"target\": 1 macro block in 1 file not read\n";
+    let path = format!("skim graph: \"start\": 1 macro block in 1 file not read\n{target}");
+    let cases: [(&[&str], &str, Value); 3] = [
+        (&["callers", "target"], target, json!(1)),
+        (&["impact", "target"], target, json!(1)),
+        (
+            &["path", "start", "target"],
+            &path,
+            json!({"from":1, "to":1}),
+        ),
+    ];
+    for (args, notice, count) in cases {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut child = repo
+            .std_graph_command(args)
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
+            .spawn()
+            .unwrap();
+        let mut merged = String::new();
+        reader.take(64 * 1024).read_to_string(&mut merged).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        assert!(merged.starts_with(notice), "{merged}");
+        assert_eq!(merged.matches("not read").count(), args.len() - 1);
+        assert!(merged.ends_with("complete: true\n"), "{merged}");
+
+        let json_args = args.iter().copied().chain(["--json"]).collect::<Vec<_>>();
+        let value = repo.graph(&json_args).json(0);
+        assert_eq!(value["complete"], true);
+        assert_eq!(value["query"]["macro_blocks_not_read"], count);
+        let notices = notice
+            .lines()
+            .map(|line| line.strip_prefix("skim graph: ").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(value["notices"], json!(notices));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_file_impact_reports_the_unread_macro_blocks_of_that_file() {
+    use std::io::Read as _;
+
+    let unread = "bitflags! { pub struct Flags: u32 { const ALPHA = 1; } }\n";
+    let other = "fn other() {}\n";
+    let user = "use crate::flags::Flags;\nfn run() { other(); }\n";
+    let one = "flags.rs: 1 macro block not read; its items are not seeds";
+    let two = "flags.rs: 2 macro blocks not read; their items are not seeds";
+    let empty = "0 top-level declarations in flags.rs";
+    let cases: [(String, i32, Value, Value, &[&str]); 4] = [
+        (unread.into(), 1, json!([]), json!(1), &[one, empty]),
+        (
+            format!("{unread}{other}"),
+            0,
+            json!(["other"]),
+            json!(1),
+            &[one],
+        ),
+        (
+            format!("{unread}{unread}{other}"),
+            0,
+            json!(["other"]),
+            json!(2),
+            &[two],
+        ),
+        (
+            format!("cfg_rt! {{ pub struct Flags; }}\n{other}"),
+            0,
+            json!(["Flags", "other"]),
+            Value::Null,
+            &[],
+        ),
+    ];
+    for (source, code, seeds, count, notes) in cases {
+        let repo = SearchRepo::new();
+        repo.write("flags.rs", &source);
+        repo.write("user.rs", user);
+        let args = ["impact", "flags.rs"];
+        let stderr: String = notes.iter().map(|n| format!("skim graph: {n}\n")).collect();
+        let text = repo.graph(&args);
+        assert_eq!(text.code, code, "{text:?}");
+        assert_eq!(text.stderr, stderr, "{source}");
+        assert!(text.stdout.ends_with("complete: true\n"), "{text:?}");
+        assert!(!text.stdout.contains("not read"), "{text:?}");
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut child = repo
+            .std_graph_command(&args)
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
+            .spawn()
+            .unwrap();
+        let mut merged = String::new();
+        reader.take(64 * 1024).read_to_string(&mut merged).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(code));
+        if !count.is_null() {
+            assert!(
+                merged.starts_with(&format!("skim graph: {}\n", notes[0])),
+                "{merged}"
+            );
+        }
+
+        let value = repo.graph(&["impact", "flags.rs", "--json"]).json(code);
+        assert_eq!(value["seeds"], seeds);
+        assert_eq!(value["query"]["macro_blocks_not_read"], count);
+        assert_eq!(value["query"]["seed_scan"], "verified");
+        assert_eq!(value["complete"], true);
+        assert_eq!(value["notices"], json!(notes));
+    }
+}
+
+#[test]
+fn graph_file_impact_quotes_the_path_in_the_unread_macro_notice() {
+    // A PATH argument can hold a bidi control, which would reorder the notice.
+    let name = "a\u{202e}b.rs";
+    let repo = SearchRepo::new();
+    repo.write(name, "bad! { target => other }\n");
+    let text = repo.graph(&["impact", name]);
+    assert_eq!(text.code, 1, "{text:?}");
+    let notice = text.stderr.lines().next().unwrap();
+    assert!(notice.starts_with("skim graph: \"a"), "{text:?}");
+    assert!(notice.contains("1 macro block not read"), "{text:?}");
+    assert!(!text.stderr.contains('\u{202e}'), "{text:?}");
+}
+
+#[test]
 fn walk_reports_match_the_bytes_from_before_the_report_split() {
     let repo = SearchRepo::new();
     repo.write("target.rs", "pub fn target() {}\n");

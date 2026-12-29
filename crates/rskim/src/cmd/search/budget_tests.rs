@@ -27,6 +27,9 @@ fn site(path: &str, first: u32, last: u32, text: &str) -> DefinitionSite {
 
 fn scan(lines: &[&str]) -> ScanOutput {
     let mut scan = ScanOutput {
+        link_only: Vec::new(),
+        counted_words: false,
+        counted_unread_blocks: false,
         budget_definitions: Default::default(),
         files: Vec::new(),
         searched_files: 1,
@@ -41,18 +44,26 @@ fn scan(lines: &[&str]) -> ScanOutput {
         prior: FilePrior::Source,
         lines: lines.len() as u32,
         word_lines: vec![lines.len() as u32; 2],
+        exact: None,
+        protected_defs: Vec::new(),
+        counted_view: false,
+        uncounted_defs: Vec::new(),
+        ignored_only: Vec::new(),
         name_hit: false,
         unlabelled: None,
+        markdown_sections_not_shown: false,
         roles: Default::default(),
         assigned_calls: 0,
         call_shape_counts: Default::default(),
         links: Default::default(),
         best_declaration: None,
         best_name: None,
+        added_place: None,
         unmatched_name_line: None,
         rank_name_words: 0,
         defs: Vec::new(),
         def_declarations: 0,
+        macro_blocks_not_read: 0,
         def_body: None,
         records: Vec::new(),
         context: Vec::new(),
@@ -65,6 +76,7 @@ fn scan(lines: &[&str]) -> ScanOutput {
             role: Role::Call,
             holder: None,
             def_lines: None,
+            def_macro: None,
             call_def: None,
             call_shapes: Default::default(),
             text: (*text).into(),
@@ -203,6 +215,40 @@ fn a_cut_word_view_keeps_each_file_block_whole() {
         kept_counts.is_superset(&[0, 1, 2].into()),
         "{kept_counts:?}"
     );
+}
+
+#[test]
+fn markdown_section_notes_follow_the_kept_word_file_blocks() {
+    let q = query(true);
+    let mut scan = scan(&["north lamp"]);
+    let big = format!("north lamp {}", "x".repeat(600));
+    let mut markdown = self::scan(&[&big]).files.remove(0);
+    markdown.path = "guide.md".into();
+    markdown.prior = FilePrior::Docs;
+    markdown.markdown_sections_not_shown = true;
+    scan.files.insert(0, markdown);
+    let report = report(&q, &scan, false);
+    let note = "skim search: 1 Markdown file has too many headings or headings that share a line; its sections are not shown";
+    let full = Fake::default().run(&report, usize::MAX, true);
+    assert!(full.stdout.contains("guide.md:1:"), "{}", full.stdout);
+    assert_eq!(full.stderr, [note]);
+    for ready in [true, false] {
+        let kept = Fake::default().run(&report, 400, ready);
+        assert!(kept.stdout.contains("src.rs:1:"), "{}", kept.stdout);
+        assert!(!kept.stdout.contains("guide.md:1:"), "{}", kept.stdout);
+        assert!(
+            !kept.stderr.iter().any(|line| line == note),
+            "{:?}",
+            kept.stderr
+        );
+        let marker = Fake::default().run(&report, 1, ready);
+        assert!(!marker.stdout.contains("guide.md:1:"), "{}", marker.stdout);
+        assert!(
+            !marker.stderr.iter().any(|line| line == note),
+            "{:?}",
+            marker.stderr
+        );
+    }
 }
 
 #[test]

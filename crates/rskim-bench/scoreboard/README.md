@@ -31,7 +31,7 @@ text universe), or the answer is frozen in the golden file from a hand read.
 
 | Class | Checks | Rule |
 |---|---|---|
-| **HARD** (per query) | `lexical.recall`, `lexical.precision` (skim's full list = the oracle's files that hold every word of the query) · `lexical.silent_fn` (a ground-truth file is missing) · `pagination.complete` / `.disjoint` / `.ordered` / `.has_more_honest` · `order.prefix_consistent` · `order.score_monotone` · `results.unique_paths` (no path twice in one list: the full list, a `--limit` list, or one page) · the frozen-answer checks `refs.recall`, `refs.calls_recall`, `refs.call_holder`, `clash.defs_complete`, `clash.def_count`, `clash.calls_recall`, `clash.split_right`, `lexical.recall_tracked`, `universe.accounted`, `ident.def_first`, `concept.first_right_top5`, `stakes.lines`, `stakes.files`, `stakes.counts`, `stakes.exit`, `lookup.def_text` ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)) | Tolerance 0. A failure passes only if it is ledgered (XFAIL). |
+| **HARD** (per query) | `lexical.recall`, `lexical.precision` (skim's full list = the oracle's files that hold every counted word of the query, under [the word rule](#the-word-rule)) · `lexical.silent_fn` (a ground-truth file is missing) · `pagination.complete` / `.disjoint` / `.ordered` / `.has_more_honest` · `order.prefix_consistent` · `order.score_monotone` · `results.unique_paths` (no path twice in one list: the full list, a `--limit` list, or one page) · the frozen-answer checks `refs.recall`, `refs.calls_recall`, `refs.call_holder`, `clash.defs_complete`, `clash.def_count`, `clash.calls_recall`, `clash.split_right`, `lexical.recall_tracked`, `universe.accounted`, `ident.def_first`, `concept.first_right_top5`, `stakes.lines`, `stakes.files`, `stakes.counts`, `stakes.exit`, `lookup.def_text` ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)) | Tolerance 0. A failure passes only if it is ledgered (XFAIL). |
 | **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10`, `concept.first_right_mrr`, `concept.def_in_answer`, `concept.def_graded`, `tokens.def_two_call_median`, `concept.def_body_complete`, `tokens.def_budget_median` ([Concept definitions](#concept-definitions)) · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
 
@@ -83,12 +83,28 @@ A changed golden file, corpus pin, or HARD outcome (for example `xfail -> pass`)
 downgrade (`pass -> xfail`, or a blessed check, entry or corpus that no longer runs) is blessed like a RATCHET
 regression: only with `--accept-regression "<reason>"`.
 
+### The word rule
+
+The oracle reads the query of a `[[lexical]]`, `[[concept]]`, `[[ident]]`, `[[pagination]]` or `[[prefix]]` entry as
+`skim search` reads it with no case, boundary or pattern flag. `oracle.rs` (`LexicalQuery`) has its own copy of the
+rule.
+
+- ASCII whitespace separates the typed words.
+- One word is exact: the case matters. A word that is typed two times in the same case is one word.
+- A list ignores case. Words that differ only in ASCII case are one counted word. The 60 `COMMON_WORDS` (such as `the`
+  and `where`) do not count, unless fewer than two words would remain. A list has at most 16 counted words.
+- A file is in the ground truth when it holds every counted word.
+
+The `occurrence-count` baseline counts the same words under the same case rule.
+
 ### What it does not cover yet
 
 Manual adversarial dog-food (SEARCH-ADR-007) is still required for these:
 
 - The text layout of the labelled view and the word view (`def` lines, section headers, the `other:` line, notices).
   The checks read the JSON envelope, the `-l` and `-c` output and the exit code.
+- The `words` and `ignored_words` lists of a word answer. The file sets of the `lexical.*` checks show a difference in
+  the word rule.
 - Role precision outside the frozen names. `refs.call_precision` covers the names in `[[refs]]` entries only, and
   `roles.precision.<lang>` covers the names of `[[refs]]` and `[[clash]]` entries only.
 - Call assignment outside the frozen clash entries. `clash.split_right` checks assignment precision; `clash.split_assigned` counts assigned frozen calls.
@@ -216,7 +232,7 @@ relevant = '(?i)hook[_\s-]*watchdog'
 # optional: the one right definition, read by hand at the pin
 # def = { name = "HookWatchdog", path = "crates/rskim/src/watchdog.rs", line = 12, first_line = 11, end_line = 20 }
 
-[[lexical]]    # recall/precision edge case: every word of `query` must occur as a case-sensitive substring
+[[lexical]]    # recall/precision edge case: every counted word of `query` must occur as a substring (the word rule)
 id = "skim-X09"
 query = "-D warnings"
 category = "punct"            # substr | short | punct | case | lang | zero-hit
@@ -243,6 +259,7 @@ Golden integrity runs before any query, and a violation is exit 2, never a gate 
 - each `def.line` contains the query at the pinned commit;
 - regexes compile;
 - ids are unique, `zero-hit` entries have no ground truth, and pagination fits its bound;
+- in a multi-word `[[pagination]]` entry, at least 3 files hold each typed word in the case as typed;
 - the frozen-answer tables hold their rules ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)):
   a `[[refs]]` site set that differs from the whole-word line set at the pin or has no `call` site, a `[[clash]]`
   with fewer than 2 definitions or no calls, a `first` path outside the universe, a `[[stakes]]` exit code that

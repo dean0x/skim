@@ -54,6 +54,7 @@ enum ImpactScope<'a> {
         path: &'a std::path::Path,
         file: build::TargetFile,
         loss: seeds::SeedLoss,
+        unread_macros: usize,
     },
 }
 
@@ -86,10 +87,16 @@ impl<'a> Impact<'a> {
             stamp: scan.stamp,
             family,
         };
+        let unread_macros = scan.unread_macros;
         let (seeds, loss) = scan.select();
         Ok(Self {
             seeds,
-            scope: ImpactScope::Path { path, file, loss },
+            scope: ImpactScope::Path {
+                path,
+                file,
+                loss,
+                unread_macros,
+            },
         })
     }
 
@@ -198,10 +205,16 @@ fn execute(
         Query::Impact(flags, impact) => {
             let (target, loss) = match impact.scope {
                 ImpactScope::Name(name) => (render::ImpactTarget::Name(name), None),
-                ImpactScope::Path { path, file, loss } => (
+                ImpactScope::Path {
+                    path,
+                    file,
+                    loss,
+                    unread_macros,
+                } => (
                     render::ImpactTarget::Path {
                         path,
                         seed_bytes: file.stamp.len,
+                        unread_macros,
                     },
                     Some(loss),
                 ),
@@ -257,12 +270,15 @@ fn execute(
     Ok(write_report(&report, &source, timer))
 }
 
-/// Publish notices after stdout and use the same exit codes for every payload.
+/// Publish unread-block notices before stdout. Other notices follow stdout.
 fn write_report(
     report: &render::Report<'_>,
     source: &read::GraphSource,
     timer: Option<Instant>,
 ) -> ExitCode {
+    for notice in report.pre_content_notices() {
+        let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
+    }
     let mut reader = read::UsageRead::new(|index| source.read(index));
     let mut notices = Vec::new();
     let result = write_generated_stdout(|out| {

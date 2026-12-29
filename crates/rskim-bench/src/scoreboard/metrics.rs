@@ -2686,6 +2686,9 @@ fn measure_ident(
 ) -> anyhow::Result<IdentSample> {
     let query = q.query.as_str();
     let gt = gt.context("an ident entry has no ground truth")?;
+    let oracle = q
+        .lexical_oracle()
+        .context("an ident entry has no word query")?;
     let rows = &obs.full.rows;
     let position = rows.iter().position(|r| r.path == def.path);
     let def_row = position.map(|i| &rows[i]);
@@ -2697,7 +2700,7 @@ fn measure_ident(
         rank: position.map(|i| i as u64 + 1),
         rank_baseline_alpha: rank_in(&baseline_alphabetical(gt), &def.path),
         rank_baseline_count: rank_in(
-            &baseline_occurrence_count(gt, query, |p| text.text(p)),
+            &baseline_occurrence_count(gt, oracle, |p| text.text(p)),
             &def.path,
         ),
         anchor_eq_def: def_row.is_some_and(|r| r.line == Some(def.line)),
@@ -2758,7 +2761,10 @@ fn measure_concept(
     let ranked = paths(&obs.full.rows);
     let alpha = baseline_alphabetical(gt);
     let alpha: Vec<&str> = alpha.iter().map(String::as_str).collect();
-    let count = baseline_occurrence_count(gt, query, |p| text.text(p));
+    let oracle = q
+        .lexical_oracle()
+        .context("a concept entry has no word query")?;
+    let count = baseline_occurrence_count(gt, oracle, |p| text.text(p));
     let count: Vec<&str> = count.iter().map(String::as_str).collect();
     let (stdout, text_bytes) = text_bytes(obs)?;
     let first_relevant = ranked.iter().copied().find(|p| is_relevant(p));

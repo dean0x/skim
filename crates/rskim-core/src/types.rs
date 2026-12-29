@@ -3,7 +3,9 @@
 //! ARCHITECTURE: This module defines ALL types used across the library.
 //! Design principle: Type-first development with explicit error handling.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -1244,6 +1246,17 @@ pub(crate) fn grammar_extension(path: &Path) -> &str {
         .unwrap_or_default()
 }
 
+/// Start of the tree-sitter log line for the start of error recovery. Another
+/// tree-sitter version can change it; a test of the stop then fails.
+const ERROR_RECOVERY_LOG: &str = "resume version";
+
+/// [`Parser::parse_clean`] watches the log for `WATCHED_CHECKS` progress checks
+/// after each `PLAIN_CHECKS` without it. One check is 100 parse steps. The log
+/// makes a parse much slower, so it is on for a small part only. An error that
+/// makes a parse slow comes back many times, so a short look finds it.
+const PLAIN_CHECKS: usize = 32;
+const WATCHED_CHECKS: usize = 1;
+
 /// Wrapper around tree-sitter Parser with language context
 ///
 /// ARCHITECTURE: Parser is injected, not global.
@@ -1251,6 +1264,10 @@ pub(crate) fn grammar_extension(path: &Path) -> &str {
 pub struct Parser {
     language: Language,
     tree_sitter_parser: tree_sitter::Parser,
+    /// Parses that stopped early. A stop and a full parse with an error give
+    /// the same result to a caller, so a test counts the stops.
+    #[cfg(test)]
+    pub(crate) stopped_parses: usize,
 }
 
 impl Parser {
@@ -1313,6 +1330,8 @@ impl Parser {
         Ok(Self {
             language,
             tree_sitter_parser: parser,
+            #[cfg(test)]
+            stopped_parses: 0,
         })
     }
 
@@ -1329,10 +1348,23 @@ impl Parser {
     /// Returns `SkimError::ParseError` if parsing fails.
     /// Returns `SkimError::ComplexityLimit` at the Markdown nesting limit.
     pub fn parse(&mut self, source: &str) -> Result<tree_sitter::Tree> {
+        self.parse_from(source, None)
+    }
+
+    /// As [`Parser::parse`], and take the unchanged parts from `old_tree`, the
+    /// tree of an earlier text. The caller must first give each change between
+    /// the two texts to `old_tree` with `Tree::edit`.
+    pub(crate) fn parse_from(
+        &mut self,
+        source: &str,
+        old_tree: Option<&tree_sitter::Tree>,
+    ) -> Result<tree_sitter::Tree> {
         self.check_limits(source)?;
-        self.tree_sitter_parser.parse(source, None).ok_or_else(|| {
-            SkimError::ParseError(format!("Failed to parse {} source", self.language.name()))
-        })
+        self.tree_sitter_parser
+            .parse(source, old_tree)
+            .ok_or_else(|| {
+                SkimError::ParseError(format!("Failed to parse {} source", self.language.name()))
+            })
     }
 
     /// Parse source code into AST, stopping once `limit` has passed.
@@ -1361,30 +1393,109 @@ impl Parser {
         // The callback returns true to stop the parse (tree-sitter 0.25
         // `ParseOptions::progress_callback`; the C API cancels the parse when
         // the callback returns true).
-        let mut stop_when_past_limit = |_: &tree_sitter::ParseState| {
+        let stop_when_past_limit = |_: &tree_sitter::ParseState| {
             stopped = start.elapsed() >= limit;
             stopped
         };
-        let options = tree_sitter::ParseOptions::new().progress_callback(&mut stop_when_past_limit);
+        let tree = self.parse_until(source, stop_when_past_limit);
+
+        if tree.is_none() && !stopped {
+            return Err(SkimError::ParseError(format!(
+                "Failed to parse {} source",
+                self.language.name()
+            )));
+        }
+        Ok(tree)
+    }
+
+    /// Parse `source`, and stop soon after a syntax error. A stop needs no
+    /// clock, so the same source always gives the same answer. `None`: no full
+    /// tree. A tree can still hold an error, for example one near its end.
+    ///
+    /// A source with no error is never stopped. Its parse pauses to set or
+    /// remove the log, and goes on from there.
+    pub(crate) fn parse_clean(&mut self, source: &str) -> Option<tree_sitter::Tree> {
+        self.check_limits(source).ok()?;
+        let error = Rc::new(Cell::new(false));
+        let mut tree = None;
+        // Each part does at least 100 parse steps, so a clean parse needs far
+        // fewer parts than the source has bytes.
+        for part in 0..source.len().saturating_add(2) {
+            let watched = part % 2 == 1;
+            let mut left = if watched {
+                // `ParseState::has_error` stays false while one of several
+                // readings of the text has no error, and that can be all of a
+                // long parse. The log line comes when no reading is left
+                // without one.
+                let seen = Rc::clone(&error);
+                self.tree_sitter_parser
+                    .set_logger(Some(Box::new(move |_, message| {
+                        if message.starts_with(ERROR_RECOVERY_LOG) {
+                            seen.set(true);
+                        }
+                    })));
+                WATCHED_CHECKS
+            } else {
+                PLAIN_CHECKS
+            };
+            tree = self.parse_part(source, |state| {
+                if state.has_error() {
+                    error.set(true);
+                }
+                left = left.saturating_sub(1);
+                error.get() || left == 0
+            });
+            self.tree_sitter_parser.set_logger(None);
+            // With checks left, the parse did not pause: it ended.
+            if tree.is_some() || error.get() || left > 0 {
+                break;
+            }
+        }
+        if tree.is_none() {
+            self.drop_stopped_parse();
+        }
+        tree
+    }
+
+    /// Parse `source` until `stop` returns true. The parser calls it about once
+    /// per 100 parse steps.
+    fn parse_until(
+        &mut self,
+        source: &str,
+        stop: impl FnMut(&tree_sitter::ParseState) -> bool,
+    ) -> Option<tree_sitter::Tree> {
+        let tree = self.parse_part(source, stop);
+        if tree.is_none() {
+            self.drop_stopped_parse();
+        }
+        tree
+    }
+
+    /// As [`Parser::parse_until`], but the next call goes on from the stop. The
+    /// caller must pass the same `source` again or call
+    /// [`Parser::drop_stopped_parse`].
+    fn parse_part(
+        &mut self,
+        source: &str,
+        mut stop: impl FnMut(&tree_sitter::ParseState) -> bool,
+    ) -> Option<tree_sitter::Tree> {
+        let options = tree_sitter::ParseOptions::new().progress_callback(&mut stop);
         let bytes = source.as_bytes();
-        let tree = self.tree_sitter_parser.parse_with_options(
+        self.tree_sitter_parser.parse_with_options(
             &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
             None,
             Some(options),
-        );
+        )
+    }
 
-        if tree.is_none() {
-            // A parse that stopped early would otherwise resume at its stop
-            // point on the next call, whatever source that call passes.
-            self.tree_sitter_parser.reset();
-            if !stopped {
-                return Err(SkimError::ParseError(format!(
-                    "Failed to parse {} source",
-                    self.language.name()
-                )));
-            }
+    /// A parse that stopped early would otherwise resume at its stop point on
+    /// the next call, whatever source that call passes.
+    fn drop_stopped_parse(&mut self) {
+        #[cfg(test)]
+        {
+            self.stopped_parses += 1;
         }
-        Ok(tree)
+        self.tree_sitter_parser.reset();
     }
 
     /// Get language for this parser

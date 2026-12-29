@@ -1,11 +1,11 @@
 ---
 feature: symbol-read
 name: Symbol read (skim FILE --symbol NAME) and the rskim-core declaration rule
-description: "Use when you change --symbol, Markdown sections, declaration rules, parser helpers or the symbol cache. Keywords: markdown_sections, Declaration, DeclScan, parse_bounded, new_for_extension."
+description: "Use when you change --symbol, Markdown sections, declaration rules, Rust macro blocks, parser helpers or the symbol cache. Keywords: markdown_sections, Declaration, DeclScan, parse_macro_items, parse_bounded, new_for_extension."
 category: domain-knowledge
 directories: [crates/rskim-core/src/, crates/rskim/src/]
 created: 2026-11-12
-updated: 2026-11-29
+updated: 2026-12-29
 ---
 
 # Symbol read and the declaration rule
@@ -15,7 +15,7 @@ updated: 2026-11-29
 - **KB-INV-1** The cache key of a symbol read holds `symbol:<byte length>:<name>|` between the schema version and the path. With `--language`, `language:<canonical language>|` follows the symbol name segment. Whole-file reads and symbol reads without `--language` keep their keys. A default whole-file read adds `|char_budget:<limit>`; a typed mode and `--symbol` have no character budget. A schema change gives every read a new key. Schema 4 invalidated older entries because token cuts with line numbers keep their cut and marker. Schema 5 invalidates schema 4 entries because the transform modes parse a `.tsx` file with the TSX grammar. Schema 6 invalidates schema 5 entries because skim prints Markdown unchanged when its nesting estimate reaches the limit. Schema 7 skips schema 6 entries because tree-sitter-md 0.5.4 can change Markdown output.
 - **KB-INV-2** A successful symbol read prints its stderr notice on every run, warm or cold, because the reader sees part of the file. The notice is stored in the cache entry, and the read records no analytics row.
 - **KB-INV-3** A function variable inside a block is a declaration in TypeScript, TSX and JavaScript. It must have one name and a direct function value. Other local variables stay out, as do Go locals. Top-level variable declarations follow the existing language rules.
-- **KB-INV-4** The search engine reuses `Declaration.name_bytes`, `DeclScan.truncated` and `Parser::new_for_extension`. Its code holder index agrees with `enclosing_declaration`. Keep these signatures and their meaning. Search parses with plain `parse` and has no time bound.
+- **KB-INV-4** The search engine reuses `Declaration.name_bytes`, `DeclScan.truncated` and `Parser::new_for_extension`. Its code holder index agrees with `enclosing_declaration`. Keep these signatures and their meaning. Search parses with `parse_macro_items` and has no time bound.
 - **KB-INV-5** Keep Markdown sections out of `declarations`. Share the heading walk with the Markdown transform views, not the section ranges.
 - **KB-AP-1** Never treat a name that is missing from `DeclScan.decls` as absent from the file when `DeclScan.truncated` is true. The walk may not have reached it.
 - **KB-AP-2** Do not expect a declaration for a C or C++ function. Its name sits under the `declarator` field, the generic rule needs a `name` field, so the scan finds nothing.
@@ -24,7 +24,7 @@ updated: 2026-11-29
 
 `skim FILE --symbol NAME` prints the raw source lines of a named declaration or Markdown section. The work has two halves.
 
-- `rskim-core` owns the declaration rule (`decl.rs`) and the Markdown section rule (`markdown_section.rs`). Both read a tree and its source. Neither reads the file. `Parser` in `types.rs` gives two helpers for declaration reads: `new_for_extension` and `parse_bounded` (only tests call `parse_bounded`).
+- `rskim-core` owns the declaration rule (`decl.rs`), the Markdown section rule (`markdown_section.rs`) and the Rust macro block parse (`macro_items.rs`). The first two read a tree and its source. None reads the file. `Parser` in `types.rs` gives two helpers for declaration reads: `new_for_extension` and `parse_bounded` (only tests call `parse_bounded`).
 - `rskim` owns the reader. `symbol.rs` holds the pure parts (select, render, notice, errors). `process.rs` holds the pipeline (read, parse, scan, cache). `main.rs` holds the argument checks. `cache.rs` holds the cache identity.
 
 No mode transform runs. The output is the lines `git show` would show for that range. The read uses `Mode::Full` only as a cache-key value.
@@ -79,7 +79,20 @@ For `Language::TypeScript` and the extension `tsx` (any case) it loads the TSX g
 - A stop calls `reset()` on the parser. Without it, the next parse would resume at the stop point, whatever source it gets. Test `parser_after_a_stopped_parse_gives_the_tree_a_new_parser_gives` pins this.
 - If the check passes but the parser returns no tree and the callback does not stop it, the result is `SkimError::ParseError`.
 - The callback runs only about once per 100 parse steps. A source short enough to finish before the first call always parses, even with `Duration::ZERO`. A test that wants a stop needs a large source (`many_rust_functions(5000)` in `tests/decl.rs`).
-- No production code calls it. The symbol read (`process_symbol_file`) and `skim search` (`roles.rs`) use plain `parse`, which has no time bound. Only tests call it today.
+- No production code calls it. The symbol read (`process_symbol_file`) and `skim search` (`roles.rs`) use `parse_macro_items`, which has no time bound. Only tests call `parse_bounded`.
+
+## Rust macro blocks (`macro_items.rs`)
+
+`parse_macro_items(&mut Parser, &str)` exposes the plain items of a brace macro call in item position (file level or a `declaration_list`), such as `cfg_rt! { }`. It does not expand macros. For a language other than Rust, it is a plain parse.
+
+- **Two trees.** The first tree is the plain parse. The second tree is the parse of a temporary copy, where the path, the `!` and the outer braces of each accepted block are spaces. The copy has the length and line ends of the source, so each byte and row of the second tree refers to the source. Use the returned `tree` with the original source. The copy does not leave the helper.
+- **Accepted block.** The body parses with no error and holds at least one plain item, and nothing else but attributes, comments and macro calls. `bitflags!`, `lazy_static!`, `proptest!` and `cfg_if!` stay unread.
+- **Bounds.** The file is at most `MAX_FILE_BYTES` = 1 MiB. `MAX_LEVELS` = 2 levels of blocks are read; a deeper block goes to `not_read`. The body slices and the copy (`extra_bytes`) use at most 3 times the file length. If the reuse of the first tree gives an error, the copy is parsed a second time, and `extra_bytes` does not count it.
+- **Stop after an error (`Parser::parse_clean`).** The byte bound does not limit time: a parse with an error can cost the square of the body length. So a body parse stops soon after an error, with no clock, and the block is unread. A body with no error is never stopped. The parse pauses after each `PLAIN_CHECKS` = 32 progress checks, goes on for `WATCHED_CHECKS` = 1 check with the parser log set, and stops if it sees the log line `resume version`. It never starts again, and the log is off for most of it, because the log costs much CPU. `ParseState::has_error` alone is not enough: it can stay false for a whole long parse. A tree-sitter upgrade can change that line; the unit tests in `macro_items.rs` then fail. The copy parse does not stop early.
+- **Fallback.** The first tree stays when the file is above 1 MiB, the byte bound is reached, a walk is cut, the copy fails its length or line end check, or the second tree has an ERROR or MISSING node that the first does not have. The nodes are compared by kind and byte range, not by one flag for the file.
+- `calls` lists the replaced calls, and `not_read` lists the ranges of the unread calls, both in source order.
+- `may_hold_blocks` is a text test that skips the walk. Its `false` must be certain.
+- `--symbol` and the search and graph labels (`parse_for_labels`) use this parse. The mode transforms, `heatmap` and `skim graph cycles` use the plain parse.
 
 ## The reader
 
@@ -91,7 +104,7 @@ For `Language::TypeScript` and the extension `tsx` (any case) it loads the TSX g
 4. `validate_symbol_args` (all `SymbolError::Usage`, exit 2): empty name; not exactly one file, or the file is `-`; `--mode` typed and not `full`; `--tokens` given.
 5. One argument goes to `process_single_arg`. `SKIM_PASSTHROUGH=1` is checked first and prints raw bytes, so `--symbol` is ignored.
 6. `run_symbol_read`: a directory, or a glob that is not an existing file, is `Usage` (exit 2). An existing file with glob characters in its name (`pages/[id].tsx`) is read as a file.
-7. `process_symbol_file` calls `require_supported` before the cache read if the flag or path gives the language. On a miss, it calls `read_and_validate` and checks the shebang if it still needs a language. No language gives `Unsupported` (exit 3). It checks support and parses with `Parser::new_for_path(..).parse`. It calls `markdown_sections` for Markdown and `declarations` for code. Then `select` runs. An empty selection gives `not_found` (exit 1). Then the reader calls `render_markdown` or `render`, applies `bound_and_number`, counts tokens if `--show-stats` is set, and writes the cache.
+7. `process_symbol_file` calls `require_supported` before the cache read if the flag or path gives the language. On a miss, it calls `read_and_validate` and checks the shebang if it still needs a language. No language gives `Unsupported` (exit 3). It checks support and calls `parse_macro_items` with `Parser::new_for_path(..)`. The helper only modifies the tree for Rust. The reader calls `markdown_sections` for Markdown and `declarations` for code. It passes the original source to both. Then `select` runs. An empty selection gives `not_found` (exit 1). Then the reader calls `render_markdown` or `render`, applies `bound_and_number`, counts tokens if `--show-stats` is set, and writes the cache.
 8. `main` prints a `SymbolError` as `skim: <message>`, with no `Error:` prefix, and exits with `exit_code()`. Any other error takes the generic path (`Error: ...`; a `ParseError` gives exit 2, `UnsupportedLanguage` gives exit 3, the rest exit 1).
 
 ### `SymbolError` and exit codes
@@ -111,6 +124,7 @@ For an unknown language, the error suggests `--language`. For the Markdown nesti
 - `select`: an exact name match wins first, so a declaration whose whole name holds a dot (`sales.orders`) still matches. If no exact match exists, the query splits at the last `::`, or else the last `.`, into container and name. The match is every declaration with that name and that container. There is one qualifier level only: `a::b::c` matches nothing. Matching is exact and case-sensitive.
 - One match prints its lines only. Two or more print one block each, in source order, with a `==> path:A-B name (k of n) <==` header and an empty line between blocks. A source line is printed once: `render` keeps a `next_unseen` cursor (the test `notice_for` uses), and a block prints `lines[first.max(next_unseen)..=last]`. When an earlier block printed some or all of the range, the header ends with `, lines shown above` (all of it) or `, lines A-B shown above` (the head of it). This bounds stdout to the file size plus one header per match, for nested same-name declarations and for a minified one-line file. The `-n` line map holds `0` for a header or separator line. Lines keep their terminators, so CRLF stays CRLF.
 - `not_found` lists at most `MAX_NEAREST_NAMES` unique names. Names that contain the query (case ignored) come first, then the other names in source order. An ellipsis marks a cut. The list quotes each name with `{:?}`. For Markdown the error says `heading` and `headings`, not `declaration` and `declarations`.
+- On a miss, the Rust reader counts unread macro blocks that contain the whole name, once per block (`unread_macro_blocks_with_name`). It checks the name without its qualifier because the block has no declaration data. It adds the count to the error only when the count is not zero. A successful read has no macro block notice. Above 1 MiB, the first tree still finds declarations outside macro blocks.
 - Markdown block headers and the not-found name list use `quoted_heading_name`. It caps the label at `MAX_HEADING_NAME_CHARS` = 120 source characters, with the ellipsis inside that limit, then quotes and escapes it. The block header prints the path as given. The source lines are unchanged.
 - `--max-lines` and `--last-lines` apply to the selected text. An elision marker counts toward the bound: `--max-lines N` means at most N lines in total, marker included, with N=1 as the one carve-out. Header lines count as lines. `-n` numbers come from the source: `compose_line_maps` maps the bounded text back to the selected text, and then to the source. Test `symbol_read_max_lines_bounds_the_slice_with_its_marker_included` pins it.
 
@@ -122,7 +136,7 @@ Why the name goes first and has a length prefix: the name is free text. If it ca
 
 `CacheEntry.notice: Option<String>` stores the stderr notice. It uses `serde(default, skip_serializing_if)`, so old entries load with `None`. `cached_symbol_read` does not serve a hit without a notice. A symbol read writes its entry with `view_differs: true` and no mode or tier. Only a read that succeeded writes an entry: a failed read writes nothing. A cache write failure is not fatal. If `--show-stats` is on and a hit lacks token counts, Skim counts tokens from the source bytes it already read and the cached view.
 
-Markdown sections use the same cache schema. Earlier Markdown refusals wrote no entry. Code reads keep the same output and notice.
+Markdown sections use the same cache schema. Earlier Markdown refusals wrote no entry. Schema 19 skips schema 18 entries because a Rust symbol read can now find declarations inside macro blocks.
 
 ## Anti-Patterns
 
@@ -138,7 +152,7 @@ The generic rule needs `child_by_field_name("name")`. In C and C++ the function 
 
 - **KB-INV-1**: `--language` separates cache entries for symbol reads of the same file. The key also includes the SHA-256 of the source bytes, the line-number flag, and the truncation options. Test cache key changes at the CLI: a wrong key serves another read's stdout without an error.
 - **KB-INV-2**: the notice is loss-bearing, so it is unconditional and is not behind the debug gate. A lossless notice would be debug-gated, but this one never is. Do not move it behind `debug_log!`. Tests drive the real binary through `common::skim_sandboxed`, which gives each child its own parser cache and turns analytics off. A test that passes warm and fails cold is a cache-state problem: isolate the cache.
-- **KB-INV-3**: a block in an arrow function body can supply the scope for a nested function variable. The variable itself never holds a call. An enclosing named function or container can hold the call. Without such a holder, the call has no holder. Cache schema 18 invalidates old symbol results without a user step.
+- **KB-INV-3**: a block in an arrow function body can supply the scope for a nested function variable. The variable itself never holds a call. An enclosing named function or container can hold the call. Without such a holder, the call has no holder. A cache schema change invalidates old symbol results without a user step.
 - Code walk stop: `not_found` and the match notice both name the "syntax-node or depth cap", because `DeclScan.truncated` is true for either cap. Test `no_match_in_a_file_deeper_than_the_depth_cap_does_not_blame_only_the_node_cap` pins the depth case.
 - `--max-lines` and `--last-lines` notice: the notice is built before the bounds run, so it states the whole selected range (for example "lines 3-8 shown") even when the bound hid some of those lines. The marker in stdout gives the number of cut lines.
 - `SKIM_PASSTHROUGH=1` ignores `--symbol` and prints the whole file.
@@ -151,6 +165,7 @@ The generic rule needs `child_by_field_name("name")`. In C and C++ the function 
 
 - `crates/rskim-core/src/decl.rs`: the declaration rule (`declarations`, `enclosing_declaration`, `Declaration`, `DeclScan`).
 - `crates/rskim-core/src/markdown_section.rs`: section names and ranges, the shared heading walk, and its parse tests.
+- `crates/rskim-core/src/macro_items.rs` and `crates/rskim-core/tests/macro_items.rs`: the macro block parse and its bounds.
 - `crates/rskim-core/src/transform/structure.rs`: the transform caller of the shared heading walk.
 - `crates/rskim-core/src/types.rs`: `Parser::new_for_extension` and `Parser::parse_bounded`.
 - `crates/rskim-core/src/parser/grammar_limits.rs`: `MARKDOWN_NESTING_WHAT` and the Markdown parser limit.

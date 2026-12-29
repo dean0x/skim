@@ -3,8 +3,8 @@
 //! A hit gets one [`Role`]. The rules read three things: the declaration rule
 //! of `rskim-core` (the byte range of a declared name), the syntax tree (the
 //! callee position of a call, the import node above an identifier) and the
-//! classifier (comment and string ranges). One file is labelled once: one
-//! bounded parse serves all three.
+//! classifier (comment and string ranges). All three use the same tree.
+//! A Rust item parse also keeps the original tokens of each erased macro call.
 //!
 //! # Rule order for one match
 //!
@@ -29,20 +29,21 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use rskim_core::{
-    AstWalkConfig, AstWalkIter, Declaration, Language, MarkdownSectionEnd, Parser, declarations,
-    enclosing_declaration, is_function_variable, markdown_search_sections,
-    scan_top_level_declarations,
+    AstWalkConfig, AstWalkIter, Declaration, Language, MacroItemParse, MarkdownSectionEnd, Parser,
+    declarations, enclosing_declaration, is_function_variable, markdown_search_sections,
+    parse_macro_items, scan_top_level_declarations,
 };
-use tree_sitter::{Node, Tree, TreeCursor};
+use tree_sitter::{Node, Point, Tree, TreeCursor};
 
 use crate::output::counted_form;
 
 use super::classifier::{classify_data_format, classify_tree};
 use super::doc_comment::{CommentMatch, CommentedFunction, word_mask, word_masks};
 use super::field::SearchField;
+use super::matcher::name_tokens;
 use super::scan::{MAX_NAME_BYTES, clip_line};
 
 /// How many wrapper nodes (a scoped name, a member access) are climbed from an
@@ -152,6 +153,9 @@ impl RoleCounts {
 pub(in crate::cmd) enum Unlabelled {
     /// The parse budget (files or bytes) was spent before this file.
     Budget,
+    /// The file matches only by the counted word rule, and the parse reserve of
+    /// such files was spent before it.
+    CountedBudget,
     /// The file is above the per-file parse cap.
     ParseCap,
     /// The parser failed.
@@ -168,6 +172,7 @@ impl Unlabelled {
     pub(in crate::cmd) fn key(self) -> &'static str {
         match self {
             Unlabelled::Budget => "budget",
+            Unlabelled::CountedBudget => "counted_budget",
             Unlabelled::ParseCap => "parse_cap",
             Unlabelled::ParseFailed => "parse_failed",
             Unlabelled::Changed => "changed",
@@ -187,14 +192,17 @@ pub(super) struct Holder {
     /// 1-based first and last line of the holder.
     pub(super) first_line: u32,
     pub(super) last_line: u32,
+    /// Last line of the Markdown heading, not of its section. `None` for code.
+    pub(super) heading_last_line: Option<u32>,
 }
 
 impl Holder {
-    fn with_last_row(decl: &Declaration, last_row: usize) -> Self {
+    fn with_last_row(decl: &Declaration, last_row: usize, heading_last_row: Option<usize>) -> Self {
         Self {
             name: decl.name.clone(),
             first_line: row_to_line(decl.first_row),
             last_line: row_to_line(last_row),
+            heading_last_line: heading_last_row.map(row_to_line),
         }
     }
 }
@@ -211,6 +219,7 @@ pub(super) struct LineHit {
     pub(super) def_lines: Option<(u32, u32)>,
     /// Whether the definition has a block scope.
     pub(super) def_scoped: bool,
+    pub(super) def_macro: Option<Arc<str>>,
 }
 
 /// The labels of one file, or the reason it has none.
@@ -246,6 +255,134 @@ pub(super) struct SingleDef<'a> {
     pub(super) line: u32,
     pub(super) is_method: bool,
     pub(super) scope: Option<&'a Range<usize>>,
+}
+
+/// The word view points to at most this many definitions of one file.
+const MAX_SHOWN_PLACES: usize = 2;
+
+/// A definition with more lines gives no body words to the added place: a long
+/// body holds most query words by chance.
+const MAX_BODY_WORD_LINES: usize = 200;
+
+/// The definitions that the word view points to in one file, each one time.
+/// The two winners can be the same definition: that is one place. A match line
+/// that shows a name, and so hides its pointer, does not change the count.
+pub(super) fn shown_places<'a>(
+    best_declaration: Option<&'a BestDeclaration>,
+    best_name: Option<&'a BestDeclaration>,
+) -> impl Iterator<Item = &'a BestDeclaration> {
+    let second = best_name.filter(|name| {
+        best_declaration.is_none_or(|first| {
+            (&first.range, &first.site, first.name_column)
+                != (&name.range, &name.site, name.name_column)
+        })
+    });
+    best_declaration.into_iter().chain(second)
+}
+
+/// Whether one byte range is around or inside the other.
+fn nests(a: &Range<usize>, b: &Range<usize>) -> bool {
+    (a.start <= b.start && b.end <= a.end) || (b.start <= a.start && a.end <= b.end)
+}
+
+fn takes_body_words(decl: &Declaration) -> bool {
+    decl.last_row.saturating_sub(decl.first_row) < MAX_BODY_WORD_LINES
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BODY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The definitions that can be the added place of one file, and the body words
+/// found for them. The line pass supplies the words, so this needs no second
+/// read and no second walk.
+pub(super) struct AddedSearch<'s, 'a> {
+    scored: &'s WordDefinitions<'a>,
+    tree: &'a Tree,
+    rivals: Vec<&'s WordDefinition<'a>>,
+    /// The byte ranges that can take a body word: sorted and disjoint.
+    spans: Vec<Range<usize>>,
+    /// The counted words, as bits of `distinct_words`.
+    counted: u16,
+    /// For each distinct word, the file byte offsets of its whole-word hits.
+    hits: Vec<Vec<usize>>,
+}
+
+impl AddedSearch<'_, '_> {
+    /// Keep the whole-word hits of one line. A word is a whole name token, as in
+    /// a name or a comment. Give the lines in file order.
+    pub(super) fn note_line(&mut self, line_start: usize, line: &str) {
+        let next = self.spans.partition_point(|span| span.end <= line_start);
+        if self
+            .spans
+            .get(next)
+            .is_none_or(|span| span.start >= line_start + line.len())
+        {
+            return;
+        }
+        for token in name_tokens(line) {
+            // A token is a slice of `line`.
+            let at = line_start + (token.as_ptr() as usize - line.as_ptr() as usize);
+            for (index, (word, hits)) in self
+                .scored
+                .distinct_words
+                .iter()
+                .zip(&mut self.hits)
+                .enumerate()
+            {
+                if self.counted & (1 << index) != 0 && token.eq_ignore_ascii_case(word) {
+                    hits.push(at);
+                }
+            }
+        }
+    }
+
+    /// The counted words of `rival` in its name, comment and body. Each word
+    /// that the name and comment lack costs one lookup.
+    fn all_words(&self, rival: &WordDefinition<'_>) -> u16 {
+        let decl = rival.declaration.as_ref();
+        let mut all = rival.name_mask | rival.comment_mask;
+        if !takes_body_words(decl) {
+            return all;
+        }
+        for (index, hits) in self.hits.iter().enumerate() {
+            let bit = 1 << index;
+            if self.counted & bit == 0 || all & bit != 0 {
+                continue;
+            }
+            #[cfg(test)]
+            BODY_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
+            let from = hits.partition_point(|&at| at < decl.byte_range.start);
+            if hits.get(from).is_some_and(|&at| at < decl.byte_range.end) {
+                all |= bit;
+            }
+        }
+        all
+    }
+
+    /// The rival with at least two counted words. Most words in name, comment
+    /// and body win, then in name and comment, then in the name, then the
+    /// shorter definition, then the first one.
+    pub(super) fn choose(self) -> Option<BestDeclaration> {
+        let (_, best) = self
+            .rivals
+            .iter()
+            .filter_map(|&rival| {
+                let decl = rival.declaration.as_ref();
+                let all = self.all_words(rival).count_ones();
+                let order = (
+                    Reverse(all),
+                    Reverse((rival.name_mask | rival.comment_mask).count_ones()),
+                    Reverse(rival.name_mask.count_ones()),
+                    decl.byte_range.len(),
+                    decl.name_bytes.start,
+                );
+                (all >= 2).then_some((order, rival))
+            })
+            .min_by_key(|&(order, _)| order)?;
+        self.scored.code_site(self.tree, best, true)
+    }
 }
 
 /// A scoped declaration can only mark a call inside its block.
@@ -286,12 +423,17 @@ pub(super) struct BestDeclaration {
     pub(super) doc_limited: bool,
     /// Zero-based byte offset of the name on its line.
     pub(super) name_column: usize,
+    /// The bytes of the whole declaration or heading.
+    pub(super) range: Range<usize>,
 }
 
 #[derive(Default)]
 pub(super) struct WordDefinitions<'a> {
     source: Option<WordViewSource<'a>>,
     pub(super) matches: Vec<WordDefinition<'a>>,
+    /// Definitions with a counted word in the name, for the added place. They
+    /// stay apart from `matches`, which also supplies the bodies of `--def`.
+    rivals: Vec<WordDefinition<'a>>,
     pub(super) distinct_words: Vec<&'a str>,
     pub(super) long_names: u64,
     pub(super) rank_name_words: usize,
@@ -299,7 +441,7 @@ pub(super) struct WordDefinitions<'a> {
 }
 
 enum WordViewSource<'a> {
-    Code(&'a Tree),
+    Code(&'a Tree, &'a MacroLookup),
     Heading(&'a Declaration),
 }
 
@@ -383,6 +525,12 @@ impl<'a> WordDefinitions<'a> {
                 comment_mask: comment.mask & counted,
                 doc_limited: comment.limited,
             };
+            if candidate.name_mask != 0 {
+                self.rivals.push(WordDefinition {
+                    declaration: Cow::Borrowed(decl),
+                    ..candidate
+                });
+            }
             if candidate.score().0 >= 2 {
                 self.matches.push(candidate);
             }
@@ -461,10 +609,69 @@ impl<'a> WordDefinitions<'a> {
         }
     }
 
+    /// Start the search for the added place beside the shown winners. `None`
+    /// means that there is no work: two places show, the query has fewer than
+    /// two counted words, or no definition can be added.
+    pub(super) fn added_search<'s>(
+        &'s self,
+        best_declaration: Option<&BestDeclaration>,
+        best_name: Option<&BestDeclaration>,
+    ) -> Option<AddedSearch<'s, 'a>> {
+        let WordViewSource::Code(tree, _) = self.source.as_ref()? else {
+            return None;
+        };
+        let counted = definition_words(&self.distinct_words)
+            .fold(0u16, |mask, (index, _)| mask | (1 << index));
+        let mut shown = shown_places(best_declaration, best_name);
+        let shown: [Option<&BestDeclaration>; MAX_SHOWN_PLACES] =
+            std::array::from_fn(|_| shown.next());
+        if counted.count_ones() < 2 || shown.iter().all(Option::is_some) {
+            return None;
+        }
+        let rivals: Vec<_> = self
+            .rivals
+            .iter()
+            .filter(|rival| {
+                let range = &rival.declaration.byte_range;
+                !shown
+                    .iter()
+                    .flatten()
+                    .any(|place| nests(&place.range, range))
+            })
+            .collect();
+        if rivals.is_empty() {
+            return None;
+        }
+        let mut spans: Vec<Range<usize>> = rivals
+            .iter()
+            .filter(|rival| {
+                takes_body_words(&rival.declaration)
+                    && (rival.name_mask | rival.comment_mask) != counted
+            })
+            .map(|rival| rival.declaration.byte_range.clone())
+            .collect();
+        spans.sort_unstable_by_key(|span| span.start);
+        spans.dedup_by(|next, kept| {
+            let overlaps = next.start <= kept.end;
+            if overlaps {
+                kept.end = kept.end.max(next.end);
+            }
+            overlaps
+        });
+        Some(AddedSearch {
+            scored: self,
+            tree,
+            rivals,
+            spans,
+            counted,
+            hits: vec![Vec::new(); self.distinct_words.len()],
+        })
+    }
+
     /// Byte order is name position order. Look up the point only for the winner.
     pub(super) fn best_word_declaration(&self) -> Option<BestDeclaration> {
-        let tree = match self.source.as_ref()? {
-            WordViewSource::Code(tree) => tree,
+        let (tree, macros) = match self.source.as_ref()? {
+            WordViewSource::Code(tree, macros) => (tree, macros),
             WordViewSource::Heading(heading) => {
                 let name_column = heading
                     .name_bytes
@@ -482,12 +689,16 @@ impl<'a> WordDefinitions<'a> {
                     doc_words: Vec::new(),
                     doc_limited: false,
                     name_column,
+                    range: heading.byte_range.clone(),
                 });
             }
         };
         let best = self.matches.iter().min_by_key(|candidate| {
             (
                 Reverse(candidate.score()),
+                macros
+                    .origin_at(candidate.declaration.name_bytes.start)
+                    .is_some(),
                 candidate.declaration.name_bytes.start,
             )
         })?;
@@ -496,14 +707,21 @@ impl<'a> WordDefinitions<'a> {
 
     /// Match names independently of comments. Supplemental C sites are comment-only.
     pub(super) fn best_name_declaration(&self) -> Option<BestDeclaration> {
-        let WordViewSource::Code(tree) = self.source.as_ref()? else {
+        let WordViewSource::Code(tree, macros) = self.source.as_ref()? else {
             return None;
         };
         let best = self
             .matches
             .iter()
             .filter(|site| site.is_name_match())
-            .min_by_key(|site| (Reverse(site.score().1), site.declaration.name_bytes.start))?;
+            .min_by_key(|site| {
+                let start = site.declaration.name_bytes.start;
+                (
+                    Reverse(site.score().1),
+                    macros.origin_at(start).is_some(),
+                    start,
+                )
+            })?;
         self.code_site(tree, best, false)
     }
 
@@ -530,6 +748,7 @@ impl<'a> WordDefinitions<'a> {
             },
             doc_limited: with_comment && best.doc_limited,
             name_column: point.column,
+            range: decl.byte_range.clone(),
         })
     }
 }
@@ -544,27 +763,22 @@ fn distinct_query_words(words: &[impl AsRef<str>]) -> Vec<&str> {
     distinct
 }
 
-// Common words never change the line or rank inputs. If fewer than two
-// distinct words remain, use the original query for definition selection too.
 const COMMON_WORDS: &str = "a an the is are was were be been do does did can could will would should \
     has have had how what when where which who why it its this that these those and or but if so \
     of in on at by for from to with into as i me my we our you your they their there here";
 
-fn definition_words(words: &[&str]) -> u16 {
-    let mut counted: u16 = 0;
-    for (index, word) in words.iter().enumerate() {
-        if !COMMON_WORDS
+/// Select from distinct words in order. If fewer than two content words
+/// remain, keep all terms. Keep indices separate from the bounded masks so
+/// the query parser can apply the rule before it enforces the word limit.
+pub(super) fn definition_words<'a>(words: &'a [&str]) -> impl Iterator<Item = (usize, &'a str)> {
+    let content = |&(_, word): &(usize, &str)| {
+        !COMMON_WORDS
             .split_ascii_whitespace()
             .any(|common| common.eq_ignore_ascii_case(word))
-        {
-            counted |= 1 << index;
-        }
-    }
-    if counted.count_ones() < 2 {
-        u16::MAX
-    } else {
-        counted
-    }
+    };
+    let terms = words.iter().copied().enumerate();
+    let keep_all = terms.clone().filter(content).take(2).count() < 2;
+    terms.filter(move |term| keep_all || content(term))
 }
 
 fn word_definition_kind(decl: &Declaration) -> bool {
@@ -700,6 +914,120 @@ pub(in crate::cmd) enum CallSites<'a> {
 /// What the rules read from one labelled file.
 pub(in crate::cmd) struct Labels {
     parts: Parts,
+    macros: Option<Box<MacroLookup>>,
+}
+
+#[derive(Default)]
+struct MacroLookup {
+    tokens: Vec<MacroToken>,
+    origins: Vec<MacroOrigin>,
+    not_read: Vec<Range<usize>>,
+    extra_bytes: usize,
+}
+
+static NO_MACROS: MacroLookup = MacroLookup {
+    tokens: Vec::new(),
+    origins: Vec::new(),
+    not_read: Vec::new(),
+    extra_bytes: 0,
+};
+
+struct MacroToken {
+    bytes: Range<usize>,
+    point: Point,
+    is_call: bool,
+}
+
+struct MacroOrigin {
+    bytes: Range<usize>,
+    name: Arc<str>,
+    parent: Option<usize>,
+}
+
+/// A name from a file has no length limit of its own, and each output line that
+/// shows it repeats it. Above [`MAX_NAME_BYTES`], keep the start and state the
+/// bytes cut. The name stays raw for JSON; text views escape it on output.
+fn clip_name(name: String) -> String {
+    if name.len() <= MAX_NAME_BYTES {
+        return name;
+    }
+    let (prefix, hidden) = clip_line(&name, MAX_NAME_BYTES);
+    let unit = counted_form(hidden == 1, "byte", "bytes");
+    format!("{prefix}…[+{hidden} {unit}]")
+}
+
+impl MacroLookup {
+    /// The final tree has spaces where these tokens stood. Keep one ordered
+    /// index for hit roles and both cursor walks, with original coordinates.
+    fn from_parse(parsed: MacroItemParse, source: &str) -> (Tree, Option<Box<Self>>) {
+        if parsed.calls.is_empty() && parsed.not_read.is_empty() && parsed.extra_bytes == 0 {
+            return (parsed.tree, None);
+        }
+        let mut lookup = Self {
+            not_read: parsed.not_read,
+            extra_bytes: parsed.extra_bytes,
+            ..Self::default()
+        };
+        for call in parsed.calls {
+            lookup
+                .tokens
+                .extend(call.path_tokens.into_iter().map(|bytes| MacroToken {
+                    bytes,
+                    point: Point::default(),
+                    is_call: false,
+                }));
+            lookup.tokens.push(MacroToken {
+                bytes: call.name_bytes,
+                point: Point::default(),
+                is_call: true,
+            });
+            lookup.origins.push(MacroOrigin {
+                parent: lookup.origin_at(call.byte_range.start),
+                bytes: call.byte_range,
+                name: Arc::from(clip_name(call.name)),
+            });
+        }
+        if !lookup.tokens.is_empty() {
+            let mut ends = memchr::memchr_iter(b'\n', source.as_bytes()).peekable();
+            let (mut row, mut line_start) = (0, 0);
+            for token in &mut lookup.tokens {
+                for end in std::iter::from_fn(|| ends.next_if(|&end| end < token.bytes.start)) {
+                    row += 1;
+                    line_start = end + 1;
+                }
+                token.point = Point::new(row, token.bytes.start - line_start);
+            }
+        }
+        (parsed.tree, Some(Box::new(lookup)))
+    }
+
+    fn token_at(&self, byte: usize) -> Option<&MacroToken> {
+        let index = self.tokens.partition_point(|token| token.bytes.end <= byte);
+        self.tokens
+            .get(index)
+            .filter(|token| token.bytes.contains(&byte))
+    }
+
+    fn origin_at(&self, byte: usize) -> Option<usize> {
+        let mut index = self
+            .origins
+            .partition_point(|origin| origin.bytes.start <= byte)
+            .checked_sub(1)?;
+        // A preceding sibling may have ended. Only its ancestors can hold the byte.
+        for _ in 0..self.origins.len() {
+            let origin = &self.origins[index];
+            if origin.bytes.contains(&byte) {
+                return Some(index);
+            }
+            index = origin.parent?;
+        }
+        None
+    }
+
+    fn origin_name(&self, byte: usize) -> Option<Arc<str>> {
+        self.origin_at(byte)
+            .map(|index| Arc::clone(&self.origins[index].name))
+    }
 }
 
 enum Parts {
@@ -734,6 +1062,7 @@ enum Parts {
 enum MarkdownSections {
     Indexed {
         headings: Vec<Declaration>,
+        heading_last_rows: Vec<usize>,
         holder_ends: Option<Vec<MarkdownSectionEnd>>,
         holders: OnceLock<HolderIndex>,
     },
@@ -756,15 +1085,15 @@ impl MarkdownSections {
             return Self::NotShown;
         }
         for heading in &mut headings {
-            if heading.name.len() > MAX_NAME_BYTES {
-                let (prefix, hidden) = clip_line(&heading.name, MAX_NAME_BYTES);
-                let unit = counted_form(hidden == 1, "byte", "bytes");
-                // Keep the name raw for JSON; text views escape it on output.
-                heading.name = format!("{prefix}…[+{hidden} {unit}]");
-            }
+            heading.name = clip_name(std::mem::take(&mut heading.name));
         }
+        let heading_last_rows = headings
+            .iter()
+            .map(|heading| heading_last_row(tree, heading))
+            .collect();
         Self::Indexed {
             headings,
+            heading_last_rows,
             holder_ends,
             holders: OnceLock::new(),
         }
@@ -773,6 +1102,7 @@ impl MarkdownSections {
     fn holder(&self, byte: usize) -> Option<Holder> {
         let Self::Indexed {
             headings,
+            heading_last_rows,
             holder_ends,
             holders,
         } = self
@@ -789,8 +1119,38 @@ impl MarkdownSections {
         let last_row = holder_ends
             .as_ref()
             .map_or(heading.last_row, |ends| ends[index].last_row);
-        Some(Holder::with_last_row(heading, last_row))
+        Some(Holder::with_last_row(
+            heading,
+            last_row,
+            Some(heading_last_rows[index]),
+        ))
     }
+}
+
+fn heading_last_row(tree: &Tree, heading: &Declaration) -> usize {
+    if heading.kind == "atx_heading" {
+        return heading.first_row;
+    }
+    // The section starts at column zero, which can be outside a quoted or
+    // indented heading node. Start at its name instead.
+    let node = std::iter::successors(node_at(tree, heading.name_bytes.start), |node| {
+        node.parent()
+    })
+    .take(AstWalkConfig::DEFAULT_MAX_DEPTH as usize + 1)
+    .find(|node| node.kind() == heading.kind && node.start_position().row == heading.first_row);
+    node.map_or(heading.first_row, |node| {
+        // A quote or list continuation can extend the heading node into the
+        // first body row. The underline still marks the last heading row.
+        let mut cursor = node.walk();
+        if let Some(underline) = node
+            .children(&mut cursor)
+            .find(|child| matches!(child.kind(), "setext_h1_underline" | "setext_h2_underline"))
+        {
+            return underline.start_position().row;
+        }
+        let end = node.end_position();
+        end.row - usize::from(end.column == 0 && end.row > heading.first_row)
+    })
 }
 
 #[derive(Default)]
@@ -875,27 +1235,38 @@ pub(in crate::cmd) struct SeedDecls {
     pub(in crate::cmd) names: Vec<String>,
     pub(in crate::cmd) truncated: bool,
     pub(in crate::cmd) syntax_error: bool,
+    /// Brace macro blocks at item sites that stay unread, so their names are not listed.
+    pub(in crate::cmd) unread_macros: usize,
 }
 
-/// Use the parser's input guard before either graph declaration walk.
+/// Cycles only needs the original static import tree.
 fn parse_graph(source: &str, lang: Language, ext: &str) -> Result<Tree, Unlabelled> {
+    Parser::new_for_extension(lang, ext)
+        .and_then(|mut parser| parser.parse(source))
+        .map_err(|_| Unlabelled::ParseFailed)
+}
+
+/// Search labels and graph seeds and edges use the same bounded item parse.
+fn parse_for_labels(source: &str, lang: Language, ext: &str) -> Result<MacroItemParse, Unlabelled> {
     let mut parser = Parser::new_for_extension(lang, ext).map_err(|_| Unlabelled::ParseFailed)?;
-    parser.parse(source).map_err(|_| Unlabelled::ParseFailed)
+    parse_macro_items(&mut parser, source).map_err(|_| Unlabelled::ParseFailed)
 }
 
 impl Labels {
-    /// Return only top-level names and loss flags. Keep partial declarations.
+    /// Return only top-level names, loss flags and the unread block count.
+    /// Keep partial declarations.
     pub(in crate::cmd) fn seed_scan(
         source: &str,
         lang: Language,
         ext: &str,
     ) -> Result<SeedDecls, Unlabelled> {
-        let tree = parse_graph(source, lang, ext)?;
+        let MacroItemParse { tree, not_read, .. } = parse_for_labels(source, lang, ext)?;
         let scan = scan_top_level_declarations(&tree, source, lang);
         Ok(SeedDecls {
             names: scan.decls.into_iter().map(|decl| decl.name).collect(),
             truncated: scan.truncated,
             syntax_error: tree.root_node().has_error(),
+            unread_macros: not_read.len(),
         })
     }
 
@@ -905,7 +1276,7 @@ impl Labels {
         lang: Language,
         ext: &str,
     ) -> Result<Self, Unlabelled> {
-        let tree = parse_graph(source, lang, ext)?;
+        let (tree, macros) = MacroLookup::from_parse(parse_for_labels(source, lang, ext)?, source);
         let scan = declarations(&tree, source, lang);
         if scan.truncated {
             return Err(Unlabelled::WalkCap);
@@ -916,6 +1287,7 @@ impl Labels {
                 tree,
                 decls: scan.decls,
             },
+            macros,
         })
     }
 
@@ -950,9 +1322,9 @@ impl Labels {
             source,
             *lang,
             declarations,
-            max_calls,
+            (max_calls, max_uses),
             use_names,
-            max_uses,
+            self.macros(),
         )
     }
 
@@ -969,7 +1341,32 @@ impl Labels {
 
     /// Labels for a file with no grammar: every hit is `text`.
     pub(super) fn text() -> Self {
-        Labels { parts: Parts::Text }
+        Labels {
+            parts: Parts::Text,
+            macros: None,
+        }
+    }
+
+    fn macros(&self) -> &MacroLookup {
+        self.macros.as_deref().unwrap_or(&NO_MACROS)
+    }
+
+    pub(super) fn extra_parse_bytes(&self) -> usize {
+        self.macros().extra_bytes
+    }
+
+    /// Count each unread invocation once, even if it has several matches.
+    pub(in crate::cmd) fn macro_blocks_not_read(
+        &self,
+        source: &str,
+        matches: impl Fn(&str) -> bool,
+    ) -> usize {
+        self.macros()
+            .not_read
+            .iter()
+            .filter_map(|range| source.get(range.clone()))
+            .filter(|block| matches(block))
+            .count()
     }
 
     /// A Markdown section cut leaves the other labels intact.
@@ -1003,11 +1400,10 @@ impl Labels {
                     fields,
                     sections: None,
                 },
+                macros: None,
             });
         }
-        let mut parser =
-            Parser::new_for_extension(lang, ext).map_err(|_| Unlabelled::ParseFailed)?;
-        let tree = parser.parse(source).map_err(|_| Unlabelled::ParseFailed)?;
+        let (tree, macros) = MacroLookup::from_parse(parse_for_labels(source, lang, ext)?, source);
         if lang == Language::Markdown {
             // The Markdown classifier marks prose as `Comment`. A Markdown
             // file has no comments, so its prose is `text`.
@@ -1023,6 +1419,7 @@ impl Labels {
                     fields,
                     sections: Some(MarkdownSections::new(&tree, source)),
                 },
+                macros,
             });
         }
         // The declaration walk is bounded by node and depth caps; a file past
@@ -1048,6 +1445,7 @@ impl Labels {
                 imports: OnceLock::new(),
                 holders: OnceLock::new(),
             },
+            macros,
         })
     }
 
@@ -1073,40 +1471,58 @@ impl Labels {
             "Labels::new refuses a capped declaration walk"
         );
         let mut seen = HashSet::new();
-        for item in AstWalkIter::new(tree.walk(), walk_cap) {
-            debug_assert!(
-                item.depth.saturating_add(1) < walk_cap.max_depth || item.node.child_count() == 0,
-                "Labels::new refuses a depth-capped declaration walk"
-            );
-            let node = item.node;
-            // A scoped identifier wraps its name token. The walk visits both;
-            // only the token supplies a name link and consumes the name quota.
-            if !is_identifier(node)
-                || node
-                    .child_by_field_name("name")
-                    .is_some_and(|child| passes_through(node, child))
-            {
-                continue;
-            }
-            let Some(name) = source.get(node.byte_range()) else {
-                continue;
+        let mut record = |bytes, row| {
+            let Some(name) = source.get(bytes).filter(|name: &&str| test(name)) else {
+                return;
             };
-            if !test(name) || !is_callee(node, *lang) {
-                continue;
-            }
             if name.len() > cap.bytes {
                 result.long_names += 1;
             } else if seen.insert(name) {
                 if result.kept.len() < cap.count {
                     result.kept.push(CalledName {
                         name: name.to_owned(),
-                        line: row_to_line(node.start_position().row),
+                        line: row_to_line(row),
                     });
                 } else {
                     result.dropped += 1;
                 }
             }
+        };
+        let mut tokens = self
+            .macros()
+            .tokens
+            .iter()
+            .filter(|token| token.is_call)
+            .peekable();
+        for item in AstWalkIter::new(tree.walk(), walk_cap) {
+            debug_assert!(
+                item.depth.saturating_add(1) < walk_cap.max_depth || item.node.child_count() == 0,
+                "Labels::new refuses a depth-capped declaration walk"
+            );
+            let node = item.node;
+            for token in std::iter::from_fn(|| {
+                tokens.next_if(|token| token.bytes.start <= node.start_byte())
+            }) {
+                record(token.bytes.clone(), token.point.row);
+            }
+            // A scoped identifier wraps its name token. The walk visits both;
+            // only the token supplies a name link and consumes the name quota.
+            if is_identifier(node)
+                && !node
+                    .child_by_field_name("name")
+                    .is_some_and(|child| passes_through(node, child))
+                // `is_callee` walks to the parents. The name test is much
+                // cheaper and rejects most names, so it goes first.
+                && source.get(node.byte_range()).is_some_and(&test)
+                && is_callee(node, *lang)
+            {
+                record(node.byte_range(), node.start_position().row);
+            }
         }
+        debug_assert!(
+            tokens.next().is_none(),
+            "an exposed block has an item after its call token"
+        );
         result
     }
 
@@ -1150,7 +1566,7 @@ impl Labels {
             };
         };
         let mut result = WordDefinitions {
-            source: Some(WordViewSource::Code(tree)),
+            source: Some(WordViewSource::Code(tree, self.macros())),
             distinct_words: distinct_query_words(words),
             ..WordDefinitions::default()
         };
@@ -1169,8 +1585,9 @@ impl Labels {
         let comments = evidence
             .as_ref()
             .map_or(&[][..], |evidence| evidence.matches.as_slice());
-        let counted = definition_words(&result.distinct_words);
-        result.counted_words = (counted.count_ones() as usize).min(result.distinct_words.len());
+        let counted = definition_words(&result.distinct_words)
+            .fold(0u16, |mask, (index, _)| mask | (1 << index));
+        result.counted_words = counted.count_ones() as usize;
         result.collect_code_matches(decls, comments, counted, max_name_bytes);
         if let Some(evidence) = evidence {
             for function in evidence.c_functions {
@@ -1228,6 +1645,15 @@ impl Labels {
         let Parts::Code { lang, tree, .. } = &self.parts else {
             return (CallShape::Other, None);
         };
+        if let Some(token) = self.macros().token_at(start) {
+            return (
+                CallShape::Other,
+                token
+                    .is_call
+                    .then(|| source.get(token.bytes.clone()))
+                    .flatten(),
+            );
+        }
         let Some(node) = node_at(tree, start).filter(|n| is_identifier(*n) && is_callee(*n, *lang))
         else {
             return (CallShape::Other, None);
@@ -1310,6 +1736,9 @@ impl Labels {
                     return Role::Def;
                 }
                 let byte = range.start;
+                if let Some(token) = self.macros().token_at(byte) {
+                    return if token.is_call { Role::Call } else { Role::Ref };
+                }
                 let identifier = node_at(tree, byte).filter(|&node| is_identifier(node));
                 if identifier.is_some_and(|node| is_callee(node, *lang)) {
                     return Role::Call;
@@ -1344,7 +1773,7 @@ impl Labels {
             Parts::Code { decls, holders, .. } => {
                 let index = holders.get_or_init(|| HolderIndex::new(decls)).at(byte)?;
                 let decl = &decls[index];
-                Some(Holder::with_last_row(decl, decl.last_row))
+                Some(Holder::with_last_row(decl, decl.last_row, None))
             }
             Parts::Fields {
                 sections: Some(sections),
@@ -1420,14 +1849,19 @@ impl UseRows<'_> {
     }
 
     fn selects(&self, node: Node<'_>, source: &str) -> bool {
+        self.selected.is_some()
+            && node.child_count() == 0
+            && !node.is_missing()
+            && is_identifier(node)
+            && !self.is_definition(node)
+            && self.selects_name(source.get(node.byte_range()))
+    }
+
+    fn selects_name(&self, text: Option<&str>) -> bool {
         self.selected.is_some_and(|selected| {
-            node.child_count() == 0
-                && !node.is_missing()
-                && is_identifier(node)
-                && !self.is_definition(node)
-                && source.get(node.byte_range()).is_some_and(|text| {
-                    !text.is_empty() && text.len() <= MAX_NAME_BYTES && selected(text)
-                })
+            text.is_some_and(|text| {
+                !text.is_empty() && text.len() <= MAX_NAME_BYTES && selected(text)
+            })
         })
     }
 
@@ -1454,10 +1888,11 @@ fn walk_call_sites<'a>(
     source: &'a str,
     lang: Language,
     declarations: Vec<GraphDeclaration<'a>>,
-    max_calls: usize,
+    limits: (usize, usize),
     use_names: Option<&dyn Fn(&str) -> bool>,
-    max_uses: usize,
+    macros: &MacroLookup,
 ) -> CallSites<'a> {
+    let (max_calls, max_uses) = limits;
     let mut uses = UseRows {
         selected: use_names,
         definitions: use_names.map_or_else(HashSet::new, |_| {
@@ -1481,6 +1916,7 @@ fn walk_call_sites<'a>(
     let mut long_import_names = 0;
     let kinds = call_kinds(lang);
     let assign = assignment_language(lang);
+    let mut tokens = macros.tokens.iter().peekable();
     let walked = walk_graph(
         tree,
         &mut uses,
@@ -1541,24 +1977,59 @@ fn walk_call_sites<'a>(
                 None
             };
             let has_tree_call = tree_call.is_some();
+            let mut record_call = |site: CallSite| {
+                let Some(text) = source
+                    .get(site.name.clone())
+                    .filter(|text| !text.is_empty())
+                else {
+                    return Ok(());
+                };
+                if text.len() > MAX_NAME_BYTES {
+                    long_names += 1;
+                } else if sites.len() == max_calls {
+                    return Err(());
+                } else {
+                    sites.push(site);
+                }
+                Ok(())
+            };
+            // This is a source-order merge, not an append after the walk.
+            // A blanked name spends the same row quota as a tree call.
+            for token in std::iter::from_fn(|| {
+                tokens.next_if(|token| token.bytes.start <= node.start_byte())
+            }) {
+                let name = token.bytes.clone();
+                let line = row_to_line(token.point.row);
+                let column = token.point.column;
+                if token.is_call {
+                    record_call(CallSite {
+                        holder: holders.at(&declarations, name.start),
+                        name,
+                        line,
+                        column,
+                        shape: CallShape::Other,
+                        is_macro: true,
+                        macro_argument: false,
+                        below_import: false,
+                    })?;
+                } else if uses.selects_name(source.get(name.clone())) {
+                    uses.record(Some(UseSite {
+                        holder: holders.at(&declarations, name.start),
+                        name,
+                        line,
+                        column,
+                        role: UseRole::Ref,
+                    }));
+                }
+            }
             for (call, macro_argument) in [(macro_call, true), (tree_call, false)] {
                 let Some(call) = call else { continue };
                 if uses.is_definition(call.token) {
                     continue;
                 }
                 let name = call.token.byte_range();
-                let Some(text) = source.get(name.clone()).filter(|text| !text.is_empty()) else {
-                    continue;
-                };
-                if text.len() > MAX_NAME_BYTES {
-                    long_names += 1;
-                    continue;
-                }
-                if sites.len() == max_calls {
-                    return Err(());
-                }
                 let point = call.token.start_position();
-                sites.push(CallSite {
+                record_call(CallSite {
                     holder: holders.at(&declarations, name.start),
                     name,
                     line: row_to_line(point.row),
@@ -1567,7 +2038,7 @@ fn walk_call_sites<'a>(
                     is_macro: call.is_macro,
                     macro_argument,
                     below_import: in_import,
-                });
+                })?;
             }
             if !has_tree_call && uses.selects(node, source) {
                 let name = node.byte_range();
@@ -1599,6 +2070,10 @@ fn walk_call_sites<'a>(
             })
         },
         |frame, uses| uses.record(frame.macro_tokens.and_then(|tokens| tokens.pending_use)),
+    );
+    debug_assert!(
+        walked.is_err() || tokens.next().is_none(),
+        "every exposed block has a later item"
     );
     match walked {
         Ok(()) => CallSites::Complete {
@@ -2181,14 +2656,18 @@ impl Labelling {
         }
         let (role, range) = best?;
         let absolute = line_start + range.start..line_start + range.end;
-        let (holder, def) = match self {
-            Labelling::Labelled(labels) if role != Role::Partial || labels.is_markdown() => (
-                labels.holder(absolute.start),
-                (role == Role::Def)
+        let (holder, def, def_macro) = match self {
+            Labelling::Labelled(labels) if role != Role::Partial || labels.is_markdown() => {
+                let def = (role == Role::Def)
                     .then(|| labels.definition_at(&absolute))
-                    .flatten(),
-            ),
-            _ => (None, None),
+                    .flatten();
+                (
+                    labels.holder(absolute.start),
+                    def,
+                    def.and_then(|decl| labels.macros().origin_name(decl.name_bytes.start)),
+                )
+            }
+            _ => (None, None, None),
         };
         Some(LineHit {
             role,
@@ -2196,12 +2675,13 @@ impl Labelling {
             holder,
             def_lines: def.map(|d| (row_to_line(d.first_row), row_to_line(d.last_row))),
             def_scoped: def.is_some_and(|d| d.scope.is_some()),
+            def_macro,
         })
     }
 }
 
 /// Whether the match has an identifier character right before or after it.
-pub(super) fn is_partial(line: &str, range: &Range<usize>) -> bool {
+pub(crate) fn is_partial(line: &str, range: &Range<usize>) -> bool {
     line[..range.start]
         .chars()
         .next_back()

@@ -5,7 +5,7 @@ description: "Use for skim graph callers, impact, shortest call chains, the shar
 category: architecture
 directories: [crates/rskim/src/cmd/graph/]
 created: 2026-12-03
-updated: 2026-12-12
+updated: 2026-12-29
 ---
 
 # Code Graph
@@ -41,6 +41,8 @@ Graph starts no program, writes no file and records no analytics row. `graph` is
 4. The planner uses path order and charges the parse budget from the first read's lengths. It uses search's `PER_FILE_PARSE_CAP` (1 MiB).
 5. Each parse task re-reads with the same owner. It checks length and digest before extraction. `Extract::Calls` leaves use extraction off. `Extract::CallsAndUses` borrows the seed set and requests seed-name use rows from the same cursor walk as calls.
 6. `parse_window` gives the scan pool up to 32 jobs. Each queued, active or completed job holds one slot. The caller merges the oldest slot in path order, then submits a new job. The total call cut gives `edge_cap` to that file and all later jobs. At that cut, the read and per-file counters include the rest of the counter group. This group controls counters only, not task starts.
+
+Call, use and seed reads parse Rust with `parse_macro_items`, so they see the items in brace macro blocks. The two-tree rule and its bounds are in [symbol-read](../symbol-read/KNOWLEDGE.md#rust-macro-blocks-macro_itemsrs). Cycles uses the plain parse. The graph parse byte counters do not include the extra parses.
 
 Use the same candidate index for the build, coverage re-read and usage re-read. See cmd-search KB-INV-6 and KB-INV-12.
 `not_code + out_of_scope + code left_out + admitted = candidates`, before the count of paths left out during enumeration.
@@ -317,7 +319,10 @@ The same file-account check applies, with `out_of_scope` as a separate term. It 
   A text cut does not change the walk or coverage result. Path JSON still gives the full selected chain.
 - JSON values carry the exact source text; a reader that shows them to a person escapes format controls itself.
   This covers names, holders and PATH `seeds`. The text view escapes C0, C1 and bidi controls; JSON does not.
-- Quote paths in root notices. Put the root notice on stderr and in JSON `notices`. Send result notices to stderr after stdout flushes or reports a closed pipe.
+- Quote paths in root notices. Put the root notice on stderr and in JSON `notices`. Send notices to stderr after stdout flushes or reports a closed pipe, except for unread macro notices on a hit.
+- Count unread Rust macro blocks with the whole queried name during the verified parse read. Edge caps do not discard counts from parse tasks that ran.
+- For a name or endpoint count, on a hit, send it to stderr before stdout. On a miss, add it to the miss notice. Keep the coverage verdict and exit code.
+- In JSON, add `query.macro_blocks_not_read` only for a nonzero count. A path gives `from` and `to` counts in this field. Impact by file counts all unread blocks of the file from the seed scan; its notice goes before stdout on a hit and on a miss. Cycles does not count blocks.
 - Errors use the `skim graph: ` prefix. If Skim cannot start the query, `--json` also gives an `error` object.
   Use `UsageError::message()`. Use `write_line_to_stderr` for best-effort diagnostics, also for `skim graph [debug]: ` lines.
 

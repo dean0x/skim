@@ -7,8 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.19.0] - 2026-12-29
+
+A `skim search` for several words now ignores case and common words such as `the`.
+Search, `--symbol` and `skim graph` find definitions inside Rust macro blocks.
+The views of `eslint`, `ruff check` and `swiftlint` keep the message of each finding.
+
+**After the upgrade, run `skim init` again.** It updates the search guidance for your agent.
+Use the same `--agent` and `--project` options as the first time.
+
+**Read this before you upgrade:**
+
+- **A search for several words can list more files.** A file that holds only ignored words is no longer listed.
+- **The JSON of `skim search` and `skim graph` has more fields.** In a word search, `words`, `word_counts` and `words_total` now hold only the words that count, and `case` is `insensitive`.
+
+### Added
+
+- `skim search`, `skim FILE --symbol` and `skim graph` find definitions inside Rust brace macro blocks, such as `cfg_rt! { }`.
+  Skim does not expand macros. A block with other content, such as `bitflags!`, stays unread.
+  For a name, search and `skim graph` say how many unread blocks hold it. `skim graph impact PATH` says how many unread blocks PATH has. `--symbol` says it when it finds no declaration.
+- A word search can point to one more definition in a code file.
+  Its name holds a query word, and its name, comment and body hold at least two.
+- New JSON fields: `added_definition`, `ignored_words`, `definitions.macro_blocks_not_read`, `definitions.sites_not_listed`, `definitions.sites[].macro`, `files[].occurrences[].counted` and, in `skim graph`, `query.macro_blocks_not_read`.
+
 ### Changed
 
+- A list of words ignores case and common English words. If fewer than two other words remain, all words count.
+  The files that the old rule finds come first. Files that match only without case and common words follow them.
+  With `-i`, `-S`, `-w` or `--def`, no word is ignored.
+- The answer names the ignored words. If files with all the words are after the page, it gives their count and the flag that lists them.
+- A list can have more than 16 words if at most 16 of them count.
+- We measured 135 questions about three repositories that were new to this work.
+  The answer names a right definition for 60 (before: 44). No question lost its answer. Many of these questions still find no right definition.
+  One author wrote the questions, did not see the changes and did not run skim. A second reader confirmed the right places.
+  We fixed the programs and the pass rule first, and ran the questions one time.
+  The median answer to these questions has 3,563 characters (before: 3,572).
+- Across four repositories, the largest average increase in CPU use for search was 2.3%.
+- In tokio, which has many macro blocks, a normal search uses about 19% more CPU.
 - The views of `eslint`, `ruff check` and `swiftlint` keep the message of each finding, with its place and its rule. Before, a view could leave the messages out.
   This is true for `skim <command>` and for auto mode, where a `ruff check` text with findings now also gets a view.
 - For these three linters, the text of the tool shows if the view is not clearly shorter. A view has at most 3/4 of the characters of the text.
@@ -18,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The note about Markdown files whose sections are not shown prints only if a printed line comes from such a file.
+- An empty Markdown heading gives no `[]` prefix, and no line of a heading gets a prefix.
+- For a word search, the note about files with no labels says how many listed files show no definition or section name.
 - If `ruff check` cannot parse a file, skim shows the text of ruff. Before, skim printed a JSON report.
 - The view of a passed `skim ruff check` hides source lines. Now a line on stderr says so.
 - `skim npm run lint` with eslint can give a view if the package has no name or no version.

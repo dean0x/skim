@@ -465,7 +465,7 @@ impl NamedOmission<'_> {
 
 struct Frame<'a> {
     report: &'a Report<'a>,
-    usual: &'a UsualView,
+    usual: &'a UsualView<'a>,
 }
 
 impl Frame<'_> {
@@ -520,6 +520,7 @@ impl Frame<'_> {
     ) -> Rendered {
         let mut stdout = String::new();
         let word_body = bodies.filter(|b| self.word_body(b));
+        let mut markdown_note = None;
         let mut stderr = if word_body.is_some() {
             Vec::new()
         } else {
@@ -546,7 +547,7 @@ impl Frame<'_> {
                     );
                 }
             } else {
-                self.usual.write_prefix(&mut stdout, prefix);
+                markdown_note = self.usual.write_prefix(&mut stdout, prefix);
             }
         }
         if let Some(marker) = self.marker(bodies, prefix) {
@@ -561,11 +562,13 @@ impl Frame<'_> {
         }
         let cut = self.usual.summary_lines_cut(prefix);
         let _ = writeln!(stdout, "{}", render::total_line(self.report, cut));
-        Rendered { stdout, stderr }
+        let mut rendered = Rendered { stdout, stderr };
+        rendered.prepend_markdown_sections_notice(markdown_note);
+        rendered
     }
 }
 
-fn usual_for(report: &Report<'_>, bodies: &BodyChoice<'_, '_>) -> Option<UsualView> {
+fn usual_for<'a>(report: &Report<'a>, bodies: &BodyChoice<'_, '_>) -> Option<UsualView<'a>> {
     if render::word_view(report) || bodies.kept.is_empty() {
         return None;
     }
@@ -632,7 +635,7 @@ pub(super) fn render(
                 .stderr
                 .push(no_body_note(report.scan.parse.unlabelled_files));
         }
-        answer.with_markdown_sections_notice(report.scan)
+        answer
     };
     if full.stdout.len() <= limit {
         return note(full);
@@ -660,7 +663,7 @@ pub(super) fn render(
 /// answer if that is not larger. The flag tells whether the full answer prints.
 fn fill_or_full(
     report: &Report<'_>,
-    usual: &UsualView,
+    usual: &UsualView<'_>,
     bodies: Option<&Bodies<'_>>,
     limit: usize,
     measure: Measure<'_>,
@@ -697,7 +700,7 @@ fn fill_or_full(
 /// `None` if no trial fits.
 fn fill(
     report: &Report<'_>,
-    usual: &UsualView,
+    usual: &UsualView<'_>,
     bodies: Option<&Bodies<'_>>,
     limit: usize,
     measure: Measure<'_>,

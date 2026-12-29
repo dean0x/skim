@@ -317,6 +317,33 @@ fn a_complete_miss_names_zero_one_or_two_parsed_files_and_definitions() {
 }
 
 #[test]
+fn a_macro_miss_reports_the_count_even_when_coverage_is_incomplete() {
+    let paths = [Path::new("a.rs")];
+    let files = ["bad! { target => target }\n"];
+    let graph = build_fixture(
+        &paths,
+        &files,
+        build::Limits {
+            calls_per_file: 0,
+            ..build::Limits::default()
+        },
+    );
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
+    let read = |i: usize| Read::Text(files[i].to_owned());
+    let check = complete::check(&graph, &walk, complete::Limits::default(), None, read);
+    let flags = flags(true);
+    let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(&paths));
+
+    let (page, notices) = json_view(&report, read);
+    let miss =
+        "no call of \"target\" in 0 parsed files (0 definitions); 1 macro block in 1 file not read";
+    assert_eq!(page["complete"], false);
+    assert_eq!(page["query"]["macro_blocks_not_read"], 1);
+    assert_eq!(notices.last().map(String::as_str), Some(miss));
+    assert_eq!(page["notices"], json!(notices));
+}
+
+#[test]
 fn a_parse_count_mismatch_keeps_edges_in_an_incomplete_report() {
     assert_accounting_mismatch(
         2,
@@ -480,6 +507,7 @@ fn impact_path_json_keeps_long_and_cut_seed_counts_distinct() {
             ImpactTarget::Path {
                 path,
                 seed_bytes: 0,
+                unread_macros: 0,
             },
         ),
         &graph,

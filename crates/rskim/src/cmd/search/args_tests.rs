@@ -163,6 +163,30 @@ fn the_help_text_states_the_called_definitions_the_name_rank_and_the_call_assign
 }
 
 #[test]
+fn the_help_text_states_the_counted_word_rule_and_the_added_pointer() {
+    let missing: Vec<_> = [
+        "It ignores case and common words such as the.",
+        "If fewer than two other words remain, all words count.",
+        "First come the files of the exact rule: each word as typed, with case.",
+        "Then come files that match only without case and common words.",
+        "A file that holds only ignored words is not listed.",
+        "-i, -S, -w and --def turn this rule off.",
+        "One more pointer can name a definition with a query word in its name",
+        "and two or more in its name, comment and body.",
+        "A file never has more than two def pointers.",
+        "A body above 200 lines gives no words.",
+        "but the added pointer also reads the body.",
+        "plain item in a brace macro block also counts",
+        "The default is case sensitive, except for a list of words.",
+    ]
+    .into_iter()
+    .filter(|needle| !SEARCH_HELP_TEXT.contains(needle))
+    .collect();
+    assert!(missing.is_empty(), "the help text must mention {missing:?}");
+    assert!(!SEARCH_HELP_TEXT.contains("Files that hold all the words come first"));
+}
+
+#[test]
 fn the_help_text_explains_the_repeated_subcommand_error() {
     assert!(
         SEARCH_HELP_TEXT
@@ -708,7 +732,10 @@ fn words_are_split_on_ascii_whitespace_and_deduplicated() {
     let flags = query(&["alpha  beta\tgamma\nalpha"]);
     assert_eq!(
         flags.shape,
-        QueryShape::Words(vec!["alpha".into(), "beta".into(), "gamma".into()])
+        QueryShape::Words(WordQuery::Counted {
+            words: vec!["alpha".into(), "beta".into(), "gamma".into()],
+            typed: TypedWords::Exact(vec!["alpha".into(), "beta".into(), "gamma".into()]),
+        })
     );
 }
 
@@ -735,15 +762,61 @@ fn a_non_ascii_space_does_not_split() {
 }
 
 #[test]
-fn the_word_count_is_bounded() {
-    let sixteen: Vec<String> = (0..MAX_WORDS).map(|n| format!("w{n}")).collect();
-    let flags = query(&[sixteen.join(" ").as_str()]);
-    assert!(matches!(flags.shape, QueryShape::Words(ref w) if w.len() == MAX_WORDS));
+fn explicit_word_rules_keep_the_previous_limit_and_error() {
+    let sixteen = (0..MAX_WORDS).map(|n| format!("w{n}")).collect::<Vec<_>>();
+    let phrase = sixteen.join(" ");
+    let seventeen = format!("the {phrase}");
+    for switches in [&["-i"][..], &["-S"], &["-w"], &["--def", "--tokens", "500"]] {
+        let mut args = switches.to_vec();
+        args.push(&phrase);
+        assert_eq!(
+            query(&args).shape,
+            QueryShape::Words(WordQuery::Legacy(sixteen.clone()))
+        );
+        args.pop();
+        args.push(&seventeen);
+        assert_eq!(
+            error(&args),
+            "at most 16 words; use -E for a longer pattern"
+        );
+    }
+}
 
-    let seventeen: Vec<String> = (0..=MAX_WORDS).map(|n| format!("w{n}")).collect();
+#[test]
+fn default_word_lists_keep_all_terms_with_fewer_than_two_content_words() {
+    for (phrase, expected) in [
+        ("the OF", &["the", "OF"][..]),
+        ("the fetch OF", &["the", "fetch", "OF"][..]),
+    ] {
+        let (scan, _) = super::super::build_query(&query(&[phrase])).unwrap();
+        assert_eq!(scan.words, expected);
+    }
+}
+
+#[test]
+fn default_word_lists_count_case_variants_once_without_becoming_a_pattern() {
+    for (phrase, expected) in [
+        ("Timeout timeout", &["Timeout"][..]),
+        ("Error error fetch", &["Error", "fetch"][..]),
+    ] {
+        let flags = query(&[phrase]);
+        assert!(matches!(flags.shape, QueryShape::Words(_)));
+        let (scan, _) = super::super::build_query(&flags).unwrap();
+        assert_eq!(scan.words, expected);
+    }
+    assert_eq!(pattern_of(&query(&["Timeout Timeout"])), ("Timeout", true));
+}
+
+#[test]
+fn default_word_limit_counts_terms_after_case_deduplication_and_filtering() {
+    let sixteen = (0..MAX_WORDS).map(|n| format!("w{n}")).collect::<Vec<_>>();
+    let phrase = format!("the of in {} W0", sixteen.join(" "));
+    let (scan, _) = super::super::build_query(&query(&[&phrase])).unwrap();
+    assert_eq!(scan.words, sixteen);
+    let seventeen = format!("{phrase} w16");
     assert_eq!(
-        error(&[seventeen.join(" ").as_str()]),
-        "at most 16 words; use -E for a longer pattern"
+        error(&[&seventeen]),
+        "at most 16 counted words; use -E for a longer pattern"
     );
 }
 

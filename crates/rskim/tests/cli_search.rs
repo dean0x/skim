@@ -736,7 +736,7 @@ fn markdown_search_escapes_heading_delimiters_only_in_text_labels() {
     );
     repo.track_all();
 
-    let run = repo.search(&["retry delay"]);
+    let run = repo.search(&["-w", "retry delay"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let escaped = r"\x64ef names: Review [Retry], doc\x3A Delay\u{2028}A\u{2029}B";
     assert!(
@@ -744,6 +744,13 @@ fn markdown_search_escapes_heading_delimiters_only_in_text_labels() {
             .contains(&format!("def guide.md:1-4: {escaped}").as_str()),
         "{}",
         run.stdout
+    );
+
+    let run = repo.search(&["retry delay"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.lines()
+            .contains(&format!("guide.md:1: # {name}").as_str())
     );
     assert!(
         run.lines()
@@ -1912,6 +1919,100 @@ fn one_query_run_many_times_under_parallel_load_gives_one_order() {
 // ============================================================================
 
 #[test]
+fn a_rust_macro_block_shows_the_original_definition_range_and_call_holder() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/lib.rs",
+        "cfg_rt! {\n    fn task() {\n        task();\n    }\n}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["task"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.lines().contains(&"def src/lib.rs:2-4: fn task() {"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.lines().contains(&"src/lib.rs:3: [task] task();"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.stderr,
+        "skim search: definitions from macro blocks: cfg_rt!\n"
+    );
+    let json = json_of(&repo.search(&["task", "--json"]));
+    assert_eq!(json["definitions"]["sites"][0]["macro"], "cfg_rt");
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 0);
+}
+
+#[test]
+fn a_rejected_macro_block_reports_a_singular_definition_miss() {
+    let repo = SearchRepo::new();
+    repo.write("src/lib.rs", "bad! { needle => needle }\n");
+    repo.track_all();
+
+    let run = repo.search(&["needle"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(
+        run.stdout.lines().next(),
+        Some("def: none found; 1 macro block in 1 file not read")
+    );
+    let json = json_of(&repo.search(&["needle", "--json"]));
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 1);
+}
+
+#[test]
+fn only_a_bare_name_states_a_count_of_unread_macro_blocks() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/lib.rs",
+        "bitflags! { pub struct Flags: u32 { const ALPHA = 1; } }\n",
+    );
+    repo.track_all();
+
+    let json = json_of(&repo.search(&["Flags", "--json"]));
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 1);
+    for args in [
+        &["Flags ALPHA", "--json"][..],
+        &["-E", "Flags", "--json"],
+        &["u32 {", "--json"],
+    ] {
+        let json = json_of(&repo.search(args));
+        let definitions = json["definitions"].as_object().unwrap();
+        assert!(
+            !definitions.contains_key("macro_blocks_not_read"),
+            "{args:?}: {json}"
+        );
+    }
+}
+
+#[test]
+fn an_unread_macro_block_does_not_suppress_a_known_definition_body() {
+    let repo = SearchRepo::new();
+    repo.write("src/known.rs", "fn needle() {\n    println!(\"hi\");\n}\n");
+    repo.write("src/unknown.rs", "bad! { needle => ignored }\n");
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--def"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stdout
+            .starts_with("def src/known.rs:1-3:\nfn needle() {\n    println!(\"hi\");\n}\n")
+    );
+    assert_eq!(
+        run.stderr,
+        "skim search: 1 macro block in 1 file not read\n"
+    );
+
+    let json = json_of(&repo.search(&["needle", "--def", "--json"]));
+    assert_eq!(json["definitions"]["count"], 1);
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 1);
+}
+
+#[test]
 fn two_rust_definitions_of_one_name_print_both_and_the_clash_note() {
     let repo = SearchRepo::new();
     repo.write("a/one.rs", "pub fn dup() {}\n");
@@ -2225,6 +2326,44 @@ fn each_definition_site_resolves_through_symbol_to_the_same_line_range() {
 // ============================================================================
 
 #[test]
+fn default_words_find_capitals_that_a_single_name_does_not() {
+    let repo = SearchRepo::new();
+    repo.write("src/a.rs", "fn FetchData() {}\n");
+    repo.track_all();
+
+    let words = repo.search(&["fetch data"]);
+    assert_eq!(words.code, 0, "{}", words.stderr);
+    assert!(
+        words.stdout.contains("fn FetchData() {}"),
+        "{}",
+        words.stdout
+    );
+    let name = repo.search(&["fetchData"]);
+    assert_eq!(name.code, 1, "{}", name.stdout);
+}
+
+#[test]
+fn default_words_check_the_limit_after_removing_common_words() {
+    let repo = SearchRepo::new();
+    let terms = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa";
+    repo.write("src/a.rs", format!("// {terms}\nfn oscar_papa() {{}}\n"));
+    repo.track_all();
+
+    let phrase = format!("the of in {terms}");
+    let run = repo.search(&[&phrase]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("fn oscar_papa() {}"), "{}", run.stdout);
+
+    let over_limit = format!("{phrase} quebec");
+    let run = repo.search(&[&over_limit]);
+    assert_eq!(run.code, 2);
+    assert_eq!(
+        run.stderr,
+        "skim search: at most 16 counted words; use -E for a longer pattern\n"
+    );
+}
+
+#[test]
 fn word_pages_are_slices_of_the_same_ranked_list_in_text_and_json() {
     let repo = SearchRepo::new();
     let expected = [
@@ -2411,7 +2550,7 @@ fn word_query_json_lists_only_comment_words_in_query_order() {
 }
 
 #[test]
-fn a_word_query_points_to_a_declaration_without_a_matching_name_line() {
+fn default_words_list_a_name_that_whole_words_only_point_to() {
     let repo = SearchRepo::new();
     repo.write(
         "src/a.rs",
@@ -2419,17 +2558,37 @@ fn a_word_query_points_to_a_declaration_without_a_matching_name_line() {
     );
     repo.track_all();
 
-    let run = repo.search(&["fetch data"]);
+    let run = repo.search(&["-w", "fetch data"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("src/a.rs  fetch=1 data=1\nsrc/a.rs:2: struct FetchData {\ndef src/a.rs:2-4: FetchData\nsrc/a.rs:1: [top] // fetch data\n"), "{}", run.stdout);
+    let exact = json_of(&repo.search(&["-w", "fetch data", "--json"]));
+    assert_eq!(
+        exact["files"][0]["name_match"]["text"],
+        "struct FetchData {"
+    );
+    assert_eq!(
+        exact["files"][0]["occurrences"].as_array().unwrap().len(),
+        1
+    );
+
+    let run = repo.search(&["fetch data"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
-        run.stdout.contains("total: 1 line in 1 file holds a word;"),
+        run.stdout
+            .contains("src/a.rs:2: [FetchData] struct FetchData {"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("total: 2 lines in 1 file holds a word;"),
         "{}",
         run.stdout
     );
     let json = json_of(&repo.search(&["fetch data", "--json"]));
-    assert_eq!(json["files"][0]["name_match"]["text"], "struct FetchData {");
-    assert_eq!(json["files"][0]["occurrences"].as_array().unwrap().len(), 1);
+    let occurrences = json["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert!(occurrences.iter().any(|hit| hit["line"] == 2));
 }
 
 #[test]
@@ -3441,4 +3600,208 @@ fn corrected_body_tiers_only_print_a_whole_name_for_one_word() {
         repeated.stdout
     );
     assert!(!repeated.stdout.contains("\nfn transport() {}\n"));
+}
+
+#[test]
+fn default_word_pages_start_with_the_exact_view() {
+    let repo = SearchRepo::new();
+    repo.write("a.txt", "the Cache Buffer\n");
+    repo.write("b.txt", "the\n");
+    let zero_counted = ["b.txt"];
+    let rows = |args: &[&str]| {
+        let run = repo.search(args);
+        json_of(&run)["files"].as_array().unwrap().clone()
+    };
+    let check =
+        |phrase: &str, excluded: &[&str]| {
+            let exact = rows(&[phrase, "-S", "--json", "--limit", "40"]);
+            let expected: Vec<_> = exact
+                .iter()
+                .filter_map(|row| {
+                    let path = row["path"].as_str().unwrap();
+                    (!excluded.contains(&path)).then_some(path)
+                })
+                .collect();
+            assert!(!expected.is_empty());
+            let actual = rows(&[phrase, "--json", "--limit", "40"]);
+            let paths: Vec<_> = actual
+                .iter()
+                .map(|row| row["path"].as_str().unwrap())
+                .collect();
+            assert!(
+                paths.starts_with(&expected),
+                "{phrase}: {paths:?} does not start with {expected:?}"
+            );
+            assert!(paths.iter().all(|path| !excluded.contains(path)));
+            let page_size = 3;
+            let pages: Vec<_> = (0..actual.len())
+                .step_by(page_size)
+                .flat_map(|offset| {
+                    rows(&[
+                        phrase,
+                        "--json",
+                        "--limit",
+                        "3",
+                        "--offset",
+                        &offset.to_string(),
+                    ])
+                })
+                .collect();
+            assert_eq!(pages, actual);
+            assert!(actual.windows(2).all(
+                |rows| rows[0]["score"].as_f64().unwrap() >= rows[1]["score"].as_f64().unwrap()
+            ));
+        };
+    repo.track_all();
+    check("the Cache Buffer", &zero_counted);
+    repo.write("c.txt", "Cache Buffer\n");
+    repo.write("partial.txt", "Cache\n");
+    for index in 0..3 {
+        repo.write(&format!("new{index}.txt"), "cache buffer\n");
+    }
+    repo.track_all();
+    check("Cache Buffer", &[]);
+    check("the Cache Buffer", &zero_counted);
+    repo.write("d.txt", "Cache Buffer\n");
+    repo.track_all();
+    check("Cache Buffer", &[]);
+}
+
+#[test]
+fn a_file_with_only_an_ignored_word_gives_no_match() {
+    let repo = SearchRepo::new();
+    repo.write("b.txt", "the\n");
+    repo.track_all();
+    assert_eq!(repo.search(&["-S", "the Cache Buffer"]).code, 0);
+    let run = repo.search(&["the Cache Buffer", "--json"]);
+    assert_eq!(run.code, 1);
+    let result = json_of(&run);
+    assert_eq!(result["total_files"], 0);
+    assert_eq!(result["total_lines"], 0);
+    assert_eq!(result["ignored_words"], serde_json::json!(["the"]));
+    let run = repo.search(&["the Cache Buffer"]);
+    assert_eq!(run.code, 1);
+    assert!(
+        run.stderr.contains("left out; ignored: the)"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_word_list_names_the_ignored_words_in_its_header_and_json() {
+    let repo = SearchRepo::new();
+    for path in ["a.rs", "b.rs", "c.rs"] {
+        repo.write(path, "// cache buffer\n");
+    }
+    repo.track_all();
+    let typed = "The cache of the BUFFER";
+    let run = repo.search(&[typed]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stdout
+            .contains("files: 3 hold all 2 words (ignored: The, of); 3 listed\n"),
+        "{}",
+        run.stdout
+    );
+    let result = json_of(&repo.search(&[typed, "--json"]));
+    assert_eq!(result["words"], serde_json::json!(["cache", "BUFFER"]));
+    assert_eq!(result["ignored_words"], serde_json::json!(["The", "of"]));
+    assert_eq!(result["case"], "insensitive");
+    assert_eq!(result["files_with_all_words"], 3);
+    assert_eq!(result["files"][0]["words_total"], 2);
+}
+
+#[test]
+fn a_stronger_new_rival_does_not_change_a_body_that_just_fits_its_budget() {
+    let repo = SearchRepo::new();
+    // `fetch_all` has one more word than `fetch_data`, but only with its body.
+    repo.write(
+        "a.rs",
+        "fn fetch_data() { let amber = 1; }\n\n\
+         fn fetch_all() {\n    let data = 1;\n    let lock = 2;\n}\n",
+    );
+    let query = ["fetch data lock", "--def", "--tokens"];
+    let wide = repo.search(&[query[0], query[1], query[2], "5000"]);
+    let limit = budget_tokens(&wide.stdout).to_string();
+    let run = repo.search(&[query[0], query[1], query[2], &limit]);
+    assert_eq!(run.code, 0);
+    assert_eq!(
+        run.stdout,
+        "def a.rs:1-1:\nfn fetch_data() { let amber = 1; }\n\
+         3 matching lines not shown; use the same search without --def\n\
+         total: 4 lines in 1 file holds a word; 1 files searched, 0 left out\n"
+    );
+    assert_eq!(run.stdout, wide.stdout);
+}
+
+#[test]
+fn a_word_query_adds_one_definition_whose_second_word_is_in_its_body() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "// fetch data lock\nfn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["fetch data lock"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains(
+            "\ndef a.rs:2-2: fetch_data, doc: lock\n\
+             def a.rs:3-5: fetch_all\n\
+             a.rs:2: [fetch_data] fn fetch_data() {}\n"
+        ),
+        "{}",
+        run.stdout
+    );
+    let value = json_of(&repo.search(&["fetch data lock", "--json"]));
+    assert_eq!(value["files"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        value["files"][0]["added_definition"],
+        serde_json::json!({"name":"fetch_all", "line":3, "first_line":3, "end_line":5})
+    );
+    // A body search has the word rule without an added place.
+    let body = repo.search(&["fetch data lock", "--def", "--tokens", "5000"]);
+    assert_eq!(body.code, 0, "{}", body.stderr);
+    assert!(
+        !body.lines().contains(&"def a.rs:3-5: fetch_all"),
+        "{}",
+        body.stdout
+    );
+}
+
+#[test]
+fn a_word_query_adds_no_third_definition_to_a_file_that_shows_two() {
+    let repo = SearchRepo::new();
+    let rival = "fn fetch_all() {\n    let data = 1;\n    let lock = 2;\n}\n";
+    // `fetch_data_lock` has the most words in its name. With its comment,
+    // `fetch` has the most words.
+    repo.write(
+        "two.rs",
+        format!("fn fetch_data_lock() {{}}\n// data lock cache\nfn fetch() {{}}\n{rival}"),
+    );
+    repo.write(
+        "one.rs",
+        format!("fn fetch_data_lock() {{}}\n{rival}// data cache\n"),
+    );
+    repo.track_all();
+    let query = "fetch data lock cache";
+
+    let value = json_of(&repo.search(&[query, "--json"]));
+    let files = value["files"].as_array().unwrap();
+    let file = |path: &str| files.iter().find(|file| file["path"] == path).unwrap();
+    let two = file("two.rs");
+    assert_eq!(two["definition"]["name"], "fetch");
+    assert_eq!(two["name_match"]["name"], "fetch_data_lock");
+    assert!(two.get("added_definition").is_none(), "{two}");
+    assert_eq!(file("one.rs")["added_definition"]["name"], "fetch_all");
+
+    let run = repo.search(&[query]);
+    assert!(
+        run.lines().contains(&"def one.rs:2-5: fetch_all"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("def two.rs:4-7"), "{}", run.stdout);
 }

@@ -335,9 +335,9 @@ Use `--symbol NAME` (file only) or `--max-lines N` for more. Use `SKIM_PASSTHROU
 
 {search_when}
 - One name: definition range, calls with holders, then role counts (`--all` lists them).
-- Quoted words: all-word files first; no `-C`/`--all`/`--full`. `doc: WORD`: only a comment has it. Check the code.
+- Quoted words: any case, exact files first; no `-C`/`--all`/`--full`. `doc: WORD`: only a comment has it. Check the code.
 - `--tokens N` limits text. `--def --tokens N` shows the best bodies whole.
-- As in `rg`: `-E`, `-i`, `-S`, `-w`, `-g GLOB`, `-t TYPE`, `-C N`, `-l`, `-c`. Default: case-sensitive literal.
+- As in `rg`: `-E`, `-i`, `-S`, `-w`, `-g GLOB`, `-t TYPE`, `-C N`, `-l`, `-c`. A name is case-sensitive.
 - Roles use syntax, not types. With several definitions, calls that fit the one in their file show `(def N)`.
 - `skim FILE --symbol NAME`: raw declaration text.
 - Exit codes: 0 match, 1 no match, 2 error.
@@ -922,7 +922,8 @@ mod tests {
             let missing: Vec<_> = [
                 "`doc: WORD`: only a comment has it. Check the code.",
                 "(def N)",
-                "Quoted words: all-word files first; no `-C`/`--all`/`--full`.",
+                "Quoted words: any case, exact files first; no `-C`/`--all`/`--full`.",
+                "A name is case-sensitive.",
             ]
             .into_iter()
             .filter(|needle| !text.contains(needle))

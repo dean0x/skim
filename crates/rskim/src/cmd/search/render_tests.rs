@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::cmd::search::args::MAX_LIMIT;
 use crate::cmd::search::rank::FilePrior;
 use crate::cmd::search::roles::{BestDeclaration, Holder, RoleCounts};
 use crate::cmd::search::scan::{CapsHit, ContextLine, Cost, DefinitionMode, ParseStats};
@@ -24,8 +25,10 @@ fn record(line: u32, role: Role, holder: Option<&str>, text: &str) -> Record {
             name: name.to_owned(),
             first_line: line,
             last_line: line,
+            heading_last_line: None,
         }),
         def_lines: None,
+        def_macro: None,
         call_def: None,
         call_shapes: Default::default(),
         text: text.to_owned(),
@@ -58,18 +61,26 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         prior,
         lines: (defs.len() + rest.len()) as u32,
         word_lines: Vec::new(),
+        exact: None,
+        protected_defs: Vec::new(),
+        counted_view: false,
+        uncounted_defs: Vec::new(),
+        ignored_only: Vec::new(),
         name_hit: false,
         unlabelled: None,
+        markdown_sections_not_shown: false,
         roles,
         assigned_calls: rest.iter().filter(|r| r.call_def.is_some()).count() as u32,
         call_shape_counts: Default::default(),
         links: Default::default(),
         best_declaration: None,
         best_name: None,
+        added_place: None,
         unmatched_name_line: None,
         rank_name_words: 0,
         defs,
         def_declarations: 0,
+        macro_blocks_not_read: 0,
         def_body: None,
         records: rest,
         context: Vec::new(),
@@ -79,6 +90,9 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
 fn scan_of(mut files: Vec<FileScan>) -> ScanOutput {
     files.sort_by(|a, b| a.path.cmp(&b.path));
     ScanOutput {
+        link_only: Vec::new(),
+        counted_words: false,
+        counted_unread_blocks: false,
         budget_definitions: Default::default(),
         files,
         searched_files: 364,
@@ -238,10 +252,31 @@ fn scan_fixture(
     args: &[&str],
     definition_mode: DefinitionMode,
 ) -> (QueryInfo, ScanOutput) {
+    scan_tree(&[("a.rs", source)], args, definition_mode)
+}
+
+/// A real scan of a small tree, so that each file of a word list has the data
+/// of both word rules.
+fn scan_tree(
+    files: &[(&str, &str)],
+    args: &[&str],
+    definition_mode: DefinitionMode,
+) -> (QueryInfo, ScanOutput) {
+    scan_tree_with(files, args, definition_mode, Limits::default())
+}
+
+fn scan_tree_with(
+    files: &[(&str, &str)],
+    args: &[&str],
+    definition_mode: DefinitionMode,
+    limits: Limits,
+) -> (QueryInfo, ScanOutput) {
     use crate::cmd::search::{args, build_query, scan, universe};
 
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.rs"), source).unwrap();
+    for (path, source) in files {
+        std::fs::write(dir.path().join(path), source).unwrap();
+    }
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
     let args::SearchAction::Query(flags) = args::parse_flags(&args).unwrap() else {
         panic!("expected query flags");
@@ -250,7 +285,7 @@ fn scan_fixture(
     let config = scan::ScanConfig {
         root: dir.path(),
         query: &query,
-        limits: Limits::default(),
+        limits,
         context: 0,
         definition_mode,
     };
@@ -468,12 +503,59 @@ fn a_definition_whose_name_is_not_on_its_first_line_says_where_the_name_is() {
 }
 
 #[test]
-fn a_result_with_no_definition_says_so() {
+fn a_result_with_no_definition_or_unread_block_keeps_its_text() {
     let scan = scan_of(vec![call_file("a.rs", FilePrior::Source, &[4])]);
+    let result = render_with(&pattern("run"), &scan, Layout::default(), Format::Text);
 
-    let output = text(&pattern("run"), &scan);
+    assert_eq!(lines(&result.stdout)[0], "def: none in labelled files");
+    assert!(result.stderr.is_empty());
+}
 
-    assert_eq!(lines(&output)[0], "def: none in labelled files");
+#[test]
+fn a_macro_definition_names_its_macro_in_json_and_one_escaped_notice() {
+    let name = "discard\u{202e}\u{7f}";
+    let def = Record {
+        def_macro: Some(name.into()),
+        ..definition(2, 2, 2, "run", "fn run() {}")
+    };
+    let scan = scan_of(vec![file("a.rs", FilePrior::Source, vec![def])]);
+    let query = pattern("run");
+
+    let result = render_with(&query, &scan, Layout::default(), Format::Text);
+    assert_eq!(lines(&result.stdout)[0], "def a.rs:2-2: fn run() {}");
+    assert_eq!(
+        result.stderr,
+        ["skim search: definitions from macro blocks: discard\\u{202e}\\x7F!"]
+    );
+
+    let result = render_with(&query, &scan, Layout::default(), Format::Json);
+    let json: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(json["definitions"]["sites"][0]["macro"], name);
+}
+
+#[test]
+fn a_macro_definition_miss_counts_unread_blocks_across_the_page_limit() {
+    let mut a = call_file("a.rs", FilePrior::Source, &[4]);
+    let mut b = call_file("b.rs", FilePrior::Source, &[1]);
+    a.macro_blocks_not_read = 1;
+    b.macro_blocks_not_read = 2;
+    let mut scan = scan_of(vec![a, b, call_file("c.rs", FilePrior::Source, &[2])]);
+    scan.counted_unread_blocks = true;
+    let query = pattern("run");
+    let layout = Layout {
+        limit: Some(1),
+        ..Layout::default()
+    };
+
+    let result = render_with(&query, &scan, layout, Format::Text);
+    assert_eq!(
+        lines(&result.stdout)[0],
+        "def: none found; 3 macro blocks in 2 files not read"
+    );
+
+    let result = render_with(&query, &scan, layout, Format::Json);
+    let json: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(json["definitions"]["macro_blocks_not_read"], 3);
 }
 
 #[test]
@@ -1636,6 +1718,7 @@ fn a_word_definition_pointer_adds_metadata_but_not_an_occurrence() {
         doc_words: Vec::new(),
         doc_limited: false,
         name_column: 7,
+        range: 0..0,
     });
     let scan = scan_of(vec![file]);
     let query = words(&["fetch", "data"]);
@@ -1681,6 +1764,7 @@ fn the_word_definition_pointer_shows_when_the_name_line_is_not_listed() {
             doc_words: Vec::new(),
             doc_limited: false,
             name_column: 7,
+            range: 0..0,
         });
         let scan = scan_of(vec![file]);
 
@@ -1725,9 +1809,26 @@ fn doc_only_words_keep_query_order_and_spelling_in_the_pointer_and_json() {
         value["files"][0]["definition"],
         json!({"name":"Fetch", "line":2, "first_line":2, "end_line":2, "doc_words":["Number", "Phone"]})
     );
+    let occurrences = value["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert!(occurrences.iter().any(|hit| hit["line"] == 2));
+}
+
+#[test]
+fn a_plain_word_definition_wins_equal_evidence_over_a_macro_block() {
+    let source = "discard! { fn earlier_task_poll() {} }\nfn later_task_poll() {}\n";
+    let labels =
+        super::super::roles::Labels::new(source, rskim_core::Language::Rust, "rs").unwrap();
+    let scored = labels.word_definitions(source, &["task", "poll"], 256);
+
+    assert_eq!(scored.matches.len(), 2);
     assert_eq!(
-        value["files"][0]["occurrences"].as_array().unwrap().len(),
-        1
+        scored.best_word_declaration().unwrap().site.name,
+        "later_task_poll"
+    );
+    assert_eq!(
+        scored.best_name_declaration().unwrap().site.name,
+        "later_task_poll"
     );
 }
 
@@ -2095,15 +2196,118 @@ fn one_markdown_section_cut_has_a_singular_notice_in_text_and_json() {
         FilePrior::Docs,
         vec![record(3, Role::Text, None, "needle")],
     )]);
-    scan.parse.markdown_sections_not_shown = 1;
+    scan.files[0].markdown_sections_not_shown = true;
     let query = pattern("needle");
     let note = "1 Markdown file has too many headings or headings that share a line; its sections are not shown";
-    let output = render_with(&query, &scan, Layout::default(), Format::Text);
+    let layout = Layout {
+        all: true,
+        ..Layout::default()
+    };
+    let output = render_with(&query, &scan, layout, Format::Text);
     assert_eq!(output.stderr, [format!("skim search: {note}")]);
     assert!(!output.stdout.contains(note));
-    assert_eq!(
-        json_of(&query, &scan, Layout::default())["notices"],
-        json!([note])
+    assert_eq!(json_of(&query, &scan, layout)["notices"], json!([note]));
+}
+
+#[test]
+fn markdown_section_notes_count_only_files_with_match_lines_on_the_page() {
+    let mut scan = scan_of(
+        ["a.md", "b.md", "c.md"]
+            .map(|path| {
+                file(
+                    path,
+                    FilePrior::Docs,
+                    vec![record(3, Role::Text, None, "needle")],
+                )
+            })
+            .into(),
+    );
+    scan.files[0].markdown_sections_not_shown = true;
+    scan.files[1].markdown_sections_not_shown = true;
+    let query = pattern("needle");
+    for (offset, path, count) in [(0, "a.md", 1), (1, "b.md", 1), (2, "c.md", 0)] {
+        let layout = Layout {
+            all: true,
+            limit: Some(1),
+            offset,
+            ..Layout::default()
+        };
+        let output = render_with(&query, &scan, layout, Format::Text);
+        let json = json_of(&query, &scan, layout);
+        assert!(output.stdout.contains(&format!("{path}:3: needle")));
+        assert_eq!(json["files"][0]["path"], path);
+        let text_note = output
+            .stderr
+            .iter()
+            .find(|line| line.contains("sections are not shown"));
+        let json_note = json["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|value| {
+                value
+                    .as_str()
+                    .filter(|line| line.contains("sections are not shown"))
+            });
+        assert_eq!(
+            text_note.map(|line| line.trim_start_matches("skim search: ")),
+            json_note
+        );
+        if count == 0 {
+            assert!(json_note.is_none(), "{path}: {json}");
+        } else {
+            assert!(
+                json_note.unwrap().starts_with("1 Markdown file has"),
+                "{path}: {json}"
+            );
+        }
+    }
+}
+
+#[test]
+fn markdown_section_notes_do_not_count_text_roles_only_summarized_in_other() {
+    let mut scan = scan_of(vec![file(
+        "guide.md",
+        FilePrior::Docs,
+        vec![record(3, Role::Text, None, "needle")],
+    )]);
+    scan.files[0].markdown_sections_not_shown = true;
+    let output = render_with(&pattern("needle"), &scan, Layout::default(), Format::Text);
+    assert!(output.stdout.contains("other: 1 text"), "{}", output.stdout);
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+}
+
+#[test]
+fn markdown_section_notes_do_not_count_files_with_no_stored_match_lines() {
+    let mut scan = scan_of(vec![file(
+        "guide.md",
+        FilePrior::Docs,
+        vec![record(3, Role::Text, None, "needle")],
+    )]);
+    scan.files[0].markdown_sections_not_shown = true;
+    scan.files[0].records.clear();
+    scan.caps.stored_lines = true;
+    let query = pattern("needle");
+    let layout = Layout {
+        all: true,
+        ..Layout::default()
+    };
+    let output = render_with(&query, &scan, layout, Format::Text);
+    let json = json_of(&query, &scan, layout);
+    assert_eq!(json["files"][0]["occurrences"], json!([]));
+    assert!(
+        !output
+            .stderr
+            .iter()
+            .any(|line| line.contains("sections are not shown")),
+        "{:?}",
+        output.stderr
+    );
+    assert!(
+        !json["notices"]
+            .to_string()
+            .contains("sections are not shown"),
+        "{json}"
     );
 }
 
@@ -2574,23 +2778,37 @@ fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
         context: 0,
         definition_mode: DefinitionMode::Ordinary,
     };
-    let render_page = |limit, offset| {
-        let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())
-            .unwrap()
-            .label();
-        json_of(
-            &info,
-            &scan,
-            Layout {
-                limit,
-                offset,
-                limits: config.limits,
-                ..Layout::default()
-            },
-        )
+    let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())
+        .unwrap()
+        .label();
+    let render_page = |limit, offset, listed| {
+        let layout = Layout {
+            limit,
+            offset,
+            limits: config.limits,
+            ..Layout::default()
+        };
+        let note = format!(
+            "2 matched files have no labels (parse budget: 1 file or 32 MiB); \
+             {listed} no definition or section name"
+        );
+        let output = render_with(&info, &scan, layout, Format::Text).stdout;
+        let json = json_of(&info, &scan, layout);
+        assert!(output.contains(&format!("note: {note}\n")), "{output}");
+        // Only the first page of one file has a file with all words after it.
+        let mut notices = vec![note];
+        if limit == Some(1) && offset == 0 {
+            notices.insert(
+                0,
+                "not listed: 1 more file holds all 2 words (--limit 2 lists it)".to_owned(),
+            );
+            assert!(output.contains(&format!("\n{}\n", notices[0])), "{output}");
+        }
+        assert_eq!(json["notices"], json!(notices), "{json}");
+        json
     };
 
-    let full = render_page(None, 0);
+    let full = render_page(None, 0, "2 listed files show");
     let files = full["files"].as_array().unwrap();
     assert_eq!(
         files
@@ -2604,8 +2822,17 @@ fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
     assert_eq!(files[0]["score"], 56_501.4);
     assert_eq!(files[1]["labelled"], false);
     assert_eq!(files[2]["labelled"], false);
-    for (offset, file) in files.iter().enumerate() {
-        let page = render_page(Some(1), offset);
+    render_page(Some(2), 0, "1 listed file shows");
+    for (offset, (file, listed)) in files
+        .iter()
+        .zip([
+            "0 listed files show",
+            "1 listed file shows",
+            "1 listed file shows",
+        ])
+        .enumerate()
+    {
+        let page = render_page(Some(1), offset, listed);
         assert_eq!(
             page["files"].as_array().unwrap(),
             std::slice::from_ref(file)
@@ -2724,4 +2951,691 @@ fn the_match_modes_have_the_json_names() {
     .collect();
 
     assert_eq!(names, ["literal", "word", "regex", "words"]);
+}
+
+fn markdown_record(source: &str, line: u32, role: Role, text: &str) -> Record {
+    let labels =
+        crate::cmd::search::roles::Labels::new(source, rskim_core::Language::Markdown, "md")
+            .unwrap();
+    Record {
+        holder: labels.holder(source.find(text).unwrap()),
+        ..record(line, role, None, text)
+    }
+}
+
+#[test]
+fn markdown_empty_headings_omit_only_the_text_prefix() {
+    for heading in ["#", "#  ", "## ###"] {
+        let source = format!("{heading}\n\nbody alpha\n");
+        let record = markdown_record(&source, 3, Role::Text, "body alpha");
+        let json = occurrence_json(&record, false);
+
+        assert_eq!(
+            match_line("a.md", &record, false),
+            "a.md:3: body alpha",
+            "{heading:?}"
+        );
+        assert_eq!(json["holder"], "");
+        assert_eq!(json["holder_range"], json!([1, 3]));
+    }
+}
+
+#[test]
+fn markdown_setext_rows_omit_the_prefix_but_the_first_body_row_keeps_it() {
+    let source = "Title alpha\nmore alpha\n==========\nbody alpha\n";
+    for (line, role, text, expected) in [
+        (1, Role::Text, "Title alpha", "a.md:1: Title alpha"),
+        (2, Role::Partial, "more alpha", "a.md:2: more alpha"),
+        (3, Role::Text, "==========", "a.md:3: =========="),
+        (
+            4,
+            Role::Text,
+            "body alpha",
+            "a.md:4: [Title alpha] body alpha",
+        ),
+    ] {
+        let record = markdown_record(source, line, role, text);
+        let json = occurrence_json(&record, false);
+
+        assert_eq!(match_line("a.md", &record, false), expected);
+        assert_eq!(json["holder"], "Title alpha");
+        assert_eq!(json["holder_range"], json!([1, 4]));
+    }
+}
+
+#[test]
+fn markdown_word_view_omits_the_prefix_on_a_later_heading_row() {
+    let source = "Title\nalpha beta\n==========\nbody alpha beta\n";
+    let records = [(2, "alpha beta"), (4, "body alpha beta")].map(|(line, text)| Record {
+        distinct_words: 2,
+        ..markdown_record(source, line, Role::Text, text)
+    });
+    let scan = scan_of(vec![word_file(
+        "a.md",
+        FilePrior::Docs,
+        &[2, 2],
+        2,
+        records.into(),
+    )]);
+
+    let output = text(&words(&["alpha", "beta"]), &scan);
+
+    assert!(
+        output.contains("\na.md:2: alpha beta\na.md:4: [Title] body alpha beta\n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn code_call_prefixes_keep_the_holder_on_its_first_line_and_top_without_one() {
+    let inside = record(1, Role::Call, Some("run"), "fn run() { call(); }");
+    let top = record(2, Role::Call, None, "call();");
+
+    assert_eq!(
+        match_line("a.rs", &inside, false),
+        "a.rs:1: [run] fn run() { call(); }"
+    );
+    assert_eq!(match_line("a.rs", &top, false), "a.rs:2: [top] call();");
+}
+
+#[test]
+fn both_formats_page_the_same_exact_then_counted_list() {
+    use crate::cmd::search::{args, build_query, scan, universe};
+
+    let dir = tempfile::tempdir().unwrap();
+    let example = [
+        ("a.txt", "the Cache Buffer\n"),
+        ("b.txt", "the Cache Buffer\n"),
+        ("c.txt", "Cache\n"),
+        ("d.txt", "cache buffer\n"),
+        ("e.txt", "cache buffer\n"),
+        ("f.txt", "cache buffer\n"),
+    ];
+    for (path, text) in example {
+        std::fs::write(dir.path().join(path), text).unwrap();
+    }
+    let args::SearchAction::Query(flags) = args::parse_flags(&["the Cache Buffer".into()]).unwrap()
+    else {
+        panic!("expected query flags");
+    };
+    let (query, info) = build_query(&flags).unwrap();
+    let config = scan::ScanConfig {
+        root: dir.path(),
+        query: &query,
+        limits: Limits::default(),
+        context: 0,
+        definition_mode: DefinitionMode::Ordinary,
+    };
+    let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())
+        .unwrap()
+        .label();
+    for (index, slice) in example.chunks(2).enumerate() {
+        let layout = Layout {
+            limit: Some(2),
+            offset: index * 2,
+            ..Layout::default()
+        };
+        let expected: Vec<_> = slice.iter().map(|(path, _)| *path).collect();
+        let json = json_of(&info, &scan, layout);
+        let paths: Vec<_> = json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, expected);
+        let text = render_with(&info, &scan, layout, Format::Text).stdout;
+        let paths: Vec<_> = text
+            .lines()
+            .filter_map(|line| {
+                let (path, _) = line.split_once("  ")?;
+                example
+                    .iter()
+                    .any(|(file, _)| *file == path)
+                    .then_some(path)
+            })
+            .collect();
+        assert_eq!(paths, expected);
+    }
+}
+
+// ============================================================================
+// The word rule: ignored words, mixed pages, called pointers
+// ============================================================================
+
+fn word_scan(files: &[(&str, &str)], args: &[&str]) -> (QueryInfo, ScanOutput) {
+    scan_tree(files, args, DefinitionMode::Ordinary)
+}
+
+fn limited(limit: usize, offset: usize) -> Layout {
+    Layout {
+        limit: Some(limit),
+        offset,
+        ..Layout::default()
+    }
+}
+
+#[test]
+fn the_header_and_json_name_the_counted_and_the_ignored_words() {
+    let files = ["a.rs", "b.rs", "c.rs", "d.rs"].map(|path| (path, "// parse json\n"));
+    let (query, scan) = word_scan(&files, &["the Parse of JSON The"]);
+
+    let output = text(&query, &scan);
+    assert!(
+        output.starts_with("files: 4 hold all 2 words (ignored: the, of); 4 listed\n"),
+        "{output}"
+    );
+    let json = json_of(&query, &scan, Layout::default());
+    assert_eq!(json["words"], json!(["Parse", "JSON"]));
+    assert_eq!(json["ignored_words"], json!(["the", "of"]));
+    assert_eq!(json["case"], "insensitive");
+    assert_eq!(json["files_with_all_words"], 4);
+    assert_eq!(json["files"][0]["word_counts"], json!([1, 1]));
+    assert_eq!(json["files"][0]["words_matched"], 2);
+    assert_eq!(json["files"][0]["words_total"], 2);
+
+    let (query, scan) = word_scan(&files, &["parse json"]);
+    let output = text(&query, &scan);
+    assert!(
+        output.starts_with("files: 4 hold all 2 words; 4 listed\n"),
+        "{output}"
+    );
+    let json = json_of(&query, &scan, Layout::default());
+    assert_eq!(json["ignored_words"], json!([]));
+
+    let (query, scan) = word_scan(&files, &["-S", "the parse json"]);
+    let output = text(&query, &scan);
+    assert!(!output.contains("ignored"), "{output}");
+    let json = json_of(&query, &scan, Layout::default());
+    assert_eq!(json.get("ignored_words"), None);
+}
+
+#[test]
+fn a_no_match_line_and_a_path_list_name_the_ignored_words() {
+    let (query, scan) = word_scan(&[("a.rs", "// the\n")], &["the zebra cache"]);
+    let output = render_with(&query, &scan, Layout::default(), Format::Text);
+    assert_eq!(
+        output.stderr,
+        [
+            "skim search: no match for \"the zebra cache\" (1 files searched, 0 left out; ignored: the)"
+        ]
+    );
+
+    let (query, scan) = word_scan(&[("a.rs", "// zebra cache\n")], &["the zebra cache"]);
+    for format in [Format::FilesWithMatches, Format::Counts] {
+        let output = render_with(&query, &scan, Layout::default(), format);
+        assert_eq!(
+            output.stderr,
+            ["skim search: total: 1 line in 1 file; 1 files searched, 0 left out; ignored: the"]
+        );
+    }
+}
+
+/// `p.rs` is the one file of the exact words. The three others hold all counted
+/// words with capital letters, so they come after it.
+const MIXED: [(&str, &str); 4] = [
+    ("f1.rs", "// Alpha Beta\n"),
+    ("f2.rs", "// Alpha Beta\n"),
+    ("f3.rs", "// Alpha Beta\n"),
+    ("p.rs", "// alpha the\n"),
+];
+
+#[test]
+fn a_page_with_a_weaker_file_says_so_and_claims_no_order_that_it_breaks() {
+    let (query, scan) = word_scan(&MIXED, &["alpha the beta"]);
+    let output = text(&query, &scan);
+    assert!(
+        output.starts_with(
+            "note: 3 files hold all 2 words; files with fewer words are listed too\n\
+             files: 3 hold all 2 words (ignored: the); 4 listed\n\
+             p.rs  alpha=1\n"
+        ),
+        "{output}"
+    );
+
+    // With no weaker file on the page, there is nothing to say.
+    let output = render_with(&query, &scan, limited(3, 1), Format::Text).stdout;
+    assert!(
+        output.starts_with("files: 3 hold all 2 words (ignored: the); 3 listed\n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn full_files_after_a_page_get_their_count_and_the_limit_that_lists_them() {
+    let (query, scan) = word_scan(&MIXED, &["alpha the beta"]);
+
+    let layout = limited(2, 0);
+    let output = render_with(&query, &scan, layout, Format::Text).stdout;
+    let note = "not listed: 2 more files hold all 2 words (--limit 4 lists them)";
+    assert!(
+        output.contains(&format!("2 listed\n{note}\np.rs  alpha=1\n")),
+        "{output}"
+    );
+    assert_eq!(output.matches("not listed:").count(), 1, "{output}");
+    let json = json_of(&query, &scan, layout);
+    assert_eq!(json["notices"], json!([note]));
+    assert_eq!(json["has_more"], true);
+
+    // The stated limit lists them.
+    let output = render_with(&query, &scan, limited(4, 0), Format::Text).stdout;
+    assert!(output.contains("f3.rs  "), "{output}");
+    assert!(!output.contains("not listed:"), "{output}");
+
+    // Files before the offset are not missing.
+    let output = render_with(&query, &scan, limited(1, 2), Format::Text).stdout;
+    assert!(
+        output.contains("\nnot listed: 1 more file holds all 2 words (--limit 2 lists it)\n"),
+        "{output}"
+    );
+    let output = render_with(&query, &scan, limited(2, 2), Format::Text).stdout;
+    assert!(!output.contains("not listed:"), "{output}");
+}
+
+#[test]
+fn a_page_counts_the_full_and_the_weaker_files_after_it_apart() {
+    let files = [
+        ("f1.rs", "// Alpha Beta\n"),
+        ("f2.rs", "// Beta Alpha\n"),
+        ("p.rs", "// alpha the\n"),
+        ("r.rs", "// Alpha\n"),
+    ];
+    let (query, scan) = word_scan(&files, &["alpha the beta"]);
+    let output = render_with(&query, &scan, limited(2, 0), Format::Text).stdout;
+    assert!(
+        output.starts_with(
+            "note: only 2 files hold all 2 words; files with fewer words are listed too\n\
+             files: 2 hold all 2 words (ignored: the), 2 hold some; 2 listed\n\
+             not listed: 1 more file holds all 2 words (--limit 3 lists it)\n\
+             p.rs  alpha=1\n"
+        ),
+        "{output}"
+    );
+    assert!(
+        output
+            .contains("\nnot listed: 1 more file holds some of the words (--limit N lists more)\n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn a_limit_above_the_largest_one_is_not_offered() {
+    assert_eq!(
+        full_files_remedy(0, 3, MAX_LIMIT - 1),
+        format!("--limit {MAX_LIMIT} lists them")
+    );
+    assert_eq!(
+        full_files_remedy(2, 3, MAX_LIMIT),
+        format!("--limit {} lists them", MAX_LIMIT - 1)
+    );
+    assert_eq!(
+        full_files_remedy(0, 3, MAX_LIMIT),
+        "--offset 3 starts at the first of them"
+    );
+    assert_eq!(
+        full_files_remedy(0, MAX_LIMIT, MAX_LIMIT),
+        format!("--offset {MAX_LIMIT} starts at it")
+    );
+}
+
+/// Three files hold all exact words. `caller.rs` calls a name of ten added
+/// definitions before the name that holds only a small word.
+fn small_word_files(hook: &str) -> Vec<(String, String)> {
+    let mut files = vec![
+        (
+            "caller.rs".to_owned(),
+            "// fetch the data\nfn run() {\n    FetchA();\n    the_hook();\n}\n".to_owned(),
+        ),
+        ("b.rs".to_owned(), "// fetch the data\n".to_owned()),
+        ("c.rs".to_owned(), "// fetch the data\n".to_owned()),
+        ("hook.rs".to_owned(), hook.to_owned()),
+    ];
+    files.extend((0..10).map(|i| (format!("a{i}.rs"), "pub fn FetchA() {}\n".to_owned())));
+    files
+}
+
+fn small_word_scan(hook: &str) -> (QueryInfo, ScanOutput) {
+    let files = small_word_files(hook);
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    word_scan(&files, &["fetch the data"])
+}
+
+#[test]
+fn a_called_pointer_on_a_small_word_stays_when_its_file_is_added_and_new_sites_compete() {
+    let (query, scan) =
+        small_word_scan("// the data\n// the data\n\nfn the_hook() {}\n\n// Fetch Data\n");
+
+    let output = text(&query, &scan);
+    assert!(
+        output.contains("\nhook.rs  "),
+        "hook.rs is listed: {output}"
+    );
+    assert!(
+        output.contains("(by name)\ndef hook.rs:4-4: the_hook, called from caller.rs:4\n"),
+        "{output}"
+    );
+    assert!(
+        output.contains("not listed: 1 more called definitions"),
+        "{output}"
+    );
+    let json = json_of(&query, &scan, Layout::default());
+    assert_eq!(json["called_definitions"][0]["name"], "the_hook");
+    assert_eq!(json["called_definitions"][1]["name"], "FetchA");
+}
+
+#[test]
+fn a_called_pointer_goes_when_the_page_shows_that_definition_of_an_added_file() {
+    let (query, scan) = small_word_scan("fn the_hook() {} // Fetch Data\n");
+
+    let output = text(&query, &scan);
+    assert!(
+        output.contains("hook.rs:1: [the_hook] fn the_hook() {} // Fetch Data\n"),
+        "{output}"
+    );
+    assert!(!output.contains("the_hook, called from"), "{output}");
+}
+
+// ============================================================================
+// The added place of the word view
+// ============================================================================
+
+/// One winner, with `lock` from its comment, and a rival whose second word is
+/// only in its body. No listed line shows the rival.
+const RIVAL_SOURCE: &str = "// fetch data lock\n\
+    fn fetch_data() {}\n\
+    fn fetch_all() {\n    let data = 1;\n}\n";
+
+#[test]
+fn the_added_place_is_one_more_line_and_one_more_json_field() {
+    let (query, mut scan) =
+        scan_fixture(RIVAL_SOURCE, &["fetch data lock"], DefinitionMode::Ordinary);
+    let with_text = text(&query, &scan);
+    let mut with_json = json_of(&query, &scan, Layout::default());
+    scan.files[0].added_place = None;
+    let without_text = text(&query, &scan);
+    let without_json = json_of(&query, &scan, Layout::default());
+
+    assert!(
+        with_text.contains(
+            "\ndef a.rs:2-2: fetch_data, doc: lock\n\
+             def a.rs:3-5: fetch_all\n\
+             a.rs:2: [fetch_data] fn fetch_data() {}\n\
+             a.rs:1: [top] // fetch data lock\n"
+        ),
+        "{with_text}"
+    );
+    assert_eq!(
+        with_text.replacen("def a.rs:3-5: fetch_all\n", "", 1),
+        without_text
+    );
+    let field = with_json["files"][0]
+        .as_object_mut()
+        .expect("a file object")
+        .remove("added_definition");
+    assert_eq!(
+        field,
+        Some(json!({"name":"fetch_all", "line":3, "first_line":3, "end_line":5}))
+    );
+    assert_eq!(with_json, without_json);
+}
+
+#[test]
+fn a_listed_line_that_shows_the_added_place_replaces_its_text_line_only() {
+    let (query, mut scan) = scan_fixture(
+        "fn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n",
+        &["fetch data"],
+        DefinitionMode::Ordinary,
+    );
+    let with_text = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+    scan.files[0].added_place = None;
+
+    assert_eq!(with_text, text(&query, &scan));
+    assert!(!with_text.contains("\ndef "), "{with_text}");
+    assert_eq!(value["files"][0]["added_definition"]["name"], "fetch_all");
+}
+
+#[test]
+fn an_added_place_with_comment_words_prints_them_beside_a_listed_name_line() {
+    let (query, scan) = scan_fixture(
+        "fn fetch_data_cache() {}\n// lock\nfn fetch_all() { let data = 1;\n}\n",
+        &["fetch data cache lock"],
+        DefinitionMode::Ordinary,
+    );
+
+    let output = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+
+    assert!(
+        output.contains("\ndef a.rs:3-4: fetch_all, doc: lock\na.rs:1: "),
+        "{output}"
+    );
+    assert!(output.contains("\na.rs:3: [fetch_all] "), "{output}");
+    assert_eq!(
+        value["files"][0]["added_definition"]["doc_words"],
+        json!(["lock"])
+    );
+}
+
+#[test]
+fn a_called_definition_that_is_the_added_place_shows_under_its_file_only() {
+    // The caller holds the typed case, so the rival's file is one that the
+    // counted word rule added.
+    let (query, scan) = scan_tree(
+        &[
+            (
+                "a.rs",
+                "// Fetch the Data\nfn run() {\n    fetch_all();\n}\n",
+            ),
+            (
+                "b.rs",
+                "// fetch data\nfn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n",
+            ),
+        ],
+        &["Fetch the Data"],
+        DefinitionMode::Ordinary,
+    );
+
+    let output = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("def b.rs:3-5: fetch_all"))
+            .collect::<Vec<_>>(),
+        ["def b.rs:3-5: fetch_all"],
+        "{output}"
+    );
+    assert!(!output.contains("called: "), "{output}");
+    assert!(
+        value
+            .get("called_definitions")
+            .is_none_or(|sites| sites == &json!([]))
+    );
+}
+
+#[test]
+fn a_file_past_the_parse_reserve_names_the_reserve_and_not_the_main_budget() {
+    let names: Vec<String> = (0..12).map(|i| format!("new{i:02}.rs")).collect();
+    let mut files = vec![("z.rs", "fn CacheBuffer() { load_cache(); }\n")];
+    files.extend(
+        names
+            .iter()
+            .map(|name| (name.as_str(), "fn cache_buffer() {}\n")),
+    );
+    let (query, scan) = word_scan(&files, &["Cache Buffer"]);
+
+    let output = text(&query, &scan);
+    assert!(
+        output
+            .contains("note: 2 matched files have no labels (parse budget: 10 files or 10 MiB); "),
+        "{output}"
+    );
+    assert!(!output.contains("500 files"), "{output}");
+    assert!(
+        output.contains("2 matched files have no labels; narrow the pattern to label more files"),
+        "{output}"
+    );
+    let json = json_of(&query, &scan, limited(20, 0));
+    let reasons: Vec<&str> = json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|file| file["unlabelled_reason"].as_str())
+        .collect();
+    assert_eq!(reasons, ["counted_budget", "counted_budget"]);
+    assert_eq!(json["parse"]["budget_hit"], true);
+}
+
+/// The sites of a JSON answer as `path:line`, after the check that they and
+/// the count of the others add up to the definition count.
+fn checked_sites(json: &Value) -> Vec<String> {
+    let definitions = &json["definitions"];
+    let sites = definitions["sites"].as_array().unwrap();
+    let not_listed = definitions["sites_not_listed"].as_u64().unwrap();
+    assert_eq!(
+        definitions["count"].as_u64().unwrap(),
+        sites.len() as u64 + not_listed,
+        "{definitions}"
+    );
+    sites
+        .iter()
+        .map(|site| format!("{}:{}", site["path"].as_str().unwrap(), site["line"]))
+        .collect()
+}
+
+#[test]
+fn the_json_sites_of_a_name_add_up_to_the_count() {
+    let (query, scan) = word_scan(
+        &[
+            ("a.rs", "fn needle() {}\n"),
+            ("b.rs", "fn needle() { needle(); }\n"),
+        ],
+        &["needle"],
+    );
+
+    let json = json_of(&query, &scan, limited(1, 0));
+    assert_eq!(checked_sites(&json), ["a.rs:1", "b.rs:1"]);
+    assert_eq!(json["definitions"]["sites_not_listed"], 0);
+}
+
+#[test]
+fn the_json_sites_of_a_word_list_hold_the_definitions_of_files_off_the_list() {
+    let both: Vec<String> = (0..12).map(|i| format!("f{i:02}.rs")).collect();
+    let mut files: Vec<(&str, &str)> = both
+        .iter()
+        .map(|name| (name.as_str(), "// lamp north\nfn lamp() {}\n"))
+        .collect();
+    files.push(("only.rs", "pub fn lamp() {}\n"));
+    let (query, scan) = word_scan(&files, &["lamp north"]);
+
+    let json = json_of(&query, &scan, Layout::default());
+    let sites = checked_sites(&json);
+    assert_eq!(json["total_files"], 12, "only.rs is not in the list");
+    assert_eq!(json["definitions"]["count"], 13);
+    assert_eq!(sites.len(), 13, "{sites:?}");
+    assert_eq!(sites[12], "only.rs:1", "after the listed files");
+    assert_eq!(json["definitions"]["sites_not_listed"], 0);
+}
+
+/// Four lines hold a counted word. `from` and `into` hold two typed words each
+/// and no counted word, so the exact rule shows their lines.
+const IGNORED_NAMES: &str = "// convert\n// tail\n// tail\nfn tail() {}\n\
+                             fn from() {} // into\nfn into() {} // from\n";
+
+#[test]
+fn a_definition_of_an_ignored_word_is_in_no_json_count() {
+    let (query, scan) = word_scan(&[("a.rs", IGNORED_NAMES)], &["convert from into tail"]);
+
+    let json = json_of(&query, &scan, Layout::default());
+    assert_eq!(checked_sites(&json), ["a.rs:4"]);
+    assert_eq!(json["definitions"]["count"], 1);
+    let file = &json["files"][0];
+    assert_eq!(file["roles"]["def"], 1);
+    assert_eq!(file["line_count"], 4);
+    let occurrences = file["occurrences"].as_array().unwrap();
+    let marks: Vec<(u64, Option<bool>)> = occurrences
+        .iter()
+        .map(|o| (o["line"].as_u64().unwrap(), o["counted"].as_bool()))
+        .collect();
+    assert_eq!(marks, [(5, Some(false)), (6, Some(false))]);
+    assert_eq!(file["occurrences_elided"], 4);
+}
+
+#[test]
+fn a_definition_line_with_another_counted_role_is_not_a_json_site() {
+    let (query, scan) = word_scan(
+        &[("a.rs", "struct Tail;\nfn from(tail: Tail) {}\n")],
+        &["convert from tail"],
+    );
+
+    let json = json_of(&query, &scan, Layout::default());
+    let file = &json["files"][0];
+    assert_eq!(file["roles"]["def"], json["definitions"]["count"]);
+    assert_eq!(checked_sites(&json), ["a.rs:1"]);
+    let occurrences = file["occurrences"].as_array().unwrap();
+    assert!(
+        occurrences.iter().all(|o| o.get("counted").is_none()),
+        "{file}"
+    );
+    assert_eq!(file["occurrences_elided"], 0);
+}
+
+#[test]
+fn a_definition_cap_leaves_the_rest_in_sites_not_listed() {
+    let files = [
+        ("a.rs", "fn from() {}\nfn tail() {}\n"),
+        ("b.rs", "fn tail() {}\n"),
+        ("c.rs", "fn tail() {}\n"),
+    ];
+    let limits = Limits {
+        max_def_sites: 2,
+        ..Limits::default()
+    };
+    for args in [&["tail"][..], &["convert from tail"]] {
+        let (query, scan) = scan_tree_with(&files, args, DefinitionMode::Ordinary, limits);
+
+        let json = json_of(&query, &scan, Layout::default());
+        let sites = checked_sites(&json);
+        assert_eq!(json["definitions"]["count"], 3, "{args:?}");
+        assert!(sites.len() <= 2, "{args:?}: {sites:?}");
+        assert!(
+            json["definitions"]["sites_not_listed"].as_u64().unwrap() >= 1,
+            "{args:?}"
+        );
+    }
+}
+
+/// With `--tokens` the note uses the budget of the answer, so it must not grow.
+#[test]
+fn files_past_the_budget_and_the_reserve_give_one_parse_budget_in_the_note() {
+    let names: Vec<String> = (0..12).map(|i| format!("new{i:02}.rs")).collect();
+    let mut files = vec![
+        ("y.rs", "fn CacheBuffer() {}\n"),
+        ("z.rs", "fn CacheBuffer() {}\n"),
+    ];
+    files.extend(
+        names
+            .iter()
+            .map(|name| (name.as_str(), "fn cache_buffer() {}\n")),
+    );
+    let limits = Limits {
+        parse_files: 1,
+        ..Limits::default()
+    };
+    let (query, scan) = scan_tree_with(&files, &["Cache Buffer"], DefinitionMode::Ordinary, limits);
+
+    let layout = Layout {
+        limits,
+        ..Layout::default()
+    };
+    let output = render_with(&query, &scan, layout, Format::Text).stdout;
+    assert!(
+        output.contains("note: 3 matched files have no labels (parse budget: 1 file or 32 MiB); "),
+        "{output}"
+    );
 }

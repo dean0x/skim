@@ -291,12 +291,82 @@ fn a_word_query_has_one_case_rule_for_the_whole_phrase() {
     assert!(!info.ignore_case, "one capital makes the phrase sensitive");
     match query.plan {
         QueryPlan::Words(matchers) => assert_eq!(matchers.len(), 2),
-        QueryPlan::Pattern(_) => panic!("expected the word plan"),
+        _ => panic!("expected the legacy word plan"),
     }
     assert!(!query.identifier);
 
     let (_, lower) = build_query(&flags(&["-S", "alpha beta"])).unwrap();
     assert!(lower.ignore_case);
+}
+
+#[test]
+fn a_default_word_list_ignores_case_but_one_name_stays_exact() {
+    let text = "fn FetchData() {}";
+    let (query, _) = build_query(&flags(&["fetch data"])).unwrap();
+    let QueryPlan::Counted(words) = query.plan else {
+        panic!("expected the counted word plan");
+    };
+    assert!(words.matchers.iter().all(|matcher| matcher.is_match(text)));
+
+    let (query, _) = build_query(&flags(&["fetchData"])).unwrap();
+    let QueryPlan::Pattern(matcher) = query.plan else {
+        panic!("expected the pattern plan");
+    };
+    assert!(!matcher.is_match(text));
+}
+
+#[test]
+fn explicit_word_rules_keep_the_previous_text() {
+    let (_dir, root, _) = sandbox();
+    std::fs::write(
+        root.join("a.rs"),
+        "fn Fetch_data() {}\n// fetch data the\n// prefetch data\n",
+    )
+    .unwrap();
+    for (flag, count) in [("-i", 3), ("-S", 1)] {
+        let expected = format!(
+            "note: only 1 file holds all 3 words; files with fewer words follow (most words first)\n\
+             files: 1 holds all 3 words, 0 hold some; 1 listed\n\
+             a.rs  Fetch={count} data=3 the=1\n\
+             a.rs:1: [Fetch_data] fn Fetch_data() {{}}\n\
+             a.rs:2: [top] // fetch data the\n\
+             total: 3 lines in 1 file holds a word; 1 files searched, 0 left out\n"
+        );
+        let rendered = super::search(
+            &flags(&[flag, "Fetch data the"]),
+            &root,
+            std::time::Instant::now(),
+        )
+        .unwrap()
+        .rendered;
+        assert_eq!(rendered.stdout, expected, "{flag}");
+        assert!(rendered.stderr.is_empty(), "{flag}");
+    }
+    for (args, expected) in [
+        (
+            &["-w", "Fetch data the"][..],
+            "note: no file holds all 3 words; files with fewer words follow (most words first)\n\
+             files: 0 hold all 3 words, 1 hold some; 1 listed\n\
+             a.rs  data=2 the=1\n\
+             a.rs:1: fn Fetch_data() {}\n\
+             def a.rs:1-1: Fetch_data\n\
+             a.rs:2: [top] // fetch data the\n\
+             a.rs:3: [top] // prefetch data\n\
+             total: 2 lines in 1 file holds a word; 1 files searched, 0 left out\n",
+        ),
+        (
+            &["--def", "--tokens", "500", "Fetch data the"][..],
+            "def a.rs:1-1:\nfn Fetch_data() {}\n\
+             2 matching lines not shown; use the same search without --def\n\
+             total: 3 lines in 1 file holds a word; 1 files searched, 0 left out\n",
+        ),
+    ] {
+        let rendered = super::search(&flags(args), &root, std::time::Instant::now())
+            .unwrap()
+            .rendered;
+        assert_eq!(rendered.stdout, expected, "{args:?}");
+        assert!(rendered.stderr.is_empty(), "{args:?}");
+    }
 }
 
 #[test]
@@ -318,4 +388,52 @@ fn the_list_mode_and_the_json_flag_pick_the_output_form() {
     assert_eq!(format_of(&flags(&["-l", "x"])), Format::FilesWithMatches);
     assert_eq!(format_of(&flags(&["-c", "x"])), Format::Counts);
     assert_eq!(flags(&["-c", "x"]).list, ListMode::Counts);
+}
+
+// ============================================================================
+// search: the word view
+// ============================================================================
+
+/// A list that repeats one word in two cases counts one word. More than five
+/// files hold it, so the files after the fifth are sorted again.
+#[test]
+fn a_list_that_leaves_one_counted_word_ranks_more_than_five_files() {
+    let (_dir, root, _) = sandbox();
+    // No file holds a typed case, so each file comes from the counted rule.
+    for (name, count) in [
+        ("a.rs", 4),
+        ("b.rs", 5),
+        ("c.rs", 6),
+        ("d.rs", 7),
+        ("e.rs", 8),
+        ("f_test.rs", 1),
+        ("g.md", 3),
+    ] {
+        std::fs::write(root.join(name), "// TIMEOUT\n".repeat(count)).unwrap();
+    }
+
+    let outcome = super::search(
+        &flags(&["--json", "Timeout timeout"]),
+        &root,
+        std::time::Instant::now(),
+    )
+    .unwrap();
+
+    assert!(outcome.matched);
+    let json: serde_json::Value = serde_json::from_str(&outcome.rendered.stdout).unwrap();
+    assert_eq!(json["words"], serde_json::json!(["Timeout"]));
+    assert_eq!(json["ignored_words"], serde_json::json!([]));
+    assert_eq!(json["files_with_all_words"], 7);
+    let listed: Vec<_> = json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    // The first five keep the order of file kind, then count. After them the
+    // count decides, so the document comes before the test file.
+    assert_eq!(
+        listed,
+        ["e.rs", "d.rs", "c.rs", "b.rs", "a.rs", "g.md", "f_test.rs"]
+    );
 }

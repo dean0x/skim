@@ -16,16 +16,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rskim_core::Language;
+use rskim_core::{AstWalkConfig, Language};
 use rskim_oracle::roles::{RoleSites, role_sites};
 use rskim_oracle::structural::OracleLang;
 
 use crate::cmd::test_utils::{blank_rust_source, names_assignment_variant, rust_source_tokens};
 
 use super::{
-    CallShape, CallSite, CallSites, Holder, Labelling, Labels, Parts, Role, Unlabelled,
-    declaration_keywords, has_declaration_keyword, is_callee, is_identifier, is_import_node,
-    is_macro_argument_callee, is_partial, node_at,
+    CallShape, CallSite, CallSites, Holder, Labelling, Labels, NameCap, Parts, Role, Unlabelled,
+    UseRole, declaration_keywords, has_declaration_keyword, is_callee, is_identifier,
+    is_import_node, is_macro_argument_callee, is_partial, node_at,
 };
 
 fn below_import(node: tree_sitter::Node<'_>, lang: Language) -> bool {
@@ -1246,6 +1246,7 @@ fn graph_call_sites_match_per_identifier_search_rules() {
                     name: decl.name.clone(),
                     first_line: super::row_to_line(decl.first_row),
                     last_line: super::row_to_line(decl.last_row),
+                    heading_last_line: None,
                 }
             });
             assert!(
@@ -1373,6 +1374,7 @@ fn check_holders(labels: &Labels, last: usize, fixture: &str) {
             name: decl.name.clone(),
             first_line: super::row_to_line(decl.first_row),
             last_line: super::row_to_line(decl.last_row),
+            heading_last_line: None,
         });
         assert_eq!(labels.holder(byte), expected, "{fixture}:{byte}");
     }
@@ -2640,6 +2642,88 @@ fn a_receiver_a_path_segment_and_an_argument_are_references_not_calls() {
         role_of(Language::Rust, "rs", rust, "apply(", "render"),
         Role::Ref
     );
+}
+
+#[test]
+fn macro_block_tokens_keep_their_roles_and_source_order() {
+    let source = "tools::outer! {\nfn first() { later(); }\n\
+                  tools::inner! { fn second() { later(); } }\n}";
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let inner = source.find("inner!").unwrap();
+    assert_eq!(labels.role(&(inner..inner + "inner".len())), Role::Call);
+    assert_eq!(
+        labels.call_shape(source, inner),
+        (CallShape::Other, Some("inner"))
+    );
+    assert_eq!(labels.role(&(0.."tools".len())), Role::Ref);
+    let calls = labels.called_names(
+        source,
+        |_| true,
+        NameCap {
+            count: 3,
+            bytes: 30,
+        },
+    );
+    assert_eq!(
+        calls
+            .kept
+            .iter()
+            .map(|c| (c.name.as_str(), c.line))
+            .collect::<Vec<_>>(),
+        [("outer", 1), ("later", 2), ("inner", 3)]
+    );
+
+    let seeds = Labels::seed_scan(source, Language::Rust, "rs").unwrap();
+    assert_eq!(seeds.names, ["first", "second"]);
+    let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
+    assert!(matches!(
+        graph.call_sites(source, 3, None, 0),
+        CallSites::CallCap
+    ));
+    let CallSites::Complete { sites, uses, .. } = graph.call_sites(
+        source,
+        4,
+        Some(&|name| name == "tools" || name == "inner"),
+        2,
+    ) else {
+        panic!("four call sites fit")
+    };
+    assert_eq!(
+        sites
+            .iter()
+            .map(|s| (&source[s.name.clone()], s.is_macro, s.holder))
+            .collect::<Vec<_>>(),
+        [
+            ("outer", true, None),
+            ("later", false, Some(0)),
+            ("inner", true, None),
+            ("later", false, Some(1))
+        ]
+    );
+    assert_eq!(
+        uses.iter()
+            .map(|s| (&source[s.name.clone()], s.line, s.role))
+            .collect::<Vec<_>>(),
+        [("tools", 1, UseRole::Ref), ("tools", 3, UseRole::Ref)]
+    );
+}
+
+#[test]
+fn macro_block_cut_copy_preserves_the_first_tree_labels() {
+    let nesting = (AstWalkConfig::DEFAULT_MAX_DEPTH / 4) as usize;
+    let body = format!(" const DEEP: u16 = {}0; ", "1+".repeat(2 * nesting));
+    let source = format!(
+        "{}wrap! {{{body}}}{}",
+        "mod m {".repeat(nesting),
+        "}".repeat(nesting)
+    );
+    let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+    assert!(labels.extra_parse_bytes() > source.len());
+    let macro_start = source.find("wrap!").unwrap();
+    let deep_start = source.find("DEEP").unwrap();
+    assert_eq!(labels.role(&(macro_start..macro_start + 4)), Role::Call);
+    assert_eq!(labels.role(&(deep_start..deep_start + 4)), Role::Ref);
+    assert_eq!(labels.holder(deep_start).unwrap().name, "m");
 }
 
 #[test]
@@ -4013,12 +4097,24 @@ fn comment_selection_uses_the_fixed_common_word_list() {
         super::COMMON_WORDS.split_ascii_whitespace().collect();
     assert_eq!(words.len(), 60);
     for word in words {
-        assert_eq!(
-            super::definition_words(&[word, "fetch", "data"]),
-            0b110,
+        assert!(
+            super::definition_words(&[word, "fetch", "data"]).eq([(1, "fetch"), (2, "data")]),
             "{word}"
         );
     }
+}
+
+#[test]
+fn all_is_a_counted_word() {
+    let (scan, _) = super::super::build_query(&{
+        let args = ["the all fetch".to_owned()];
+        match super::super::args::parse_flags(&args).unwrap() {
+            super::super::args::SearchAction::Query(flags) => *flags,
+            other => panic!("expected a query, got {other:?}"),
+        }
+    })
+    .unwrap();
+    assert_eq!(scan.words, ["all", "fetch"]);
 }
 
 #[test]
@@ -4209,4 +4305,328 @@ fn comment_selection_shares_evidence_for_many_definitions_and_walks_deep_bodies(
     assert!((MANY..=3 * nodes_in(&labels)).contains(&nodes));
     assert!(bytes <= 4 * MANY * "fetch data".len());
     assert_eq!(tests, 2 * MANY * DOC_QUERY.len());
+}
+
+#[test]
+fn markdown_empty_headings_still_hold_their_section() {
+    for heading in ["#", "#  ", "## ###"] {
+        let source = format!("{heading}\n\nbody\n");
+        let labels = Labels::new(&source, Language::Markdown, "md").unwrap();
+        let holder = labels.holder(source.find("body").unwrap()).unwrap();
+
+        assert_eq!(
+            (
+                holder.name.as_str(),
+                holder.first_line,
+                holder.last_line,
+                holder.heading_last_line
+            ),
+            ("", 1, 3, Some(1))
+        );
+    }
+}
+
+#[test]
+fn markdown_setext_sections_keep_nested_quote_bounds_with_crlf() {
+    let source = "> Outer\r\n> =====\r\n> Outer body\r\n>\r\n> Inner\r\n> more\r\n> -----\r\n> Inner body\r\n";
+    let labels = Labels::new(source, Language::Markdown, "md").unwrap();
+    for (text, name, first_line, last_line, heading_last_line) in [
+        ("Outer body", "Outer", 1, 8, 2),
+        ("more", "Inner", 5, 8, 7),
+        ("-----", "Inner", 5, 8, 7),
+        ("Inner body", "Inner", 5, 8, 7),
+    ] {
+        let holder = labels.holder(source.find(text).unwrap()).unwrap();
+        assert_eq!(
+            (
+                holder.name.as_str(),
+                holder.first_line,
+                holder.last_line,
+                holder.heading_last_line
+            ),
+            (name, first_line, last_line, Some(heading_last_line)),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn markdown_setext_syntax_without_a_final_line_end_has_no_holder() {
+    for underline in ["=====", "-----"] {
+        let source = format!("Title\n{underline}");
+        let labels = Labels::new(&source, Language::Markdown, "md").unwrap();
+
+        assert_eq!(labels.holder(0), None);
+        assert_eq!(labels.holder("Title\n".len()), None);
+    }
+}
+
+// ============================================================================
+// The added place
+// ============================================================================
+
+/// The added place of `source` beside its winners. Each line is offered as a hit
+/// line: a line without a whole counted word records nothing.
+fn added_place(
+    source: &str,
+    lang: Language,
+    ext: &str,
+    words: &[&str],
+) -> Option<super::BestDeclaration> {
+    let labels = Labels::new(source, lang, ext).unwrap();
+    let scored = labels.word_definitions(source, words, super::MAX_NAME_BYTES);
+    let declaration = scored.best_word_declaration();
+    let name = scored.best_name_declaration();
+    let mut search = scored.added_search(declaration.as_ref(), name.as_ref())?;
+    let mut start = 0;
+    for line in source.split_inclusive('\n') {
+        search.note_line(start, line.trim_end_matches('\n'));
+        start += line.len();
+    }
+    search.choose()
+}
+
+/// The name of the added place of a Rust source.
+fn added_name(source: &str, words: &[&str]) -> Option<String> {
+    added_place(source, Language::Rust, "rs", words).map(|place| place.site.name)
+}
+
+#[test]
+fn one_word_in_the_name_and_one_in_the_body_make_the_added_place() {
+    let source = "fn fetch_data() {}\n\nfn fetch_all() {\n    let data = 1;\n}\n";
+    let place = added_place(source, Language::Rust, "rs", &["fetch", "data"]).unwrap();
+    let site = &place.site;
+    assert_eq!(
+        (
+            site.name.as_str(),
+            site.line,
+            site.first_line,
+            site.end_line
+        ),
+        ("fetch_all", 3, 3, 5)
+    );
+    assert!(place.doc_words.is_empty() && !place.is_heading);
+}
+
+#[test]
+fn the_added_place_reports_the_words_of_its_comment() {
+    let source = "fn fetch_data_lock() {}\n\
+        // The lock of it.\nfn fetch_all() {\n    let data = 1;\n}\n";
+    let words = ["fetch", "data", "lock"];
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let scored = labels.word_definitions(source, &words, super::MAX_NAME_BYTES);
+    let winner = scored.best_name_declaration();
+    let mut search = scored.added_search(None, winner.as_ref()).unwrap();
+    let at = source.find("    let data").unwrap();
+    search.note_line(at, "    let data = 1;");
+    let place = search.choose().unwrap();
+    assert_eq!(
+        (place.site.name.as_str(), place.doc_words.as_slice()),
+        ("fetch_all", [String::from("lock")].as_slice())
+    );
+}
+
+#[test]
+fn body_words_are_whole_name_tokens() {
+    for (body, expected) in [
+        ("let data = 1;", true),
+        ("self.read_data();", true),
+        ("readData();", true),
+        ("let database = 1;", false),
+        ("let metadata = 1;", false),
+    ] {
+        let source = format!("fn fetch_all() {{\n    {body}\n}}\n");
+        assert_eq!(
+            added_name(&source, &["fetch", "data"]).is_some(),
+            expected,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn no_added_place_without_a_counted_word_in_the_name() {
+    let source = "fn run() {\n    let fetch = data;\n}\n";
+    assert_eq!(added_name(source, &["fetch", "data"]), None);
+    // A common word in the name is not a counted word.
+    let source = "fn the_run() {\n    let fetch = data;\n}\n";
+    assert_eq!(added_name(source, &["the", "fetch", "data"]), None);
+}
+
+#[test]
+fn no_added_place_around_or_inside_a_shown_place() {
+    let around = "fn fetch_outer() {\n    let data = 1;\n    fn fetch_data() {}\n}\n";
+    assert_eq!(added_name(around, &["fetch", "data"]), None);
+    let inside = "fn fetch_data() {\n    fn fetch_inner() {\n        let data = 1;\n    }\n}\n";
+    assert_eq!(added_name(inside, &["fetch", "data"]), None);
+}
+
+#[test]
+fn no_added_place_if_two_places_show() {
+    let source = "// fetch data lock\nfn run() {}\nfn fetch_data() {}\n\
+        fn lock_all() {\n    let data = 1;\n}\n";
+    let words = ["fetch", "data", "lock"];
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let scored = labels.word_definitions(source, &words, super::MAX_NAME_BYTES);
+    let declaration = scored.best_word_declaration().unwrap();
+    let name = scored.best_name_declaration().unwrap();
+    assert_eq!(
+        super::shown_places(Some(&declaration), Some(&name)).count(),
+        2
+    );
+    assert_eq!(added_name(source, &words), None);
+}
+
+#[test]
+fn a_definition_that_wins_twice_is_one_shown_place() {
+    let source = "fn fetch_data() {}\nfn lock_all() {\n    let data = 1;\n}\n";
+    let words = ["fetch", "data", "lock"];
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let scored = labels.word_definitions(source, &words, super::MAX_NAME_BYTES);
+    let declaration = scored.best_word_declaration().unwrap();
+    let name = scored.best_name_declaration().unwrap();
+    assert_eq!(
+        super::shown_places(Some(&declaration), Some(&name)).count(),
+        1
+    );
+    assert_eq!(added_name(source, &words).as_deref(), Some("lock_all"));
+}
+
+#[test]
+fn a_definition_of_200_lines_gets_body_words_and_one_of_201_gets_none() {
+    for (lines, expected) in [(200, Some("fetch_all")), (201, None)] {
+        let filler = "    step();\n".repeat(lines - 3);
+        let source = format!("fn fetch_all() {{\n{filler}    let data = 1;\n}}\n");
+        assert_eq!(source.lines().count(), lines);
+        assert_eq!(
+            added_name(&source, &["fetch", "data"]).as_deref(),
+            expected,
+            "{lines}"
+        );
+    }
+}
+
+#[test]
+fn a_long_definition_still_counts_the_words_of_its_name_and_comment() {
+    let filler = "    step();\n".repeat(300);
+    let source = format!("// data\nfn fetch_all() {{\n{filler}}}\nfn fetch_lock_x() {{}}\n");
+    let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+    let words = ["fetch", "data", "lock"];
+    let scored = labels.word_definitions(&source, &words, super::MAX_NAME_BYTES);
+    let winner = scored.best_name_declaration();
+    let search = scored.added_search(None, winner.as_ref()).unwrap();
+    assert_eq!(search.choose().unwrap().site.name, "fetch_all");
+}
+
+#[test]
+fn a_name_above_the_name_cap_is_counted_once_and_never_the_added_place() {
+    let long = "x".repeat(super::MAX_NAME_BYTES);
+    let source = format!("fn fetch_{long}() {{\n    let data = 1;\n}}\n");
+    let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+    let scored = labels.word_definitions(&source, &["fetch", "data"], super::MAX_NAME_BYTES);
+    assert_eq!(scored.long_names, 1);
+    assert_eq!(added_name(&source, &["fetch", "data"]), None);
+}
+
+#[test]
+fn deep_nesting_needs_at_most_one_lookup_for_each_definition_and_word() {
+    const DEPTH: usize = 40;
+    let open: String = (0..DEPTH).map(|i| format!("fn fetch_{i}() {{\n")).collect();
+    let body = "let data = 1; let lock = 2;\n".repeat(50);
+    let source = format!("{open}{body}{}", "}\n".repeat(DEPTH));
+    super::BODY_LOOKUPS.with(|lookups| lookups.set(0));
+    let found = added_name(&source, &["fetch", "data", "lock"]);
+    let lookups = super::BODY_LOOKUPS.with(std::cell::Cell::get);
+    // All have the same words, so the shortest one wins.
+    assert_eq!(found, Some(format!("fetch_{}", DEPTH - 1)));
+    assert!((1..=DEPTH * 3).contains(&lookups), "{lookups}");
+}
+
+#[test]
+fn body_words_stay_inside_the_byte_range_of_one_definition_on_a_shared_row() {
+    let words = ["fetch", "data", "lock"];
+    let source = "fn fetch_a() {} fn other() { let data = 1; }\n";
+    assert_eq!(added_name(source, &words), None);
+    let source = "fn fetch_a() { let lock = 1; } fn fetch_b() { let data = 1; let lock = 2; }\n";
+    let place = added_place(source, Language::Rust, "rs", &words).unwrap();
+    assert_eq!(
+        (place.site.name.as_str(), place.name_column),
+        ("fetch_b", source.find("fetch_b").unwrap())
+    );
+}
+
+#[test]
+fn the_added_place_order_is_all_words_then_comment_and_name_then_name_then_shorter_then_first() {
+    let words = ["alfa", "bravo", "delta", "gamma"];
+    // The pairs are (weaker, stronger). Each pair differs in one step of the order.
+    let cases = [
+        // Words in name, comment and body.
+        (
+            "fn alfa_x() {\n    bravo();\n}\n",
+            "fn alfa_y() {\n    bravo(delta);\n}\n",
+        ),
+        // Words in name and comment.
+        (
+            "fn alfa_x() {\n    bravo(delta);\n}\n",
+            "// bravo\nfn alfa_y() {\n    delta();\n}\n",
+        ),
+        // Words in the name.
+        (
+            "// bravo\nfn alfa_x() {\n    delta(gamma);\n}\n",
+            "fn alfa_bravo_y() {\n    delta(gamma);\n}\n",
+        ),
+        // The shorter one.
+        (
+            "fn alfa_x() {\n    bravo_long_call();\n}\n",
+            "fn alfa_y() {\n    bravo();\n}\n",
+        ),
+    ];
+    // No winner is given, so both definitions of a pair are rivals.
+    for (weaker, stronger) in cases {
+        for source in [format!("{weaker}{stronger}"), format!("{stronger}{weaker}")] {
+            let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+            let scored = labels.word_definitions(&source, &words, super::MAX_NAME_BYTES);
+            let mut search = scored.added_search(None, None).unwrap();
+            let mut start = 0;
+            for line in source.split_inclusive('\n') {
+                search.note_line(start, line);
+                start += line.len();
+            }
+            let found = search.choose().unwrap().site.name;
+            assert!(found.ends_with("_y"), "{found}: {source}");
+        }
+    }
+    let source = "fn alfa_x() {\n    bravo();\n}\nfn alfa_y() {\n    bravo();\n}\n";
+    assert_eq!(added_name(source, &words).as_deref(), Some("alfa_x"));
+}
+
+#[test]
+fn a_definition_in_a_macro_block_can_be_the_added_place() {
+    let source = "cfg_rt! {\n    fn fetch_all() {\n        let data = 1;\n    }\n}\n";
+    let place = added_place(source, Language::Rust, "rs", &["fetch", "data"]).unwrap();
+    assert_eq!(
+        (
+            place.site.name.as_str(),
+            place.site.line,
+            place.site.end_line
+        ),
+        ("fetch_all", 2, 4)
+    );
+}
+
+#[test]
+fn a_type_can_be_the_added_place_and_markdown_and_c_functions_cannot() {
+    let words = ["fetch", "data"];
+    let source = "struct FetchState {\n    data: u8,\n}\n";
+    assert_eq!(added_name(source, &words).as_deref(), Some("FetchState"));
+    let markdown = "# fetch\n\ndata\n";
+    assert!(added_place(markdown, Language::Markdown, "md", &words).is_none());
+    let c = "void fetch_all(void) {\n    int data = 1;\n}\n";
+    assert!(added_place(c, Language::C, "c", &words).is_none());
+}
+
+#[test]
+fn one_counted_word_gives_no_added_place() {
+    let source = "fn fetch_all() {\n    let fetch = 1;\n}\n";
+    assert_eq!(added_name(source, &["fetch"]), None);
 }

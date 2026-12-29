@@ -11,7 +11,7 @@
 //!   one section per role in tier order, an `other:` line for the roles the
 //!   default view only counts, notes, and the `total:` line.
 //! - The **word view** (several plain words): a `files:` line, then per file
-//!   the word counts and the best matched lines, with the best declaration first.
+//!   the word counts, the pointers to its definitions and the best matched lines.
 //!
 //! # Escapes
 //!
@@ -37,19 +37,22 @@
 //! and never infer a cause from the totals.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use super::args::MAX_LIMIT;
 use super::rank::{
     FALLBACK_MIN_FILES, FilePrior, LabelledInput, Ranked, WORD_VIEW_BEST_LINES,
-    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_labelled, rank_word_view,
+    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_counted_view, rank_labelled,
+    rank_word_view,
 };
-use super::roles::{BestDeclaration, Role, Unlabelled, WordDeclaration};
+use super::roles::{BestDeclaration, CalledName, Role, Unlabelled, WordDeclaration, shown_places};
 use super::scan::{
-    CapsHit, DefBody, DefText, DefinitionSite, FileScan, Limits, Record, ScanOutput,
+    COUNTED_PARSE_BYTES, COUNTED_PARSE_FILES, CapsHit, DefBody, DefText, DefinitionSite, FileScan,
+    Limits, Record, ScanOutput, best_word_lines,
 };
 use super::universe::LeftOut;
 use crate::output::{elision_marker_with_remedy, escape_text, quote_path, shown_text};
@@ -72,6 +75,10 @@ const NARROW_REMEDY: &str = "or narrow the pattern";
 
 /// The remedy of the stderr marker for context lines the context cap left out.
 const CONTEXT_REMEDY: &str = "use a smaller -C, or narrow the pattern";
+
+/// Macro names the notice about macro blocks gives. The number of names comes
+/// from the files, so the notice counts the rest.
+const MAX_MACROS_SHOWN: usize = 10;
 
 /// Sections of the default labelled view, in output order.
 const DEFAULT_SECTIONS: [Role; 3] = [Role::Call, Role::Ref, Role::Unlabelled];
@@ -155,6 +162,33 @@ impl QueryInfo {
             View::Labelled
         }
     }
+
+    /// The typed words that the word rule does not count, escaped and joined,
+    /// or `None`. Each shows one time by ASCII case, as first typed. A word
+    /// query under another rule counts each word, so it has none.
+    fn ignored_list(&self) -> Option<String> {
+        if self.view() != View::Words {
+            return None;
+        }
+        let ignored: Vec<_> = self.ignored_words().into_iter().map(escape_text).collect();
+        (!ignored.is_empty()).then(|| ignored.join(", "))
+    }
+
+    fn ignored_words(&self) -> Vec<&str> {
+        let mut ignored: Vec<&str> = Vec::new();
+        for typed in self.text.split_ascii_whitespace() {
+            let known = self
+                .words
+                .iter()
+                .map(String::as_str)
+                .chain(ignored.iter().copied())
+                .any(|word| word.eq_ignore_ascii_case(typed));
+            if !known {
+                ignored.push(typed);
+            }
+        }
+        ignored
+    }
 }
 
 /// What the flags ask of the layout.
@@ -207,11 +241,10 @@ pub(super) struct Rendered {
 
 impl Rendered {
     /// Keep this note before stdout and outside the token budget.
-    pub(super) fn with_markdown_sections_notice(mut self, scan: &ScanOutput) -> Self {
-        if let Some(note) = markdown_sections_notice(scan) {
+    pub(super) fn prepend_markdown_sections_notice(&mut self, note: Option<String>) {
+        if let Some(note) = note {
             self.stderr.insert(0, format!("skim search: {note}"));
         }
-        self
     }
 }
 
@@ -252,11 +285,7 @@ pub(super) fn render(report: &Report<'_>, format: Format) -> Rendered {
         }
         _ => {}
     }
-    if format == Format::Text {
-        rendered.with_markdown_sections_notice(report.scan)
-    } else {
-        rendered
-    }
+    rendered
 }
 
 /// The JSON object of an error, on one line.
@@ -266,8 +295,11 @@ pub(super) fn json_error(message: &str) -> String {
 
 /// The stderr line of a query with no match.
 pub(super) fn no_match_line(query: &QueryInfo, scan: &ScanOutput) -> String {
+    let ignored = query
+        .ignored_list()
+        .map_or_else(String::new, |list| format!("; ignored: {list}"));
     let mut line = format!(
-        "skim search: no match for {:?} ({} files searched, {} left out)",
+        "skim search: no match for {:?} ({} files searched, {} left out{ignored})",
         query.text,
         scan.searched_files,
         scan.left_out.total()
@@ -325,14 +357,19 @@ fn bytes_label(bytes: usize) -> String {
     }
 }
 
+fn parse_budget_label(files: usize, bytes: usize) -> String {
+    format!(
+        "parse budget: {} or {}",
+        plural(files as u64, "file"),
+        bytes_label(bytes)
+    )
+}
+
 /// Why matched files have no labels, for the note.
 fn unlabelled_reason(reason: Unlabelled, limits: &Limits) -> String {
     match reason {
-        Unlabelled::Budget => format!(
-            "parse budget: {} or {}",
-            plural(limits.parse_files as u64, "file"),
-            bytes_label(limits.parse_bytes)
-        ),
+        Unlabelled::Budget => parse_budget_label(limits.parse_files, limits.parse_bytes),
+        Unlabelled::CountedBudget => parse_budget_label(COUNTED_PARSE_FILES, COUNTED_PARSE_BYTES),
         Unlabelled::ParseCap => format!(
             "above the per-file parse cap of {}",
             bytes_label(limits.per_file_parse_cap)
@@ -341,6 +378,19 @@ fn unlabelled_reason(reason: Unlabelled, limits: &Limits) -> String {
         Unlabelled::Changed => "changed during the search".to_owned(),
         Unlabelled::WalkCap => "declaration walk cap".to_owned(),
     }
+}
+
+/// The reasons as the note names them. With `--tokens` the note uses the budget
+/// of the answer, so files past the parse budget and files past the reserve
+/// share one entry, under the budget. JSON keeps the reason of each file.
+fn note_reasons(by_reason: &BTreeMap<Unlabelled, u64>) -> Vec<(Unlabelled, u64)> {
+    let mut reasons = by_reason.clone();
+    if reasons.contains_key(&Unlabelled::Budget)
+        && let Some(reserve) = reasons.remove(&Unlabelled::CountedBudget)
+    {
+        *reasons.entry(Unlabelled::Budget).or_insert(0) += reserve;
+    }
+    reasons.into_iter().collect()
 }
 
 // ============================================================================
@@ -443,8 +493,29 @@ fn cap_remedy(caps: &CapsHit) -> String {
     clauses.join(", ")
 }
 
-fn markdown_sections_notice(scan: &ScanOutput) -> Option<String> {
-    let count = scan.parse.markdown_sections_not_shown;
+/// The first printed match group for each file whose Markdown sections are
+/// not shown. Unbudgeted text and JSON put all visible matches in group zero.
+#[derive(Default)]
+struct PrintedMarkdown<'a>(BTreeMap<&'a Path, usize>);
+
+impl<'a> PrintedMarkdown<'a> {
+    fn record(&mut self, file: &'a FileScan, group: usize) {
+        if file.markdown_sections_not_shown {
+            self.0.entry(&file.path).or_insert(group);
+        }
+    }
+
+    fn notice(&self, prefix: usize) -> Option<String> {
+        markdown_sections_notice(
+            self.0
+                .iter()
+                .filter_map(|(&path, &group)| (group < prefix).then_some(path)),
+        )
+    }
+}
+
+fn markdown_sections_notice<'a>(files: impl Iterator<Item = &'a Path>) -> Option<String> {
+    let count = files.count();
     let (subject, outcome) = match count {
         0 => return None,
         1 => ("file has", "its sections are not shown"),
@@ -459,10 +530,11 @@ fn markdown_sections_notice(scan: &ScanOutput) -> Option<String> {
 fn notices(
     report: &Report<'_>,
     shortfall: Shortfall,
-    called: Option<&CalledDefinitions<'_>>,
+    word_page: Option<(&[Ranked], &CalledDefinitions<'_>)>,
 ) -> Vec<String> {
     let scan = report.scan;
     let limits = &report.layout.limits;
+    let called = word_page.map(|(_, called)| called);
     let mut notes = Vec::new();
     if let Some(called) = called.filter(|c| c.hidden > 0) {
         notes.push(format!(
@@ -473,8 +545,7 @@ fn notices(
 
     let unlabelled = scan.parse.unlabelled_files;
     if unlabelled > 0 {
-        let reasons: Vec<(Unlabelled, u64)> =
-            scan.parse.by_reason.iter().map(|(r, n)| (*r, *n)).collect();
+        let reasons = note_reasons(&scan.parse.by_reason);
         let detail = match reasons.as_slice() {
             [(reason, _)] => unlabelled_reason(*reason, limits),
             many => many
@@ -488,9 +559,22 @@ fn notices(
         } else {
             "files have"
         };
+        let outcome = if let Some((page, _)) = word_page {
+            let listed = page
+                .iter()
+                .filter(|r| scan.files[r.index].unlabelled.is_some())
+                .count();
+            let verb = if listed == 1 {
+                "file shows"
+            } else {
+                "files show"
+            };
+            format!("{listed} listed {verb} no definition or section name")
+        } else {
+            "their lines are under \"unlabelled\"".to_owned()
+        };
         notes.push(format!(
-            "{unlabelled} matched {verb} no labels ({detail}); \
-             their lines are under \"unlabelled\""
+            "{unlabelled} matched {verb} no labels ({detail}); {outcome}"
         ));
     }
 
@@ -580,7 +664,11 @@ fn name_link_notices(report: &Report<'_>, called: &CalledDefinitions<'_>, notes:
         } else {
             "files have"
         };
-        let remedy = if scan.parse.by_reason.contains_key(&Unlabelled::Budget) {
+        let budgets = [Unlabelled::Budget, Unlabelled::CountedBudget];
+        let remedy = if budgets
+            .iter()
+            .any(|reason| scan.parse.by_reason.contains_key(reason))
+        {
             "; narrow the pattern to label more files"
         } else {
             ""
@@ -643,18 +731,24 @@ struct Group {
 #[derive(Default)]
 struct Groups {
     items: Vec<Group>,
+    /// The group of the `files:` line, and what it needs to print again.
     word_head: Option<(usize, WordHeading)>,
-    word_fallback: Option<(usize, WordHeading)>,
+    /// The group of the note above it.
+    word_fallback: Option<usize>,
 }
 
 /// Unbudgeted text uses the same writer without the group index.
 #[derive(Default)]
-struct Text(String, Option<Groups>);
+struct Text<'a> {
+    text: String,
+    groups: Option<Groups>,
+    markdown: PrintedMarkdown<'a>,
+}
 
-impl Text {
+impl<'a> Text<'a> {
     fn push_line(&mut self, line: &str) {
-        self.0.push_str(line);
-        self.0.push('\n');
+        self.text.push_str(line);
+        self.text.push('\n');
     }
 
     fn line(&mut self, line: &str) {
@@ -662,7 +756,18 @@ impl Text {
         self.end_group(false, std::iter::empty());
     }
 
-    fn match_line(&mut self, line: &str, ranges: impl IntoIterator<Item = RangeInclusive<u32>>) {
+    fn record_match(&mut self, file: &'a FileScan) {
+        let group = self.groups.as_ref().map_or(0, |groups| groups.items.len());
+        self.markdown.record(file, group);
+    }
+
+    fn match_line(
+        &mut self,
+        file: &'a FileScan,
+        line: &str,
+        ranges: impl IntoIterator<Item = RangeInclusive<u32>>,
+    ) {
+        self.record_match(file);
         self.push_line(line);
         self.end_group(false, ranges);
     }
@@ -672,38 +777,40 @@ impl Text {
         word_file: bool,
         ranges: impl IntoIterator<Item = RangeInclusive<u32>>,
     ) {
-        if let Some(groups) = &mut self.1 {
+        if let Some(groups) = &mut self.groups {
             groups.items.push(Group {
-                end: self.0.len(),
+                end: self.text.len(),
                 ranges: ranges.into_iter().collect(),
                 word_file,
             });
         }
     }
 
-    fn word_fallback(&mut self, heading: WordHeading) {
-        if let Some(groups) = &mut self.1 {
-            groups.word_fallback = Some((groups.items.len(), heading));
+    fn word_fallback(&mut self, heading: &WordHeading) {
+        if let Some(groups) = &mut self.groups {
+            groups.word_fallback = Some(groups.items.len());
         }
-        self.line(&heading.fallback_note(true));
+        self.line(&heading.fallback_note(usize::MAX));
     }
 
-    fn word_heading(&mut self, heading: WordHeading, listed: usize) {
-        if let Some(groups) = &mut self.1 {
+    fn word_head(&mut self, heading: WordHeading, listed: usize) {
+        let line = heading.line(listed);
+        if let Some(groups) = &mut self.groups {
             groups.word_head = Some((groups.items.len(), heading));
         }
-        self.line(&heading.line(listed));
+        self.line(&line);
     }
 }
 
 /// Access to the usual view in print order, without the fixed total line.
-pub(super) struct UsualView {
+pub(super) struct UsualView<'a> {
     text: String,
     groups: Groups,
+    markdown: PrintedMarkdown<'a>,
     pub(super) stderr: Vec<String>,
 }
 
-impl UsualView {
+impl UsualView<'_> {
     pub(super) fn len(&self) -> usize {
         self.groups.items.len()
     }
@@ -735,25 +842,30 @@ impl UsualView {
         (!dropped.is_empty()).then(|| dropped.iter().filter(|g| g.ranges.is_empty()).count())
     }
 
-    pub(super) fn write_prefix(&self, out: &mut String, prefix: usize) {
+    pub(super) fn write_prefix(&self, out: &mut String, prefix: usize) -> Option<String> {
         if prefix == self.len() {
             out.push_str(&self.text);
-            return;
+        } else {
+            self.write_cut_prefix(out, prefix);
         }
+        self.markdown.notice(prefix)
+    }
+
+    fn write_cut_prefix(&self, out: &mut String, prefix: usize) {
         let listed = self.groups.items[..prefix]
             .iter()
             .filter(|g| g.word_file)
             .count();
         for (index, part) in self.parts().take(prefix).enumerate() {
-            if let Some((head, heading)) = self.groups.word_head
-                && head == index
+            if let Some((head, heading)) = &self.groups.word_head
+                && *head == index
             {
                 out.push_str(&heading.line(listed));
                 out.push('\n');
-            } else if let Some((note, heading)) = self.groups.word_fallback
-                && note == index
+            } else if let Some((_, heading)) = &self.groups.word_head
+                && self.groups.word_fallback == Some(index)
             {
-                out.push_str(&heading.fallback_note(listed > heading.all));
+                out.push_str(&heading.fallback_note(listed));
                 out.push('\n');
             } else {
                 out.push_str(part);
@@ -774,22 +886,15 @@ fn in_body(sites: &[&DefinitionSite], file: &FileScan, line: u32) -> bool {
 // ============================================================================
 
 fn word_inputs(files: &[FileScan]) -> Vec<WordInput<'_>> {
-    files
-        .iter()
-        .map(|f| WordInput {
-            path: &f.path,
-            prior: f.prior,
-            counts: &f.word_lines,
-            def_words: f.rank_name_words,
-            name_hit: f.name_hit,
-        })
-        .collect()
+    files.iter().map(FileScan::word_input).collect()
 }
 
-/// Every matched file in rank order, for the view of the query.
-fn ranked_files(report: &Report<'_>) -> Vec<Ranked> {
+/// Every matched file in rank order, for the view of the query, and how many of
+/// the first ones are in the list also without the counted word rule. The rule
+/// adds the files after those.
+fn ranked_files(report: &Report<'_>) -> (Vec<Ranked>, usize) {
     let files = &report.scan.files;
-    match report.query.view() {
+    let ranked = match report.query.view() {
         View::Labelled => {
             let inputs: Vec<LabelledInput<'_>> = files
                 .iter()
@@ -802,8 +907,20 @@ fn ranked_files(report: &Report<'_>) -> Vec<Ranked> {
                 .collect();
             rank_labelled(&inputs)
         }
+        View::Words if report.scan.counted_words => {
+            let exact = files
+                .iter()
+                .chain(&report.scan.link_only)
+                .enumerate()
+                .filter_map(|(index, file)| {
+                    Some((index, file.exact.as_ref()?.input(&file.path, file.prior)))
+                });
+            return rank_counted_view(exact, &word_inputs(files));
+        }
         View::Words => rank_word_view(&word_inputs(files)),
-    }
+    };
+    let all = ranked.len();
+    (ranked, all)
 }
 
 /// How many files hold all the words of a word query.
@@ -817,6 +934,7 @@ fn all_words_count(report: &Report<'_>) -> usize {
 fn candidates<'r>(report: &Report<'_>, ranked: &'r [Ranked]) -> &'r [Ranked] {
     match report.query.view() {
         View::Labelled => ranked,
+        View::Words if report.scan.counted_words => ranked,
         View::Words => {
             let all = all_words_count(report);
             if all >= FALLBACK_MIN_FILES {
@@ -828,21 +946,44 @@ fn candidates<'r>(report: &Report<'_>, ranked: &'r [Ranked]) -> &'r [Ranked] {
     }
 }
 
-/// List the declaration line first when it matches. Fill the remaining slots
-/// with the lines that hold the most words, in source order as before.
-fn best_word_lines(file: &FileScan) -> Vec<&Record> {
-    let pinned = file.best_name.as_ref().map(|best| best.site.line);
-    let mut lines: Vec<&Record> = file.defs.iter().chain(&file.records).collect();
-    lines.sort_by_key(|r| {
-        (
-            pinned != Some(r.line),
-            std::cmp::Reverse(r.distinct_words),
-            r.line,
-        )
-    });
-    lines.truncate(WORD_VIEW_BEST_LINES);
-    lines.sort_by_key(|r| (pinned != Some(r.line), r.line));
-    lines
+/// A file of a word query holds all the words.
+fn holds_all_words(report: &Report<'_>, file: &Ranked) -> bool {
+    report.scan.files[file.index].word_input().words_matched() == report.query.words.len()
+}
+
+/// The flag that lists the full files at the positions `first` to `last` of the
+/// list, for a page at `offset`. `--limit` accepts at most [`MAX_LIMIT`]; a
+/// larger value is a usage error, so past it only `--offset` helps.
+fn full_files_remedy(offset: usize, first: usize, last: usize) -> String {
+    let limit = last - offset + 1;
+    let one = first == last;
+    if limit <= MAX_LIMIT {
+        let what = if one { "it" } else { "them" };
+        format!("--limit {limit} lists {what}")
+    } else {
+        let what = if one { "it" } else { "the first of them" };
+        format!("--offset {first} starts at {what}")
+    }
+}
+
+/// How many files with all the words stand after a page of the counted word
+/// rule, and the line that says so. `end` is the position after the page.
+/// Files before the offset are not after the page.
+fn full_files_after(report: &Report<'_>, list: &[Ranked], end: usize) -> Option<(usize, String)> {
+    if !report.scan.counted_words {
+        return None;
+    }
+    let mut full = (end..list.len()).filter(|&at| holds_all_words(report, &list[at]));
+    let first = full.next()?;
+    let (count, last) = full.fold((1, first), |(count, _), at| (count + 1, at));
+    let verb = if count == 1 { "holds" } else { "hold" };
+    let note = format!(
+        "not listed: {} {verb} all {} words ({})",
+        plural(count as u64, "more file"),
+        report.query.words.len(),
+        full_files_remedy(report.layout.offset, first, last)
+    );
+    Some((count, note))
 }
 
 /// Only the complete name at its declaration site counts as shown. The same
@@ -854,6 +995,16 @@ fn word_definition_is_shown(best: &BestDeclaration, record: &Record) -> bool {
             .text
             .get(best.name_column..best.name_column + name.len())
             == Some(name.as_str())
+}
+
+/// Text prints a pointer to a definition that no listed line shows, or that has
+/// comment evidence which a listed line does not carry.
+fn pointer_adds(definition: &BestDeclaration, listed: &[&Record]) -> bool {
+    definition.doc_limited
+        || !definition.doc_words.is_empty()
+        || !listed
+            .iter()
+            .any(|r| word_definition_is_shown(definition, r))
 }
 
 /// A name-only pointer from the first listed caller to an already parsed site.
@@ -872,56 +1023,132 @@ struct CalledDefinitions<'a> {
     unmatched: usize,
 }
 
-/// Join exact names from stored evidence only. Caller priority is page rank,
-/// then first call line. The map is never an output iterator, so its seed
-/// cannot change order. Each declaration site is visited once. The scan bounds
-/// the input; the display cap cuts only the sorted pointers, not file rows.
-/// A definition in the page still satisfies a name but needs no extra pointer.
-fn called_definitions<'a>(report: &Report<'a>, page: &[Ranked]) -> CalledDefinitions<'a> {
-    if report.query.view() != View::Words {
-        return CalledDefinitions::default();
+/// The called names and definitions of `file` that the answer holds also
+/// without the counted word rule: all of them when the rule is not in use, else
+/// those of the exact words.
+fn base_links(counted: bool, file: &FileScan) -> (&[CalledName], &[WordDeclaration]) {
+    let links = &file.links;
+    if !counted {
+        return (&links.called, &links.defs);
     }
+    let (called, defs) = file.exact.as_ref().map_or((0, 0), |e| (e.called, e.defs));
+    (
+        &links.called[..called.min(links.called.len())],
+        &links.defs[..defs.min(links.defs.len())],
+    )
+}
+
+/// The page shows `site` of `file`: as a pointer, or as a line with the name.
+fn page_shows(file: &FileScan, site: &WordDeclaration) -> bool {
+    shown_places(file.best_declaration.as_ref(), file.best_name.as_ref())
+        .chain(&file.added_place)
+        .any(|best| best.site == *site)
+        || best_word_lines(file)
+            .iter()
+            .any(|r| r.line == site.line && r.text.contains(&site.name))
+}
+
+/// Join exact names from stored evidence only. Caller priority is the order of
+/// `callers`, then first call line. The map is never an output iterator, so its
+/// seed cannot change order. `keep` sees each site with a called name and the
+/// position of its file in `files`. Returns the kept sites in order, and how
+/// many names have no site.
+fn join_links<'a>(
+    callers: impl Iterator<Item = (&'a Path, &'a [CalledName])>,
+    files: impl Iterator<Item = (&'a Path, &'a [WordDeclaration])>,
+    mut keep: impl FnMut(usize, &'a WordDeclaration) -> bool,
+) -> (Vec<CalledDefinition<'a>>, usize) {
     let mut names = HashMap::new();
-    let mut listed: Vec<usize> = page.iter().map(|r| r.index).collect();
-    listed.sort_unstable();
-    for r in page {
-        let file = &report.scan.files[r.index];
-        if file.prior != FilePrior::Source {
-            continue;
-        }
-        let mut called: Vec<_> = file.links.called.iter().collect();
-        called.sort_by_key(|c| c.line);
-        for call in called {
+    for (caller, calls) in callers {
+        let mut calls: Vec<_> = calls.iter().collect();
+        calls.sort_by_key(|c| c.line);
+        for call in calls {
             let order = names.len();
-            names.entry(call.name.as_str()).or_insert((
-                order,
-                file.path.as_path(),
-                call.line,
-                false,
-            ));
+            names
+                .entry(call.name.as_str())
+                .or_insert((order, caller, call.line, false));
         }
     }
     let mut sites = Vec::new();
-    for (index, file) in report.scan.files.iter().enumerate() {
-        for site in &file.links.defs {
+    for (index, (path, defs)) in files.enumerate() {
+        for site in defs {
             if let Some((order, caller, line, found)) = names.get_mut(site.name.as_str()) {
                 *found = true;
-                if listed.binary_search(&index).is_ok() {
-                    continue;
+                if keep(index, site) {
+                    sites.push(CalledDefinition {
+                        site,
+                        path,
+                        caller,
+                        caller_line: *line,
+                        caller_order: *order,
+                    });
                 }
-                sites.push(CalledDefinition {
-                    site,
-                    path: &file.path,
-                    caller,
-                    caller_line: *line,
-                    caller_order: *order,
-                });
             }
         }
     }
     sites.sort_by(|a, b| {
         (a.caller_order, a.path, a.site.line).cmp(&(b.caller_order, b.path, b.site.line))
     });
+    let unmatched = names.values().filter(|(_, _, _, found)| !found).count();
+    (sites, unmatched)
+}
+
+/// The pointers from the listed source files. The scan bounds the input; the
+/// display cap cuts only the sorted pointers, not file rows. The first `base`
+/// files of the page are in the list also without the counted word rule. Their
+/// pointers under that rule come first, so the cap removes a new one before one
+/// of them. A definition in such a listed file satisfies a name and needs no
+/// pointer. In a file that the rule added, only a definition that the page
+/// shows needs none.
+fn called_definitions<'a>(
+    report: &Report<'a>,
+    page: &[Ranked],
+    base: usize,
+) -> CalledDefinitions<'a> {
+    if report.query.view() != View::Words {
+        return CalledDefinitions::default();
+    }
+    let scan = report.scan;
+    let counted = scan.counted_words;
+    let all_files = || scan.files.iter().chain(&scan.link_only);
+    let listed: HashMap<usize, bool> = page
+        .iter()
+        .enumerate()
+        .map(|(position, r)| (r.index, position >= base))
+        .collect();
+    let needs_pointer = |index: usize, site: &WordDeclaration| {
+        listed
+            .get(&index)
+            .is_none_or(|&added| added && !page_shows(&scan.files[index], site))
+    };
+    let source = |r: &Ranked| {
+        let file = &scan.files[r.index];
+        (file.prior == FilePrior::Source).then_some(file)
+    };
+
+    let mut joined = HashSet::new();
+    let (mut sites, _) = join_links(
+        page.iter()
+            .take(base)
+            .filter_map(source)
+            .map(|f| (f.path.as_path(), base_links(counted, f).0)),
+        all_files().map(|f| (f.path.as_path(), base_links(counted, f).1)),
+        |index, site| {
+            let keep = needs_pointer(index, site);
+            if keep {
+                joined.insert(std::ptr::from_ref(site));
+            }
+            keep
+        },
+    );
+    let (new_sites, unmatched) = join_links(
+        page.iter()
+            .filter_map(source)
+            .map(|f| (f.path.as_path(), f.links.called.as_slice())),
+        all_files().map(|f| (f.path.as_path(), f.links.defs.as_slice())),
+        |index, site| !joined.contains(&std::ptr::from_ref(site)) && needs_pointer(index, site),
+    );
+    sites.extend(new_sites);
     let hidden = sites
         .len()
         .saturating_sub(report.layout.limits.max_called_shown);
@@ -929,7 +1156,7 @@ fn called_definitions<'a>(report: &Report<'a>, page: &[Ranked]) -> CalledDefinit
     CalledDefinitions {
         sites,
         hidden,
-        unmatched: names.values().filter(|(_, _, _, found)| !found).count(),
+        unmatched,
     }
 }
 
@@ -988,17 +1215,20 @@ fn heading_label(name: &str) -> Cow<'_, str> {
 /// one. A heading already names its own Markdown section.
 fn holder_prefix(record: &Record) -> String {
     match &record.holder {
-        // Only a Markdown section can hold a text or partial match.
-        Some(holder)
-            if matches!(record.role, Role::Text | Role::Partial)
-                && record.line == holder.first_line =>
-        {
-            String::new()
+        Some(holder) => {
+            let Some(heading_last_line) = holder.heading_last_line else {
+                return format!("[{}] ", escape_text(&holder.name));
+            };
+            if (holder.first_line..=heading_last_line).contains(&record.line) {
+                return String::new();
+            }
+            let label = heading_label(&holder.name);
+            if label.is_empty() {
+                String::new()
+            } else {
+                format!("[{label}] ")
+            }
         }
-        Some(holder) if matches!(record.role, Role::Text | Role::Partial) => {
-            format!("[{}] ", heading_label(&holder.name))
-        }
-        Some(holder) => format!("[{}] ", escape_text(&holder.name)),
         None if matches!(
             record.role,
             Role::Def | Role::Call | Role::Ref | Role::Comment | Role::StringLit
@@ -1016,6 +1246,36 @@ fn definition_count(scan: &ScanOutput) -> u64 {
         .iter()
         .map(|file| u64::from(file.roles.get(Role::Def)))
         .sum()
+}
+
+#[derive(Default)]
+struct UnreadMacroBlocks {
+    blocks: u64,
+    files: u64,
+}
+
+impl UnreadMacroBlocks {
+    /// Count every scanned file, independent of the result page.
+    fn count(scan: &ScanOutput) -> Self {
+        let mut count = Self::default();
+        for file in &scan.files {
+            if file.macro_blocks_not_read > 0 {
+                count.blocks += file.macro_blocks_not_read as u64;
+                count.files += 1;
+            }
+        }
+        count
+    }
+
+    fn note(&self) -> Option<String> {
+        (self.blocks > 0).then(|| {
+            format!(
+                "{} in {} not read",
+                plural(self.blocks, "macro block"),
+                plural(self.files, "file")
+            )
+        })
+    }
 }
 
 struct DefinitionAnswer<'a> {
@@ -1110,7 +1370,7 @@ fn def_line(file: &FileScan, record: &Record) -> String {
 fn write_definition_text(out: &mut Text, file: &FileScan, record: &Record, text: &DefText) {
     let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
     out.line(&format!("def {}:{first}-{last}:", quote_path(&file.path)));
-    out.0.push_str(&text.text);
+    out.text.push_str(&text.text);
     if let Some(marker) = elision_marker_with_remedy(
         text.lines_shown,
         text.lines_shown + text.lines_hidden,
@@ -1186,9 +1446,9 @@ fn compact_line<'a>(
 /// The lines of one role in one file with `context` lines around each, as
 /// blocks. A block that touches the one before it joins it; any other block
 /// follows a `--` line.
-fn context_blocks(
-    out: &mut Text,
-    file: &FileScan,
+fn context_blocks<'a>(
+    out: &mut Text<'a>,
+    file: &'a FileScan,
     role: Role,
     context: usize,
     first: &mut bool,
@@ -1225,7 +1485,11 @@ fn context_blocks(
         *first = false;
         for number in from..=to {
             if let Some(record) = matches.get(&number) {
-                out.line(&match_line(&path, record, assignments));
+                out.match_line(
+                    file,
+                    &match_line(&path, record, assignments),
+                    std::iter::once(record.line..=record.line),
+                );
             } else if let Some((text, truncated)) = lookup.get(&number) {
                 out.line(&format!(
                     "{path}-{number}-{}",
@@ -1237,9 +1501,9 @@ fn context_blocks(
 }
 
 /// One section of the labelled view.
-fn section(
-    out: &mut Text,
-    report: &Report<'_>,
+fn section<'a>(
+    out: &mut Text<'a>,
+    report: &Report<'a>,
     ranked: &[Ranked],
     role: Role,
     assignments: bool,
@@ -1282,7 +1546,7 @@ fn section(
         };
         if compact {
             if let Some(line) = compact_line(file, records(), assignments) {
-                out.match_line(&line, records().map(|r| r.line..=r.line));
+                out.match_line(file, &line, records().map(|r| r.line..=r.line));
             }
         } else if layout.context > 0 {
             context_blocks(
@@ -1297,6 +1561,7 @@ fn section(
             let path = quote_path(&file.path);
             for record in records() {
                 out.match_line(
+                    file,
                     &match_line(&path, record, assignments),
                     std::iter::once(record.line..=record.line),
                 );
@@ -1373,21 +1638,27 @@ fn render_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Re
         View::Words => words_text(&mut out, report),
     };
     out.line(&total_line(report, None));
-    Rendered {
-        stdout: out.0,
+    let mut rendered = Rendered {
+        stdout: out.text,
         stderr,
-    }
+    };
+    rendered.prepend_markdown_sections_notice(out.markdown.notice(1));
+    rendered
 }
 
-pub(super) fn usual_view(report: &Report<'_>, bodies: &[&DefinitionSite]) -> UsualView {
-    let mut out = Text(String::new(), Some(Groups::default()));
+pub(super) fn usual_view<'a>(report: &Report<'a>, bodies: &[&DefinitionSite]) -> UsualView<'a> {
+    let mut out = Text {
+        groups: Some(Groups::default()),
+        ..Text::default()
+    };
     let stderr = match report.query.view() {
         View::Labelled => labelled_text(&mut out, report, None, bodies),
         View::Words => words_text(&mut out, report),
     };
     UsualView {
-        text: out.0,
-        groups: out.1.unwrap_or_default(),
+        text: out.text,
+        groups: out.groups.unwrap_or_default(),
+        markdown: out.markdown,
         stderr,
     }
 }
@@ -1417,15 +1688,15 @@ pub(super) fn total_line(report: &Report<'_>, cut: Option<usize>) -> String {
     format!("total: {matches}{detail}; {}", searched_clause(scan))
 }
 
-fn labelled_text(
-    out: &mut Text,
-    report: &Report<'_>,
+fn labelled_text<'a>(
+    out: &mut Text<'a>,
+    report: &Report<'a>,
     answer: Option<&DefinitionAnswer<'_>>,
     bodies: &[&DefinitionSite],
 ) -> Vec<String> {
     let scan = report.scan;
     let layout = &report.layout;
-    let ranked = ranked_files(report);
+    let (ranked, _) = ranked_files(report);
 
     // The definitions.
     let def_files: Vec<&Ranked> = ranked
@@ -1433,9 +1704,13 @@ fn labelled_text(
         .filter(|r| scan.files[r.index].roles.get(Role::Def) > 0)
         .collect();
     let (page, hidden) = Page::of(layout, View::Labelled).take(&def_files);
+    let mut macros = BTreeSet::new();
     for ranked_file in page {
         let file = &scan.files[ranked_file.index];
         for record in &file.defs {
+            if let Some(name) = record.def_macro.as_deref() {
+                macros.insert(name);
+            }
             if in_body(bodies, file, record.line) {
                 continue;
             }
@@ -1443,7 +1718,7 @@ fn labelled_text(
                 write_definition_text(out, file, record, &body.text_view);
             } else {
                 let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
-                out.match_line(&def_line(file, record), std::iter::once(first..=last));
+                out.match_line(file, &def_line(file, record), std::iter::once(first..=last));
             }
         }
     }
@@ -1451,10 +1726,14 @@ fn labelled_text(
         out.line(&not_listed(hidden, "def"));
     }
 
-    // The clash note.
     let def_count = definition_count(scan);
+    let unread = UnreadMacroBlocks::count(scan).note();
     if def_count == 0 {
-        out.line("def: none in labelled files");
+        if let Some(note) = &unread {
+            out.line(&format!("def: none found; {note}"));
+        } else {
+            out.line("def: none in labelled files");
+        }
     } else if def_count >= 2 {
         let (assigned, calls) = scan.files.iter().fold((0, 0), |(assigned, calls), file| {
             (
@@ -1493,7 +1772,28 @@ fn labelled_text(
     for note in notices(report, shortfall, None) {
         out.line(&format!("note: {note}"));
     }
-    markers(report, shortfall)
+    let mut stderr = markers(report, shortfall);
+    if def_count > 0
+        && let Some(note) = unread
+    {
+        stderr.push(format!("skim search: {note}"));
+    }
+    if !macros.is_empty() {
+        let more = macros.len().saturating_sub(MAX_MACROS_SHOWN);
+        let mut names = macros
+            .into_iter()
+            .take(MAX_MACROS_SHOWN)
+            .map(|name| format!("{}!", escape_text(name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if more > 0 {
+            names.push_str(&format!(" and {more} more"));
+        }
+        stderr.push(format!(
+            "skim search: definitions from macro blocks: {names}"
+        ));
+    }
+    stderr
 }
 
 // ============================================================================
@@ -1511,37 +1811,84 @@ fn word_counts(words: &[String], file: &FileScan) -> String {
         .join(" ")
 }
 
-#[derive(Clone, Copy)]
 struct WordHeading {
     all: usize,
     some: Option<usize>,
     words: usize,
+    /// The words that do not count, from [`QueryInfo::ignored_list`].
+    ignored: Option<String>,
+    /// A note about more listed files than this says that weaker ones are listed.
+    /// The uncut note always says so.
+    first_weaker: usize,
+    /// With more listed files than this, their order is not "most words first".
+    first_rise: usize,
 }
 
 impl WordHeading {
-    fn fallback_note(self, show_weaker: bool) -> String {
+    fn fallback_note(&self, listed: usize) -> String {
         let holds = match self.all {
             0 => "no file holds".to_owned(),
             1 => "only 1 file holds".to_owned(),
-            n => format!("only {n} files hold"),
+            n if n < FALLBACK_MIN_FILES => format!("only {n} files hold"),
+            n => format!("{n} files hold"),
         };
-        let suffix = if show_weaker {
+        let suffix = if listed <= self.first_weaker {
+            ""
+        } else if listed <= self.first_rise {
             "; files with fewer words follow (most words first)"
         } else {
-            ""
+            "; files with fewer words are listed too"
         };
         format!("note: {holds} all {} words{suffix}", self.words)
     }
 
-    fn line(self, listed: usize) -> String {
-        let Self { all, some, words } = self;
+    fn line(&self, listed: usize) -> String {
+        let Self {
+            all, some, words, ..
+        } = self;
+        let ignored = self
+            .ignored
+            .as_ref()
+            .map_or_else(String::new, |list| format!(" (ignored: {list})"));
         if let Some(some) = some {
-            let verb = if all == 1 { "holds" } else { "hold" };
-            format!("files: {all} {verb} all {words} words, {some} hold some; {listed} listed")
+            let verb = if *all == 1 { "holds" } else { "hold" };
+            format!(
+                "files: {all} {verb} all {words} words{ignored}, {some} hold some; {listed} listed"
+            )
         } else {
-            format!("files: {all} hold all {words} words; {listed} listed")
+            format!("files: {all} hold all {words} words{ignored}; {listed} listed")
         }
     }
+}
+
+/// The heading of a page. Under the counted word rule the files of the two
+/// rules are one list, so a page can hold a weaker file also when many files
+/// hold all the words, and its order can differ from "most words first".
+fn word_heading(report: &Report<'_>, page: &[Ranked]) -> (WordHeading, bool) {
+    let all = all_words_count(report);
+    let few = all < FALLBACK_MIN_FILES;
+    let mut heading = WordHeading {
+        all,
+        some: few.then_some(report.scan.files.len() - all),
+        words: report.query.words.len(),
+        ignored: report.query.ignored_list(),
+        first_weaker: all,
+        first_rise: usize::MAX,
+    };
+    if !report.scan.counted_words {
+        return (heading, few);
+    }
+    let matched: Vec<usize> = page
+        .iter()
+        .map(|r| report.scan.files[r.index].word_input().words_matched())
+        .collect();
+    let weaker = matched.iter().position(|&m| m < heading.words);
+    heading.first_weaker = weaker.unwrap_or(all);
+    heading.first_rise = matched
+        .windows(2)
+        .position(|pair| pair[1] > pair[0])
+        .map_or(usize::MAX, |at| at + 1);
+    (heading, few || weaker.is_some())
 }
 
 /// Append the reason only when a comment adds evidence. The caller supplies
@@ -1579,24 +1926,22 @@ fn word_pointer(path: &str, definition: &BestDeclaration) -> String {
     line
 }
 
-fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
+fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
     let scan = report.scan;
-    let words_total = report.query.words.len();
-    let ranked = ranked_files(report);
-    let all = all_words_count(report);
-    let fallback = all < FALLBACK_MIN_FILES;
+    let (ranked, base) = ranked_files(report);
     let list = candidates(report, &ranked);
     let (page, hidden) = Page::of(&report.layout, View::Words).take(list);
+    let offset = report.layout.offset.min(list.len());
 
-    let heading = WordHeading {
-        all,
-        some: fallback.then_some(scan.files.len() - all),
-        words: words_total,
-    };
-    if fallback {
-        out.word_fallback(heading);
+    let (heading, noted) = word_heading(report, page);
+    if noted {
+        out.word_fallback(&heading);
     }
-    out.word_heading(heading, page.len());
+    out.word_head(heading, page.len());
+    let full_after = full_files_after(report, list, offset + page.len());
+    if let Some((_, note)) = &full_after {
+        out.line(note);
+    }
 
     let mut shortfall = Shortfall::default();
     for ranked_file in page {
@@ -1624,31 +1969,34 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
                 ));
             }
         }
-        if let Some(definition) = &file.best_declaration
-            && (definition.doc_limited
-                || !definition.doc_words.is_empty()
-                || !best.iter().any(|r| word_definition_is_shown(definition, r)))
-        {
+        let definitions = file.best_declaration.iter().chain(&file.added_place);
+        for definition in definitions.filter(|d| pointer_adds(d, &best)) {
             out.push_line(&word_pointer(&path, definition));
         }
         shortfall.add(
             u64::from(file.lines).min(WORD_VIEW_BEST_LINES as u64),
             best.len() as u64,
         );
+        if !best.is_empty() {
+            out.record_match(file);
+        }
         for record in &best {
             out.push_line(&match_line(&path, record, false));
         }
         out.end_group(true, best.iter().map(|r| r.line..=r.line));
     }
-    if hidden > 0 {
-        let verb = if hidden == 1 { "holds" } else { "hold" };
+    let full = full_after.map_or(0, |(count, _)| count);
+    let rest = hidden.saturating_sub(full);
+    if rest > 0 {
+        let verb = if rest == 1 { "holds" } else { "hold" };
+        let some = if full > 0 { "some of " } else { "" };
         out.line(&format!(
-            "not listed: {} {verb} the words (--limit N lists more)",
-            plural(hidden as u64, "more file")
+            "not listed: {} {verb} {some}the words (--limit N lists more)",
+            plural(rest as u64, "more file")
         ));
     }
 
-    let called = called_definitions(report, page);
+    let called = called_definitions(report, page, base.saturating_sub(offset));
     if !called.sites.is_empty() {
         out.push_line(&format!(
             "called: {} definitions that the listed files call hold a query word (by name)",
@@ -1668,7 +2016,8 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
         }
         out.end_group(false, std::iter::empty());
     }
-    for note in notices(report, shortfall, Some(&called)) {
+    // Keep page counts after every file group so a prefix cannot overstate them.
+    for note in notices(report, shortfall, Some((page, &called))) {
         // Display cuts keep the `not listed:` grammar in text and in JSON notes.
         if note.starts_with("not listed:") {
             out.line(&note);
@@ -1684,9 +2033,14 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
 // ============================================================================
 
 /// The summary on stderr of `-l` and `-c`.
-fn summary_stderr(scan: &ScanOutput) -> String {
+fn summary_stderr(report: &Report<'_>) -> String {
+    let scan = report.scan;
+    let ignored = report
+        .query
+        .ignored_list()
+        .map_or_else(String::new, |list| format!("; ignored: {list}"));
     format!(
-        "skim search: total: {}; {}",
+        "skim search: total: {}; {}{ignored}",
         lines_in_files(scan.total_lines(), scan.files.len() as u64),
         searched_clause(scan)
     )
@@ -1698,8 +2052,8 @@ fn files_with_matches(report: &Report<'_>) -> Rendered {
         out.line(&quote_path(&file.path));
     }
     Rendered {
-        stdout: out.0,
-        stderr: vec![summary_stderr(report.scan)],
+        stdout: out.text,
+        stderr: vec![summary_stderr(report)],
     }
 }
 
@@ -1709,8 +2063,8 @@ fn counts(report: &Report<'_>) -> Rendered {
         out.line(&format!("{}:{}", quote_path(&file.path), file.lines));
     }
     Rendered {
-        stdout: out.0,
-        stderr: vec![summary_stderr(report.scan)],
+        stdout: out.text,
+        stderr: vec![summary_stderr(report)],
     }
 }
 
@@ -1759,12 +2113,25 @@ fn word_site_json(site: &WordDeclaration) -> Value {
     json!({ "name": site.name, "line": site.line, "first_line": site.first_line, "end_line": site.end_line })
 }
 
-fn file_json(
+/// A site with the comment evidence of its definition.
+fn declaration_json(definition: &BestDeclaration) -> Value {
+    let mut site = word_site_json(&definition.site);
+    if !definition.doc_words.is_empty() {
+        site["doc_words"] = json!(definition.doc_words);
+    }
+    if definition.doc_limited {
+        site["doc_limited"] = json!(true);
+    }
+    site
+}
+
+fn file_json<'a>(
     report: &Report<'_>,
-    file: &FileScan,
+    file: &'a FileScan,
     rank: usize,
     score: f64,
     assignments: bool,
+    markdown: &mut PrintedMarkdown<'a>,
 ) -> Value {
     let view = report.query.view();
     let mut map = Map::new();
@@ -1785,14 +2152,10 @@ fn file_json(
     if view == View::Words {
         map.insert("word_counts".to_owned(), json!(file.word_lines));
         if let Some(best) = &file.best_declaration {
-            let mut definition = word_site_json(&best.site);
-            if !best.doc_words.is_empty() {
-                definition["doc_words"] = json!(best.doc_words);
-            }
-            if best.doc_limited {
-                definition["doc_limited"] = json!(true);
-            }
-            map.insert("definition".to_owned(), definition);
+            map.insert("definition".to_owned(), declaration_json(best));
+        }
+        if let Some(place) = &file.added_place {
+            map.insert("added_definition".to_owned(), declaration_json(place));
         }
     }
     if view == View::Words
@@ -1826,13 +2189,26 @@ fn file_json(
         }
         View::Words => best_word_lines(file),
     };
-    let elided = u64::from(file.lines).saturating_sub(listed.len() as u64);
+    if !listed.is_empty() {
+        markdown.record(file, 0);
+    }
+    // A listed line with only ignored words is in no count, so it says so and
+    // does not take the place of a counted line.
+    let counted = |r: &Record| !file.ignored_only.contains(&r.line);
+    let listed_counted = listed.iter().filter(|r| counted(r)).count();
+    let elided = u64::from(file.lines).saturating_sub(listed_counted as u64);
     map.insert(
         "occurrences".to_owned(),
         Value::Array(
             listed
                 .iter()
-                .map(|r| occurrence_json(r, assignments))
+                .map(|r| {
+                    let mut occurrence = occurrence_json(r, assignments);
+                    if !counted(r) {
+                        occurrence["counted"] = json!(false);
+                    }
+                    occurrence
+                })
                 .collect(),
         ),
     );
@@ -1850,9 +2226,18 @@ fn definitions_json(
     let scan = report.scan;
     let count = definition_count(scan);
     let mut sites = Vec::new();
-    for ranked_file in ranked {
-        let file = &scan.files[ranked_file.index];
-        for record in &file.defs {
+    // The list of a word query can be shorter than the files the count covers:
+    // the listed files come first, in rank order, then the others by path. The
+    // definition caps of the scan bound the sites of all files together.
+    let listed: BTreeSet<usize> = ranked.iter().map(|r| r.index).collect();
+    let others = (0..scan.files.len()).filter(|index| !listed.contains(index));
+    for index in ranked.iter().map(|r| r.index).chain(others) {
+        let file = &scan.files[index];
+        let counted_defs = file
+            .defs
+            .iter()
+            .filter(|r| !file.uncounted_defs.contains(&r.line));
+        for record in counted_defs {
             let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
             let mut site = Map::new();
             insert_path(&mut site, &file.path);
@@ -1863,6 +2248,9 @@ fn definitions_json(
                 "holder".to_owned(),
                 json!(record.holder.as_ref().map(|h| h.name.as_str())),
             );
+            if let Some(name) = record.def_macro.as_deref() {
+                site.insert("macro".to_owned(), json!(name));
+            }
             if let Some(body) = answer.and_then(|answer| answer.body_at(file)) {
                 site.insert("text".to_owned(), json!(body.text));
                 if body.lines_hidden > 0 {
@@ -1872,11 +2260,21 @@ fn definitions_json(
             sites.push(Value::Object(site));
         }
     }
-    json!({
-        "count": count,
-        "at_least": scan.parse.unlabelled_files > 0,
-        "sites": sites,
-    })
+    let mut definitions = Map::new();
+    definitions.insert("count".to_owned(), json!(count));
+    definitions.insert(
+        "at_least".to_owned(),
+        json!(scan.parse.unlabelled_files > 0),
+    );
+    if scan.counted_unread_blocks {
+        let blocks = UnreadMacroBlocks::count(scan).blocks;
+        definitions.insert("macro_blocks_not_read".to_owned(), json!(blocks));
+    }
+    debug_assert!(sites.len() as u64 <= count, "each site is a counted line");
+    let not_listed = count.saturating_sub(sites.len() as u64);
+    definitions.insert("sites_not_listed".to_owned(), json!(not_listed));
+    definitions.insert("sites".to_owned(), Value::Array(sites));
+    Value::Object(definitions)
 }
 
 /// Paths use the same lossy-path marker on both ends of a pointer. Names
@@ -1900,12 +2298,13 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
     let scan = report.scan;
     let query = report.query;
     let view = query.view();
-    let ranked = ranked_files(report);
+    let (ranked, base) = ranked_files(report);
     let list = candidates(report, &ranked);
     let (page, _) = Page::of(&report.layout, view).take(list);
     let offset = report.layout.offset.min(list.len());
     let assignments = view == View::Labelled && definition_count(scan) >= 2;
 
+    let mut markdown = PrintedMarkdown::default();
     let files: Vec<Value> = page
         .iter()
         .enumerate()
@@ -1916,6 +2315,7 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
                 offset + position + 1,
                 r.score,
                 assignments,
+                &mut markdown,
             )
         })
         .collect();
@@ -1955,6 +2355,9 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
     envelope.insert("view".to_owned(), json!(view.key()));
     if view == View::Words {
         envelope.insert("words".to_owned(), json!(query.words));
+        if scan.counted_words {
+            envelope.insert("ignored_words".to_owned(), json!(query.ignored_words()));
+        }
         envelope.insert(
             "files_with_all_words".to_owned(),
             json!(all_words_count(report)),
@@ -1967,7 +2370,7 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
         "definitions".to_owned(),
         definitions_json(report, &ranked, answer),
     );
-    let called = called_definitions(report, page);
+    let called = called_definitions(report, page, base.saturating_sub(offset));
     envelope.insert(
         "called_definitions".to_owned(),
         Value::Array(called.sites.iter().map(called_definition_json).collect()),
@@ -1993,8 +2396,17 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
             "bytes_parsed": scan.cost.bytes_parsed,
         }),
     );
-    let mut notes = notices(report, shortfall, (view == View::Words).then_some(&called));
-    if let Some(note) = markdown_sections_notice(scan) {
+    let mut notes = notices(
+        report,
+        shortfall,
+        (view == View::Words).then_some((page, &called)),
+    );
+    if view == View::Words
+        && let Some((_, note)) = full_files_after(report, list, offset + page.len())
+    {
+        notes.insert(0, note);
+    }
+    if let Some(note) = markdown.notice(1) {
         notes.insert(0, note);
     }
     envelope.insert("notices".to_owned(), json!(notes));

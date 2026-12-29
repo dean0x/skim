@@ -9,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use rayon::prelude::*;
 use rskim_core::Language;
 
+use super::super::is_partial_identifier;
 use super::super::search::roles::{
     CallSites, GraphDeclaration, Labels, SpecifierKind, SpecifierRejection, SpecifierSite,
     SpecifierTarget, Unlabelled, UseRole, scope_holds, unique_callable_declaration,
@@ -246,6 +247,19 @@ impl<'a> QueryNames<'a> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct MacroCount {
+    pub(super) blocks: usize,
+    pub(super) files: usize,
+}
+
+impl MacroCount {
+    fn add(&mut self, blocks: usize) {
+        self.blocks += blocks;
+        self.files += usize::from(blocks != 0);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Extract<'a> {
     Calls(QueryNames<'a>),
@@ -397,6 +411,8 @@ pub(super) struct Graph {
     /// Callable definitions of the path start that cannot hold calls.
     /// Keep the count for the miss notice, not for the walk.
     pub(super) from_local_definitions: usize,
+    pub(super) target_unread_macros: MacroCount,
+    pub(super) from_unread_macros: MacroCount,
     pub(super) parsed_bytes: usize,
     pub(super) bytes_read_1: usize,
     pub(super) bytes_read_2: usize,
@@ -413,6 +429,11 @@ impl Graph {
         {
             target.changed = true;
         }
+    }
+
+    fn record_macro_read(&mut self, hits: MacroHits) {
+        self.target_unread_macros.add(hits.target);
+        self.from_unread_macros.add(hits.from);
     }
 
     pub(super) fn unparsed_by_reason(&self) -> BTreeMap<&'static str, usize> {
@@ -799,7 +820,14 @@ fn plan(
     jobs
 }
 
-type ParsedJob = (Result<TaskResult, Reason>, usize);
+/// Evidence from one verified source, independent of edge admission.
+#[derive(Default)]
+struct MacroHits {
+    target: usize,
+    from: usize,
+}
+
+type ParsedJob = (Result<TaskResult, Reason>, usize, MacroHits);
 
 /// A slot stays reserved from submission through merge. Workers can finish out
 /// of order without waiting for a receiver. The caller retires the oldest slot
@@ -841,7 +869,8 @@ fn parse_window(
                 Some((job, slot)) => (job, slot.recv().ok()),
                 None => (planned, None),
             };
-            let parsed = parsed.unwrap_or((Err(Unlabelled::ParseFailed.into()), 0));
+            let parsed =
+                parsed.unwrap_or((Err(Unlabelled::ParseFailed.into()), 0, MacroHits::default()));
             if merge.record(job, parsed) {
                 // Count bytes and site maxima through the original cut group, but
                 // discard all records after the cut. All these jobs already
@@ -856,15 +885,15 @@ fn parse_window(
             }
         }
         if let Some(reason) = merge.cut {
-            // A submitted parse can read the target outside the cut accounting
-            // group. Keep its change evidence without charging its work or rows.
-            if let Some(target) = &merge.graph.target
-                && let Some((job, slot)) = pending
-                    .into_iter()
-                    .find(|(job, _)| job.file.index == target.file.index)
-                && let Ok((result, _)) = slot.recv()
-            {
-                merge.graph.record_parse_read(job.file.index, &result);
+            // Calls can have unread macro or target change evidence outside
+            // the accounting group. Do not charge these tasks' work or rows.
+            if reason == Reason::EdgeCap {
+                for (job, slot) in pending {
+                    if let Ok((result, _, hits)) = slot.recv() {
+                        merge.graph.record_parse_read(job.file.index, &result);
+                        merge.graph.record_macro_read(hits);
+                    }
+                }
             }
             merge
                 .graph
@@ -914,8 +943,9 @@ impl<'a> Merge<'a> {
     /// Return true only for the first file that exceeds the total call or import bound.
     /// Refused use rows spend none of the allowance. A later file whose uses fit
     /// can still spend it. The parse window merges jobs in path order.
-    fn record(&mut self, job: Job, (result, bytes_read): ParsedJob) -> bool {
+    fn record(&mut self, job: Job, (result, bytes_read, hits): ParsedJob) -> bool {
         self.graph.record_parse_read(job.file.index, &result);
+        self.graph.record_macro_read(hits);
         self.graph.bytes_read_2 += bytes_read;
         if let Ok(task) = &result {
             if task.calls() > self.graph.max_calls {
@@ -985,13 +1015,14 @@ fn parse_job(
     read: &(impl Fn(usize) -> Read + Sync),
     spec: Extract<'_>,
     limits: Limits,
-) -> (Result<TaskResult, Reason>, usize) {
+) -> ParsedJob {
+    let mut hits = MacroHits::default();
     let Read::Text(text) = read(job.file.index) else {
-        return (Err(Unlabelled::Changed.into()), 0);
+        return (Err(Unlabelled::Changed.into()), 0, hits);
     };
     let bytes = text.len();
     if bytes != job.file.stamp.len || digest(&text) != job.file.stamp.digest {
-        return (Err(Unlabelled::Changed.into()), bytes);
+        return (Err(Unlabelled::Changed.into()), bytes, hits);
     }
     let ext = path
         .extension()
@@ -1009,7 +1040,41 @@ fn parse_job(
         },
         Extract::Calls(_) | Extract::Specifiers => None,
     };
-    (extract(&text, job.lang, ext, spec, seeds, limits), bytes)
+    let result = extract(&text, job.lang, ext, spec, seeds, limits, &mut hits);
+    (result, bytes, hits)
+}
+
+impl Extract<'_> {
+    fn unread_macros(self, labels: &Labels, source: &str) -> MacroHits {
+        let count = |name: &str| {
+            labels.macro_blocks_not_read(source, |block| {
+                block
+                    .match_indices(name)
+                    .any(|(start, _)| !is_partial_identifier(block, &(start..start + name.len())))
+            })
+        };
+        match self {
+            Self::Calls(names) => {
+                let target = count(names.target);
+                let from = names.from.map_or(0, |from| {
+                    if from == names.target {
+                        target
+                    } else {
+                        count(from)
+                    }
+                });
+                MacroHits { target, from }
+            }
+            Self::CallsAndUses(UseQuery {
+                seeds,
+                mode: ImpactMode::Name,
+            }) => MacroHits {
+                target: seeds.iter().next().map_or(0, count),
+                from: 0,
+            },
+            Self::CallsAndUses(_) | Self::Specifiers => MacroHits::default(),
+        }
+    }
 }
 
 fn extract(
@@ -1019,6 +1084,7 @@ fn extract(
     spec: Extract<'_>,
     seeds: Option<&SeedSet>,
     limits: Limits,
+    hits: &mut MacroHits,
 ) -> Result<TaskResult, Reason> {
     let labels;
     let selected = |name: &str| seeds.is_some_and(|seeds| seeds.contains(name));
@@ -1026,6 +1092,9 @@ fn extract(
         Labels::specifier_sites(source, lang, ext, limits.specifiers_per_file)?
     } else {
         labels = Labels::for_graph(source, lang, ext)?;
+        if lang == Language::Rust {
+            *hits = spec.unread_macros(&labels, source);
+        }
         let use_names = seeds.map(|_| &selected as &dyn Fn(&str) -> bool);
         labels.call_sites(
             source,

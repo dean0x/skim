@@ -194,6 +194,7 @@ struct FileEntry {
     occurrences: Vec<Occurrence>,
     line_count: u64,
     words_matched: u64,
+    /// The words that count, which can be fewer than the typed words.
     words_total: u64,
 }
 

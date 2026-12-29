@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::args::{CallerFlags, ImpactFlags, MAX_DEPTH, PathFlags};
-use super::build::{Edge, EdgeRole, Family, Graph, Key, Namespace, Stamp};
+use super::build::{Edge, EdgeRole, Family, Graph, Key, MacroCount, Namespace, Stamp};
 use super::complete::Check;
 use super::read::UsageRead;
 use super::walk::{Chain, Node, Walk, WalkedEdge};
@@ -47,9 +47,72 @@ pub(super) enum View<'a> {
     Path(&'a PathFlags<'a>, Option<Chain<'a>>),
 }
 
+impl View<'_> {
+    /// The unread blocks of an `impact PATH` file can hide seeds, so a hit and a
+    /// miss both need that notice first. The name counts of the other forms go
+    /// first on a hit only; on a miss they join the no-result note.
+    fn pre_content_notes(&self, graph: &Graph, found: bool) -> [Option<String>; 2] {
+        match self {
+            Self::Impact(
+                _,
+                ImpactTarget::Path {
+                    path,
+                    unread_macros,
+                    ..
+                },
+            ) => [seed_macro_note(path, *unread_macros), None],
+            _ if found => self.macro_notes(graph, true),
+            _ => [None, None],
+        }
+    }
+
+    fn macro_notes(&self, graph: &Graph, include_name: bool) -> [Option<String>; 2] {
+        let note = |name| macro_note(include_name.then_some(name), graph.target_unread_macros);
+        match self {
+            Self::Callers(flags) => [note(flags.name), None],
+            Self::Impact(_, ImpactTarget::Name(name)) => [note(name), None],
+            Self::Impact(_, ImpactTarget::Path { .. }) => [None, None],
+            Self::Path(flags, _) => [
+                macro_note(Some(flags.from), graph.from_unread_macros),
+                macro_note(Some(flags.to), graph.target_unread_macros),
+            ],
+        }
+    }
+}
+
+fn macro_note(name: Option<&str>, count: MacroCount) -> Option<String> {
+    let MacroCount { blocks, files } = count;
+    if blocks == 0 {
+        return None;
+    }
+    let block_unit = counted_form(blocks == 1, "block", "blocks");
+    let file_unit = counted_form(files == 1, "file", "files");
+    let text = format!("{blocks} macro {block_unit} in {files} {file_unit} not read");
+    Some(match name {
+        Some(name) => format!("\"{}\": {text}", escape_text(name)),
+        None => text,
+    })
+}
+
+fn seed_macro_note(path: &Path, blocks: usize) -> Option<String> {
+    if blocks == 0 {
+        return None;
+    }
+    let block_unit = counted_form(blocks == 1, "block", "blocks");
+    let owner = counted_form(blocks == 1, "its", "their");
+    let path = quote_path(path);
+    Some(format!(
+        "{path}: {blocks} macro {block_unit} not read; {owner} items are not seeds"
+    ))
+}
+
 pub(super) enum ImpactTarget<'a> {
     Name(&'a str),
-    Path { path: &'a Path, seed_bytes: usize },
+    Path {
+        path: &'a Path,
+        seed_bytes: usize,
+        unread_macros: usize,
+    },
 }
 
 /// Keep coverage and file context apart from the operation's result.
@@ -232,6 +295,16 @@ impl<'a> Report<'a> {
             }
             .found(),
         }
+    }
+
+    /// Only unread blocks need a notice before the result.
+    pub(super) fn pre_content_notices(&self) -> impl Iterator<Item = String> {
+        match &self.payload {
+            Payload::Walk { view, .. } => view.pre_content_notes(self.graph, self.found()),
+            Payload::Cycles { .. } => [None, None],
+        }
+        .into_iter()
+        .flatten()
     }
 
     /// Dispatch output without changing the operation's coverage verdict.
@@ -859,7 +932,14 @@ impl WalkRender<'_, '_> {
         }
         self.write_file_json(out)?;
         let notices = self.notices(served);
-        let suffix = self.envelope(served, &notices).to_string();
+        let mut all_notices: Vec<_> = self.report.pre_content_notices().collect();
+        let json_notices = if all_notices.is_empty() {
+            &notices
+        } else {
+            all_notices.extend(notices.iter().cloned());
+            &all_notices
+        };
+        let suffix = self.envelope(served, json_notices).to_string();
         out.write_all(b"],")?;
         out.write_all(&suffix.as_bytes()[1..])?;
         out.write_all(b"\n")?;
@@ -928,7 +1008,7 @@ impl WalkRender<'_, '_> {
                 "hidden_edges": hop.hidden_edges, "hidden_long_holders": hop.hidden_long_holders,
             })
         }).collect();
-        let (op, query) = match self.view {
+        let (op, mut query) = match self.view {
             View::Callers(flags) => (
                 "callers",
                 json!({
@@ -945,6 +1025,15 @@ impl WalkRender<'_, '_> {
                 }),
             ),
         };
+        let target = graph.target_unread_macros.blocks;
+        let from = graph.from_unread_macros.blocks;
+        if matches!(self.view, View::Path(..)) {
+            if from != 0 || target != 0 {
+                query["macro_blocks_not_read"] = json!({"from": from, "to": target});
+            }
+        } else if target != 0 {
+            query["macro_blocks_not_read"] = json!(target);
+        }
         let cost = json!({
             "edge_count": graph.edge_count, "max_call_sites_in_file": graph.max_calls,
             "max_call_sites_path": graph.max_calls_index.map(|index| quote_path(self.report.context.paths[index])),
@@ -986,14 +1075,22 @@ impl WalkRender<'_, '_> {
                 "name": name, "depth": flags.depth, "limit": flags.limit,
                 "offset": flags.offset, "definitions": self.report.graph.definitions,
             }),
-            ImpactTarget::Path { path, .. } => {
+            ImpactTarget::Path {
+                path,
+                unread_macros,
+                ..
+            } => {
                 let loss = &self.report.check.seed_loss;
-                json!({
+                let mut query = json!({
                     "path": quote_path(path), "path_lossy": path.to_str().is_none(),
                     "depth": flags.depth, "limit": flags.limit, "offset": flags.offset,
                     "seed_demand": loss.demand, "seed_kept": loss.kept, "seed_cut": loss.cut,
                     "seed_long": loss.long, "seed_scan": loss.scan_state().key(),
-                })
+                });
+                if *unread_macros != 0 {
+                    query["macro_blocks_not_read"] = json!(unread_macros);
+                }
+                query
             }
         }
     }
@@ -1072,8 +1169,14 @@ impl WalkRender<'_, '_> {
             ));
         }
         if !self.found() {
-            if self.report.check.complete {
-                notices.push(self.complete_miss());
+            let macro_notes = self.view.macro_notes(self.report.graph, false);
+            if self.report.check.complete || macro_notes.iter().any(Option::is_some) {
+                let mut miss = self.miss();
+                for note in macro_notes.into_iter().flatten() {
+                    miss.push_str("; ");
+                    miss.push_str(&note);
+                }
+                notices.push(miss);
             }
             if let Some(notice) = self.local_function_notice() {
                 notices.push(notice);
@@ -1082,7 +1185,7 @@ impl WalkRender<'_, '_> {
         notices
     }
 
-    fn complete_miss(&self) -> String {
+    fn miss(&self) -> String {
         let files = self.report.graph.files.len();
         let file_unit = counted_form(files == 1, "file", "files");
         let definitions = self.report.graph.definitions;

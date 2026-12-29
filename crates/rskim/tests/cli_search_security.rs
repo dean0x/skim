@@ -600,21 +600,61 @@ fn a_word_definition_pointer_quotes_the_path_and_escapes_the_name() {
     let repo = SearchRepo::new();
     let path = "src/bad\n\u{202e}.js";
     let name = "AlphaBeta_\u{202e}\u{7f}";
-    repo.write(path, format!("// alpha beta\nfunction {name}() {{}}\n"));
+    // Two lines hold all three words, so only the pointer shows the name.
+    repo.write(
+        path,
+        format!("{0}{0}function {name}() {{}}\n", "// alpha beta gamma\n"),
+    );
     repo.track_all();
 
-    let run = repo.search(&["alpha beta"]);
+    let run = repo.search(&["alpha beta gamma"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.lines()
-            .contains(&r#"def "src/bad\n\342\200\256.js":2-2: AlphaBeta_\u{202e}\x7F"#),
+            .contains(&r#"def "src/bad\n\342\200\256.js":3-3: AlphaBeta_\u{202e}\x7F, doc: gamma"#),
         "{}",
         run.stdout
     );
     assert!(!run.stdout.contains(['\u{202e}', '\u{7f}']));
-    let value = json_of(&repo.search(&["alpha beta", "--json"]));
+    let value = json_of(&repo.search(&["alpha beta gamma", "--json"]));
     assert_eq!(value["files"][0]["path"], path);
     assert_eq!(value["files"][0]["definition"]["name"], name);
+}
+
+#[test]
+fn the_added_definition_line_is_escaped_and_holds_no_body_text() {
+    let repo = SearchRepo::new();
+    let path = "src/bad\n\u{202e}.js";
+    let name = "Alpha_\u{202e}\u{7f}";
+    // The winner takes `gamma` from its comment. The other definition takes it
+    // from its body, on a line that the two listed lines leave out.
+    repo.write(
+        path,
+        format!(
+            "// alpha beta gamma\nfunction alpha_beta() {{}}\n\
+             function {name}() {{\n  const gamma = \"body-text-marker\";\n}}\n"
+        ),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["alpha beta gamma"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.lines()
+            .contains(&r#"def "src/bad\n\342\200\256.js":3-5: Alpha_\u{202e}\x7F"#),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains(['\u{202e}', '\u{7f}']));
+    assert!(!run.stdout.contains("body-text-marker"), "{}", run.stdout);
+
+    let json_run = repo.search(&["alpha beta gamma", "--json"]);
+    assert!(!json_run.stdout.contains("body-text-marker"));
+    let value = json_of(&json_run);
+    let files = value["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["path"], path);
+    assert_eq!(files[0]["added_definition"]["name"], name);
 }
 
 #[test]
@@ -645,7 +685,7 @@ fn markdown_search_omits_section_names_for_shared_heading_rows() {
         word.stdout
             .contains("def main.rs:1-1:\nfn needle_guide() {}")
     );
-    assert_eq!(word.stderr, expected);
+    assert_eq!(word.stderr, "", "no Markdown line prints");
     for query in ["needle", "needle guide"] {
         let run = repo.search(&[query, "--json"]);
         assert_eq!(run.code, 0, "{}", run.stderr);
@@ -659,7 +699,7 @@ fn markdown_search_escapes_controls_in_section_prefixes_and_source() {
     let repo = SearchRepo::new();
     repo.write(
         "guide.md",
-        "Alpha\x1b\u{202e}\rBeta needle\n-----\n\nneedle below it: ALPHA BETA\n",
+        "Alpha\x1b\u{202e}\rBeta needle\n-----\n\nneedle below it: ALPHA BETA GAMMA\n\nALPHA BETA GAMMA\n",
     );
     repo.track_all();
 
@@ -668,17 +708,17 @@ fn markdown_search_escapes_controls_in_section_prefixes_and_source() {
     assert!(!run.stdout.contains(['\x1b', '\u{202e}', '\r']));
     for line in [
         r"guide.md:1: Alpha\x1B\u{202e}\x0DBeta needle",
-        r"guide.md:4: [Alpha\x1B\u{202e}\x0DBeta needle] needle below it: ALPHA BETA",
+        r"guide.md:4: [Alpha\x1B\u{202e}\x0DBeta needle] needle below it: ALPHA BETA GAMMA",
     ] {
         assert!(run.lines().contains(&line), "{}", run.stdout);
     }
 
-    let word = repo.search(&["ALPHA BETA"]);
+    let word = repo.search(&["ALPHA BETA GAMMA"]);
     assert_eq!(word.code, 0, "{}", word.stderr);
     assert!(!word.stdout.contains(['\x1b', '\u{202e}', '\r']));
     assert!(
         word.lines()
-            .contains(&r"def guide.md:1-4: Alpha\x1B\u{202e}\x0DBeta needle"),
+            .contains(&r"def guide.md:1-6: Alpha\x1B\u{202e}\x0DBeta needle"),
         "{}",
         word.stdout
     );
@@ -817,12 +857,15 @@ fn a_markdown_file_above_the_heading_cap_does_not_block_a_unique_code_body() {
     repo.write("main.rs", "fn work() {\n    ready();\n}\n");
     repo.track_all();
 
-    let run = bounded_search(&repo, &["work", "--def"]);
-    assert_eq!(run.code, 0, "{}", run.stderr);
+    let lines = bounded_search(&repo, &["work", "--all"]);
+    assert_eq!(lines.code, 0, "{}", lines.stderr);
     assert_eq!(
-        run.stderr,
+        lines.stderr,
         "skim search: 1 Markdown file has too many headings or headings that share a line; its sections are not shown\n"
     );
+    let run = bounded_search(&repo, &["work", "--def"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stderr, "", "no Markdown line prints");
     assert!(
         run.stdout
             .contains("def main.rs:1-3:\nfn work() {\n    ready();\n}\n")
@@ -833,7 +876,10 @@ fn a_markdown_file_above_the_heading_cap_does_not_block_a_unique_code_body() {
 fn markdown_search_names_sections_only_in_markdown_files() {
     let repo = SearchRepo::new();
     for file in [".env", "data.yaml", "data.toml", "data.json", "guide.md"] {
-        repo.write(file, "# Alpha beta\n\nneedle = 1\n\nALPHA BETA\n");
+        repo.write(
+            file,
+            "# Alpha beta\n\nneedle = 1\n\nALPHA BETA GAMMA\nALPHA BETA GAMMA\n",
+        );
     }
     repo.track_all();
 
@@ -852,14 +898,14 @@ fn markdown_search_names_sections_only_in_markdown_files() {
         }
     }
 
-    let word = repo.search(&["ALPHA BETA"]);
+    let word = repo.search(&["ALPHA BETA GAMMA"]);
     assert_eq!(word.code, 0, "{}", word.stderr);
     let pointers: Vec<_> = word
         .lines()
         .into_iter()
         .filter(|line| line.starts_with("def "))
         .collect();
-    assert_eq!(pointers, ["def guide.md:1-5: Alpha beta"]);
+    assert_eq!(pointers, ["def guide.md:1-6: Alpha beta"]);
 }
 
 #[test]
@@ -1178,4 +1224,59 @@ fn a_tracked_path_replaced_by_a_fifo_is_unreadable_and_the_query_ends() {
     assert_eq!(json["total_lines"], 1);
     assert_eq!(json["left_out"]["unreadable"], 1);
     assert_eq!(json["searched_files"], 1);
+}
+
+#[test]
+fn a_long_macro_name_is_clipped_in_the_notice_and_in_json() {
+    const NAME_BYTES: usize = 100_000;
+    let repo = SearchRepo::new();
+    let name = "m".repeat(NAME_BYTES);
+    repo.write("src/lib.rs", format!("{name}! {{ fn needle() {{}} }}\n"));
+    repo.track_all();
+    let clipped = format!("{}…[+99744 bytes]", &name[..256]);
+
+    for args in [&["needle"][..], &["needle", "--tokens", "300"]] {
+        let run = bounded_search(&repo, args);
+        assert_eq!(run.code, 0, "{} bytes of stderr", run.stderr.len());
+        assert!(
+            run.stderr.len() < 1_000,
+            "{args:?}: {} bytes of stderr",
+            run.stderr.len()
+        );
+        assert!(
+            run.stderr
+                .contains(&format!("definitions from macro blocks: {clipped}!\n")),
+            "{args:?}"
+        );
+    }
+
+    let json = bounded_search(&repo, &["needle", "--json"]);
+    assert_eq!(json.code, 0);
+    assert!(json.stdout.len() < 3_000, "{} bytes", json.stdout.len());
+    assert_eq!(json_of(&json)["definitions"]["sites"][0]["macro"], clipped);
+}
+
+#[test]
+fn the_macro_notice_names_ten_macros_and_counts_the_rest() {
+    let repo = SearchRepo::new();
+    for index in 0..22 {
+        repo.write(
+            &format!("src/f{index:02}.rs"),
+            format!("mac_{index:02}! {{ fn needle() {{}} }}\n"),
+        );
+    }
+    repo.track_all();
+    let names: Vec<String> = (0..10).map(|index| format!("mac_{index:02}!")).collect();
+    let notice = format!(
+        "skim search: definitions from macro blocks: {} and 12 more\n",
+        names.join(", ")
+    );
+
+    for args in [&["needle"][..], &["needle", "--tokens", "300"]] {
+        let run = bounded_search(&repo, args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stderr.contains(&notice), "{args:?}: {}", run.stderr);
+        assert!(!run.stderr.contains("mac_10!"), "{args:?}: {}", run.stderr);
+        assert!(run.stderr.len() < 1_000, "{args:?}: {}", run.stderr);
+    }
 }

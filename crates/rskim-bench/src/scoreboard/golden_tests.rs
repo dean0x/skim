@@ -1500,6 +1500,26 @@ fn a_word_list_pagination_needs_three_files_that_hold_every_word() {
 }
 
 #[test]
+fn a_word_list_pagination_needs_three_files_that_hold_every_typed_word() {
+    // Three files hold both words without case, two as typed: the word view
+    // still lists the files with only one typed word, and a sweep pages over
+    // them.
+    let repo = FixtureRepo::new();
+    repo.write("a.rs", "// shared marker\n");
+    repo.write("b.rs", "// shared marker\n");
+    repo.write("c.rs", "// Shared Marker\n");
+    let sha = repo.commit_all("init");
+    let u = universe_of(&repo);
+    let entry = "[[pagination]]\nid = \"skim-G1\"\nquery = \"shared marker\"\nlimits = [2, 5]\n";
+
+    let v = check_against(&u, &sha, entry);
+    assert!(
+        message_of(&v, "skim-G1").contains("2 file(s) hold every typed word"),
+        "{v:?}"
+    );
+}
+
+#[test]
 fn a_zero_hit_entry_with_ground_truth_hits_is_a_violation() {
     let (_repo, sha, u) = corpus();
     let v = check_against(

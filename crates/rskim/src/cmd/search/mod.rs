@@ -50,7 +50,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use args::{ListMode, QueryFlags, QueryShape, SearchAction, UsageError};
+use args::{ListMode, QueryFlags, QueryShape, SearchAction, TypedWords, UsageError, WordQuery};
 use matcher::{CaseMode, Matcher, MatcherSpec, PatternKind};
 use render::{Format, Layout, MatchMode, QueryInfo, Rendered, Report};
 use scan::{DefinitionMode, Limits, QueryPlan, ScanConfig, ScanQuery};
@@ -177,25 +177,56 @@ fn build_query(flags: &QueryFlags) -> Result<(ScanQuery, QueryInfo), UsageError>
             Ok((query, info))
         }
         QueryShape::Words(words) => {
-            // One case rule for the whole phrase, as `rg` reads smart case.
-            let phrase = words.join(" ");
-            let insensitive = flags.case.is_insensitive(&phrase);
-            let case = if insensitive {
-                CaseMode::Insensitive
-            } else {
-                CaseMode::Sensitive
-            };
-            let matchers = words
-                .iter()
-                .map(|word| {
-                    compile(MatcherSpec {
-                        pattern: word,
-                        kind: PatternKind::Literal,
-                        case,
-                        word: flags.word,
+            let compile_words = |words: &[String], case| {
+                words
+                    .iter()
+                    .map(|word| {
+                        compile(MatcherSpec {
+                            pattern: word,
+                            kind: PatternKind::Literal,
+                            case,
+                            word: flags.word,
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            let (words, phrase, insensitive, plan) = match words {
+                WordQuery::Legacy(words) => {
+                    // Smart case reads the whole phrase, as `rg` does.
+                    let phrase = words.join(" ");
+                    let insensitive = flags.case.is_insensitive(&phrase);
+                    let case = if insensitive {
+                        CaseMode::Insensitive
+                    } else {
+                        CaseMode::Sensitive
+                    };
+                    let matchers = compile_words(words, case)?;
+                    (words, phrase, insensitive, QueryPlan::Words(matchers))
+                }
+                WordQuery::Counted { words, typed } => {
+                    let (TypedWords::Exact(original) | TypedWords::TooMany(original)) = typed;
+                    let exact = match typed {
+                        TypedWords::Exact(typed) => Some(scan::ExactWords {
+                            words: typed.clone(),
+                            matchers: compile_words(typed, CaseMode::Sensitive)?,
+                        }),
+                        TypedWords::TooMany(_) => None,
+                    };
+                    let source = exact
+                        .as_ref()
+                        .map_or(words, |exact| &exact.words)
+                        .iter()
+                        .map(|word| regex::escape(word))
+                        .collect::<Vec<_>>()
+                        .join("|");
+                    let plan = QueryPlan::Counted(Box::new(scan::CountedWords {
+                        matchers: compile_words(words, CaseMode::Insensitive)?,
+                        exact,
+                        prefilter: matcher::compile(&source, true).ok(),
+                    }));
+                    (words, original.join(" "), true, plan)
+                }
+            };
             let info = QueryInfo {
                 text: phrase,
                 words: words.clone(),
@@ -203,7 +234,7 @@ fn build_query(flags: &QueryFlags) -> Result<(ScanQuery, QueryInfo), UsageError>
                 ignore_case: insensitive,
             };
             let query = ScanQuery {
-                plan: QueryPlan::Words(matchers),
+                plan,
                 words: words.clone(),
                 identifier: false,
             };
