@@ -1143,13 +1143,17 @@ fn called_definitions<'a>(
             keep
         },
     );
+    // A parse from the reserve of the new order adds no link: the block then
+    // stays the block of today.
     let (new_sites, unmatched) = join_links(
         page.iter()
             .filter_map(source)
+            .filter(|f| !f.reserved_parse)
             .map(|f| (f.path.as_path(), f.links.called.as_slice())),
-        scan.files
-            .iter()
-            .map(|f| (f.path.as_path(), f.links.defs.as_slice())),
+        scan.files.iter().map(|f| {
+            let defs: &[WordDeclaration] = if f.reserved_parse { &[] } else { &f.links.defs };
+            (f.path.as_path(), defs)
+        }),
         |index, site| !joined.contains(&std::ptr::from_ref(site)) && needs_pointer(index, site),
     );
     sites.extend(new_sites);

@@ -2752,6 +2752,7 @@ fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
         query: &query,
         limits: Limits {
             parse_files: 1,
+            new_places: 0,
             ..Limits::default()
         },
         context: 0,

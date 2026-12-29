@@ -2056,6 +2056,7 @@ fn the_word_view_parses_with_the_name_tier_but_lists_with_the_definition_tier() 
     let limits = Limits {
         parse_files: 1,
         max_stored_lines: 2,
+        new_places: 0,
         ..Limits::default()
     };
     let config = config(&tree.root, &query, limits, 0);
@@ -2927,6 +2928,7 @@ fn a_body_line_past_the_stored_line_quota_still_gives_its_words() {
     tree.write("a.rs", "fn fetch_all() {\n    let data = 1;\n}\n");
     let limits = Limits {
         max_stored_lines: 0,
+        new_places: 0,
         ..Limits::default()
     };
     let out = scan(&tree, &default_query("fetch data"), limits, 0);
@@ -3213,5 +3215,327 @@ fn an_exact_file_keeps_its_lines_and_the_caps_that_cut_them() {
             all_defs: true,
             ..CapsHit::default()
         }
+    );
+}
+
+// ============================================================================
+// The new order and its reserve
+// ============================================================================
+
+/// The limits of a scan with no place in the new order: the scan then does
+/// what it did before the reserve.
+fn without_new_order(limits: Limits) -> Limits {
+    Limits {
+        new_places: 0,
+        ..limits
+    }
+}
+
+fn new_ten(out: &ScanOutput) -> Vec<&str> {
+    let mut marked: Vec<_> = out
+        .files
+        .iter()
+        .filter_map(|f| Some((f.new_place?, f.path.to_str().unwrap())))
+        .collect();
+    marked.sort_unstable();
+    marked.into_iter().map(|(_, path)| path).collect()
+}
+
+fn shown_lines(file: &FileScan) -> Vec<u32> {
+    best_word_lines(file).iter().map(|r| r.line).collect()
+}
+
+fn today_order(out: &ScanOutput) -> Vec<PathBuf> {
+    let counted: Vec<_> = out.files.iter().map(FileScan::word_input).collect();
+    let exact = out
+        .files
+        .iter()
+        .chain(&out.link_only)
+        .enumerate()
+        .filter_map(|(i, f)| Some((i, f.exact.as_ref()?.input(&f.path, f.prior))));
+    super::super::rank::rank_counted_view(exact, &counted)
+        .0
+        .iter()
+        .map(|r| out.files[r.index].path.clone())
+        .collect()
+}
+
+/// The text of the word view.
+fn word_page(out: &ScanOutput, phrase: &str, limits: Limits) -> String {
+    use super::super::args::{SearchAction, parse_flags};
+    let SearchAction::Query(flags) = parse_flags(&[phrase.to_owned()]).unwrap() else {
+        panic!("expected a query");
+    };
+    let info = super::super::build_query(&flags).unwrap().1;
+    let layout = Layout {
+        limits,
+        ..Layout::default()
+    };
+    let report = Report {
+        query: &info,
+        scan: out,
+        layout,
+        duration_ms: 0,
+    };
+    render(&report, Format::Text).stdout
+}
+
+/// Files that today's budgets take, with hits inside words, and files that
+/// they leave out, with fewer hits at the start of a word part.
+fn reserve_tree() -> Tree {
+    let tree = Tree::new();
+    // The exact group: one parse in today's budget.
+    tree.write(
+        "a.rs",
+        "fn CacheBuffer() { helper_cache(); deep_cache(); deep_buffer(); }\nstruct CacheBufferKey;\n",
+    );
+    tree.write("late.rs", "fn lateCacheBuffer() { only_late(); }\n");
+    // Added files: hits inside words, more of them. The first also holds two
+    // definitions that today's page calls.
+    let inside =
+        "fn xcache_of() { xbuffer(); }\nfn xbuffer() {}\n// xcache xbuffer\n// xcache xbuffer\n";
+    tree.write(
+        "in00.rs",
+        format!("{inside}\nfn deep_cache() {{}}\n\nfn deep_buffer() {{}}\n"),
+    );
+    for index in 1..10 {
+        tree.write(&format!("in{index:02}.rs"), inside);
+    }
+    for name in ["start0.rs", "start1.rs"] {
+        tree.write(name, "fn cache_buffer() { called_by_start(); }\n");
+    }
+    tree.write("helpers.rs", "fn helper_cache() {}\n");
+    tree
+}
+
+fn reserve_limits() -> Limits {
+    Limits {
+        parse_files: 1,
+        max_stored_lines: 4,
+        max_word_defs: 2,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn each_file_of_the_new_ten_gets_a_parse_and_lines_that_take_nothing_from_today() {
+    let tree = reserve_tree();
+    for limits in [
+        reserve_limits(),
+        Limits {
+            parse_bytes: 150,
+            parse_files: 500,
+            ..reserve_limits()
+        },
+    ] {
+        let today = scan(
+            &tree,
+            &default_query("Cache Buffer"),
+            without_new_order(limits),
+            0,
+        );
+        let out = scan(&tree, &default_query("Cache Buffer"), limits, 0);
+
+        let mut marked = new_ten(&out);
+        marked.sort_unstable();
+        assert_eq!(
+            marked,
+            [
+                "a.rs",
+                "helpers.rs",
+                "in00.rs",
+                "late.rs",
+                "start0.rs",
+                "start1.rs"
+            ]
+        );
+        let left_out = |scan: &ScanOutput| {
+            new_ten(&out)
+                .iter()
+                .filter(|path| file(scan, path).unlabelled.is_some())
+                .count()
+        };
+        assert!(left_out(&today) >= 3, "{}", left_out(&today));
+        assert_eq!(left_out(&out), 0);
+        for found in &out.files {
+            let path = found.path.to_str().unwrap();
+            let before = file(&today, path);
+            if found.new_place.is_some() {
+                assert!(
+                    !shown_lines(found).is_empty() || !found.defs.is_empty(),
+                    "{path}"
+                );
+                if before.unlabelled.is_some() {
+                    assert!(found.reserved_parse, "{path}");
+                    continue;
+                }
+            }
+            assert_eq!(found.unlabelled, before.unlabelled, "{path}");
+            if found.new_place.is_some() {
+                // The reserve can add a line, and takes none away.
+                assert!(
+                    before.records.iter().all(|r| found.records.contains(r)),
+                    "{path}"
+                );
+            } else {
+                assert_eq!(found.records, before.records, "{path}");
+            }
+            assert_eq!(found.defs, before.defs, "{path}");
+            assert_eq!(found.links, before.links, "{path}");
+            assert!(!found.reserved_parse, "{path}");
+        }
+        assert!(out.cost.files_parsed <= today.cost.files_parsed + 10);
+        assert_eq!(
+            out.cost.files_parsed as usize,
+            out.files.len() - out.parse.unlabelled_files as usize
+        );
+    }
+}
+
+#[test]
+fn a_file_labelled_from_the_reserve_keeps_its_place_and_gives_no_link_of_today() {
+    let tree = reserve_tree();
+    let limits = Limits {
+        max_word_defs: MAX_WORD_DEFS,
+        max_stored_lines: MAX_STORED_LINES,
+        ..reserve_limits()
+    };
+    // The global definition cap is full after the files of today.
+    let uncapped = scan(
+        &tree,
+        &default_query("Cache Buffer"),
+        without_new_order(limits),
+        0,
+    );
+    let limits = Limits {
+        max_def_sites: uncapped.files.iter().map(|f| f.defs.len()).sum(),
+        ..limits
+    };
+    let today = scan(
+        &tree,
+        &default_query("Cache Buffer"),
+        without_new_order(limits),
+        0,
+    );
+    let out = scan(&tree, &default_query("Cache Buffer"), limits, 0);
+
+    assert_eq!(today_order(&out), today_order(&today));
+    for path in ["late.rs", "start0.rs", "start1.rs"] {
+        let found = file(&out, path);
+        assert!(found.reserved_parse, "{path}");
+        assert_eq!(found.rank_name_words, 0, "{path}");
+        if let Some(exact) = &found.exact {
+            assert_eq!(
+                (exact.def_words, exact.called, exact.defs),
+                (0, 0, 0),
+                "{path}"
+            );
+        }
+    }
+    // The reserve takes no definition slot of today.
+    for found in out.files.iter().filter(|f| !f.reserved_parse) {
+        assert_eq!(found.defs, file(&today, found.path.to_str().unwrap()).defs);
+    }
+    let called = |scan: &ScanOutput| {
+        word_page(scan, "Cache Buffer", limits)
+            .lines()
+            .skip_while(|line| !line.starts_with("called:"))
+            .take_while(|line| line.starts_with("called:") || line.starts_with("def "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert!(!called(&today).is_empty());
+    assert_eq!(called(&out), called(&today));
+}
+
+#[test]
+fn a_reserve_that_parses_the_only_file_left_out_leaves_no_budget_hit() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn CacheBuffer() {}\n");
+    tree.write("b.rs", "fn CacheBuffer() {}\n");
+    let limits = Limits {
+        parse_files: 1,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &default_query("Cache Buffer"), limits, 0);
+    assert_eq!(out.cost.files_parsed, 2);
+    assert_eq!(out.parse.unlabelled_files, 0);
+    assert!(!out.parse.budget_hit);
+}
+
+#[test]
+fn the_context_of_a_file_with_reserved_lines_comes_after_that_of_today() {
+    let tree = Tree::new();
+    for name in ["a.rs", "b.rs"] {
+        tree.write(name, "one\nxcache xbuffer\nxcache xbuffer\ntwo\n");
+    }
+    tree.write("z.rs", "one\n// cache buffer\ntwo\n");
+    let limits = Limits {
+        max_stored_lines: 4,
+        max_context_lines: 4,
+        ..Limits::default()
+    };
+    let today = scan(
+        &tree,
+        &default_query("Cache Buffer"),
+        without_new_order(limits),
+        1,
+    );
+    let out = scan(&tree, &default_query("Cache Buffer"), limits, 1);
+    for name in ["a.rs", "b.rs"] {
+        assert_eq!(
+            file(&out, name).context,
+            file(&today, name).context,
+            "{name}"
+        );
+    }
+    assert!(shown_lines(file(&today, "z.rs")).is_empty());
+    assert_eq!(shown_lines(file(&out, "z.rs")), [2]);
+    assert_eq!(out.context_hidden, today.context_hidden + 2);
+}
+
+#[test]
+fn files_of_the_first_pages_have_lines_past_the_stored_line_cap() {
+    let tree = Tree::new();
+    // Two lines each: more lines than the cap, and more than 5,000 files.
+    let filler = 5_005;
+    for index in 0..filler {
+        tree.write(
+            &format!("in{index:04}.rs"),
+            "// xcache xbuffer\n// xcache xbuffer\n",
+        );
+    }
+    for name in ["start0.rs", "start1.rs"] {
+        tree.write(name, "// cache buffer\n");
+    }
+    tree.write(
+        "big.rs",
+        format!("// cache buffer\n//{}\n", "x".repeat(PER_FILE_PARSE_CAP)),
+    );
+    assert!(2 * filler > MAX_STORED_LINES);
+    let limits = Limits::default();
+    let today = scan(
+        &tree,
+        &default_query("Cache Buffer"),
+        without_new_order(limits),
+        0,
+    );
+    let out = scan(&tree, &default_query("Cache Buffer"), limits, 0);
+
+    assert_eq!(new_ten(&out), ["big.rs", "start0.rs", "start1.rs"]);
+    for path in new_ten(&out) {
+        assert!(shown_lines(file(&today, path)).is_empty(), "{path}");
+        assert_eq!(shown_lines(file(&out, path)), [1], "{path}");
+    }
+    for path in today_order(&out).iter().take(WORD_VIEW_DEFAULT_LIMIT) {
+        let path = path.to_str().unwrap();
+        assert_eq!(shown_lines(file(&out, path)).len(), 2, "{path}");
+    }
+    assert_eq!(file(&out, "big.rs").unlabelled, Some(Unlabelled::ParseCap));
+    assert_eq!(out.parse.by_reason.get(&Unlabelled::ParseCap), Some(&1));
+    assert!(
+        rendered(&out, "Cache Buffer", limits, 0)
+            .stdout
+            .contains("per-file parse cap")
     );
 }
