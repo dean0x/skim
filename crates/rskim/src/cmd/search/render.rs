@@ -1042,6 +1042,7 @@ fn base_links(counted: bool, file: &FileScan) -> (&[CalledName], &[WordDeclarati
 fn page_shows(file: &FileScan, site: &WordDeclaration) -> bool {
     shown_places(file.best_declaration.as_ref(), file.best_name.as_ref())
         .chain(&file.added_place)
+        .chain(&file.extra_place)
         .any(|best| best.site == *site)
         || best_word_lines(file)
             .iter()
@@ -1972,7 +1973,11 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
                 ));
             }
         }
-        let definitions = file.best_declaration.iter().chain(&file.added_place);
+        let definitions = file
+            .best_declaration
+            .iter()
+            .chain(&file.added_place)
+            .chain(&file.extra_place);
         for definition in definitions.filter(|d| pointer_adds(d, &best)) {
             out.push_line(&word_pointer(&path, definition));
         }
@@ -2159,6 +2164,9 @@ fn file_json<'a>(
         }
         if let Some(place) = &file.added_place {
             map.insert("added_definition".to_owned(), declaration_json(place));
+        }
+        if let Some(place) = &file.extra_place {
+            map.insert("extra_definition".to_owned(), declaration_json(place));
         }
     }
     if view == View::Words

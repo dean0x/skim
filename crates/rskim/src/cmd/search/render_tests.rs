@@ -3437,6 +3437,106 @@ fn a_called_definition_that_is_the_added_place_shows_under_its_file_only() {
     );
 }
 
+// ============================================================================
+// The extra place of the word view
+// ============================================================================
+
+/// `RIVAL_SOURCE`, then a definition that holds two words in its body and none
+/// in its name.
+const EXTRA_SOURCE: &str = "// fetch data lock\n\
+    fn fetch_data() {}\n\
+    fn fetch_all() {\n    let data = 1;\n}\n\
+    fn run() {\n    fetch(data);\n}\n";
+
+#[test]
+fn the_extra_place_is_one_more_line_and_one_more_json_field() {
+    let (query, mut scan) =
+        scan_fixture(EXTRA_SOURCE, &["fetch data lock"], DefinitionMode::Ordinary);
+    let with_text = text(&query, &scan);
+    let mut with_json = json_of(&query, &scan, Layout::default());
+    scan.files[0].extra_place = None;
+    let without_text = text(&query, &scan);
+    let without_json = json_of(&query, &scan, Layout::default());
+
+    assert!(
+        with_text.contains(
+            "\ndef a.rs:2-2: fetch_data, doc: lock\n\
+             def a.rs:3-5: fetch_all\n\
+             def a.rs:6-8: run\n"
+        ),
+        "{with_text}"
+    );
+    assert_eq!(
+        with_text.replacen("def a.rs:6-8: run\n", "", 1),
+        without_text
+    );
+    let file = with_json["files"][0]
+        .as_object_mut()
+        .expect("a file object");
+    assert_eq!(file["added_definition"]["name"], "fetch_all");
+    assert_eq!(
+        file.remove("extra_definition"),
+        Some(json!({"name":"run", "line":6, "first_line":6, "end_line":8}))
+    );
+    assert_eq!(with_json, without_json);
+}
+
+#[test]
+fn a_listed_line_that_shows_the_extra_place_replaces_its_text_line_only() {
+    let (query, mut scan) = scan_fixture(
+        "fn fetch_data() {}\nfn run() { fetch(data);\n}\n",
+        &["fetch data"],
+        DefinitionMode::Ordinary,
+    );
+    let with_text = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+    scan.files[0].extra_place = None;
+
+    assert_eq!(with_text, text(&query, &scan));
+    assert!(!with_text.contains("\ndef "), "{with_text}");
+    assert_eq!(value["files"][0]["extra_definition"]["name"], "run");
+}
+
+#[test]
+fn a_called_definition_that_is_the_extra_place_shows_under_its_file_only() {
+    // The caller holds the typed case, so the other file is one that the
+    // counted word rule added.
+    let (query, scan) = scan_tree(
+        &[
+            (
+                "a.rs",
+                "// Fetch the Data\nfn run() {\n    fetch_more();\n}\n",
+            ),
+            (
+                "b.rs",
+                "// fetch data\nfn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n\
+                 fn fetch_more() {\n    go(data, 1, 2, 3);\n}\n",
+            ),
+        ],
+        &["Fetch the Data"],
+        DefinitionMode::Ordinary,
+    );
+
+    let output = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("def b.rs:6-8: fetch_more"))
+            .collect::<Vec<_>>(),
+        ["def b.rs:6-8: fetch_more"],
+        "{output}"
+    );
+    assert!(!output.contains("called: "), "{output}");
+    assert_eq!(value["files"][1]["extra_definition"]["name"], "fetch_more");
+    assert!(
+        value
+            .get("called_definitions")
+            .is_none_or(|sites| sites == &json!([]))
+    );
+}
+
 #[test]
 fn a_file_past_the_parse_reserve_names_the_reserve_and_not_the_main_budget() {
     let names: Vec<String> = (0..12).map(|i| format!("new{i:02}.rs")).collect();
