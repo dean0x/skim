@@ -270,29 +270,45 @@ Gradle and Maven do not inject flags — they have no native structured output m
 
 ## Proofs of a Passed Run
 
-A passed run has a short view only if its parser matched each line that the view leaves out against a known form. A search for words such as `error` is no proof. A line that no form matches gives the text of the tool.
+A passed run has a short view only if its parser matched each line that the view leaves out against a known form. A search for words such as `error` is no proof.
 
-A proof of a build parser covers both streams: the build runner shows no stderr next to the view of a passed run.
+**Lines without a known form** (`output/kept_lines.rs`, `lines_of_view`): the view keeps them if there are no more than `UNKNOWN_LINES_LIMIT` (10). With more, the text of the tool shows. A line that the parser keeps by its kind (`Line::Shown`) does not count against the bound. A kept line of a failed run (`text_shows_failure` for the test runners, a veto in each other parser) gives the text of the tool.
+
+**Stderr.** The build runner shows no stderr next to the view of a passed run, so a build parser reads both streams. In the shared runner the stderr shows next to the view, unless the parser read it (`ViewOfStderr::knows_stderr`: `cargo test`, `black`, `swiftlint`). An install or list parser of a package tool reads stdout only, so its stderr always shows.
 
 | Tool | A short view needs | Stays in the view | Raw |
 |---|---|---|---|
-| `cargo build`, `check`, `clippy` (`is_quiet_success`) | JSON events `compiler-artifact`, `build-script-executed`, `build-finished` with success, and on stderr only cargo steps (`only_cargo_steps`) | counts | any compiler message, also a warning; `-v`; a typed `--message-format` |
-| `cargo test` (`passed_libtest`) | stdout lines of libtest | each ignored test with its reason; the count of filtered tests | a printed line; `--nocapture`, `--show-output`; dots without `--quiet` |
-| `cargo nextest run` (`passed_nextest`) | the header, `PASS` lines and a `Summary` of passed and skipped tests only, all on stderr | counts | `SLOW`, flaky, leaky, a printed line; `--no-capture` |
-| vitest, jest (`vitest::passed_text`) | header, passed and not-run lines, counts, times | counts; each skipped or todo test | a printed line, a warning |
+| `cargo build`, `check`, `clippy` (`is_quiet_success`) | JSON events `compiler-artifact`, `build-script-executed`, `build-finished` with success | counts; few other stderr lines | any compiler message, also a warning; `-v`; a typed `--message-format` |
+| `gradle` (`passed_run`) | exit 0, `BUILD SUCCESSFUL`, task and progress lines | counts; warnings (counted); other lines | a `FAILED` or error line |
+| `mvn` (`passed_run`) | exit 0, `[INFO] BUILD SUCCESS`, `[INFO]` progress lines | counts, time, the total of the tests; warnings (counted); other lines | an `[ERROR]` line, a failed test |
+| `make` (`is_quiet_build`) | folder changes, compiler and archiver commands, CMake progress | counts; few other lines | many other lines |
+| `cargo test` (`passed_libtest`) | stdout lines of libtest | each ignored test with its reason; the count of filtered tests; few printed lines | `--nocapture`, `--show-output` |
+| `cargo nextest run` (`passed_nextest`) | the header, `PASS` lines and a `Summary` of passed and skipped tests only, all on stderr | counts | `SLOW`, flaky, leaky; `--no-capture` |
+| vitest, jest (`vitest::passed_text`) | header, passed and not-run lines, counts, times | counts; each skipped or todo test; few other lines | a line of a failed test |
 | `npm test`, `npm run` | one command in the script, a tool of this table, the npm header | as for the tool | a second command in the script |
-| `pytest` (`passed_lines`) | the session header, progress, passed tests, the summary line | counts; each skip line | a `warnings summary`, an expected failure, a printed line |
-| `go test` (`passed_lines` in `go.rs`) | `ok` and `?` lines; without a package argument also the text of each event | counts, coverage; each skipped test | a printed line, a warning, a skip reason |
+| `pytest` (`passed_lines`) | the session header, progress, passed tests, the summary line | counts; each skip line; few warnings and printed lines | an expected failure |
+| `go test` (`passed_lines` in `go.rs`) | `ok` and `?` lines; without a package argument also the text of each event | counts, coverage; each skipped test; few other lines | many other lines |
+| `playwright test` (`passed_run`) | a count line of passed tests, progress of the list, line and dot reporters | counts; few printed lines | flaky, interrupted, not run |
 | `swift test` | `RE_NO_CAUSE` lines, no skipped test | counts | a skip, a compiler warning, a printed line |
-| `dotnet test` | TRX counts, `text_adds_no_cause`, no compiler warning, no line that names a skipped test | counts | a named skip, a warning, a printed line |
-| `make` (`is_quiet_build`) | folder changes, compiler and archiver commands, CMake progress; empty stderr | counts | each other line, also an echoed one |
-| `npm install` | on stdout only counts, the funding note and `found 0 vulnerabilities` | counts; stderr shows next to the view | an install script, an audit finding |
+| `dotnet test` | TRX counts, `text_adds_no_cause`, no compiler warning, no line that names a skipped test | counts; few console lines | a named skip, a warning |
+| eslint | JSON or text whose totals equal the findings | each rule group; few other lines | a failed run with an unknown line |
+| mypy, rubocop (`clean_text`), oxlint, biome check (`clean_text`) | the line that says no finding, for text without an exit code too | few other lines | a finding line that the parser does not group |
+| swiftlint | a JSON report with known fields, or `Done linting! Found 0 violations` | few other stderr lines | a field or severity that skim does not know |
+| black (`clean_run`) | exit 0 and `N files would be left unchanged` | few other lines, also a warning | `would reformat`, an error line |
+| `npm install` | on stdout only counts, the funding note and `found 0 vulnerabilities` | counts; stderr | an install script, an audit finding |
+| `pip install`, `pnpm install`, `yarn install` (`passed_install`, `pkg/mod.rs`) | exit 0, the end line, progress lines | counts; the names of the added packages; few other lines; stderr | a line that starts with `ERR` or `error` |
+| `npm ls` (`passed_tree`) | the root line and direct dependencies without a mark | each package; few other lines | a deeper level, a mark such as `extraneous` |
+| `pip list --outdated` (`passed_outdated_table`) | the four-column head | each row; few other lines | `pip list` alone, an editable install |
+
+`ruff check` and `golangci-lint` have no text proof: `All checks passed!` and `0 issues.` are as short as the view.
 
 A passed `biome` or `oxlint` run with warnings only is complete (`of_the_run` in `cmd/lint/mod.rs`): without it the run prints the JSON that skim asked for. A failed run with warnings only stays raw.
 
 A passed `go test` of the local folder shows what the tests print, so the text that skim makes from the events keeps it (`PackageRun::passed`).
 
-`cargo test` proves stderr apart (`CargoView::knows_stderr`): a stderr line that is no cargo step shows next to the view. Piped text holds both streams, so cargo steps are known lines there.
+`cargo test` proves stderr apart: a stderr line that is no cargo step shows next to the view. Piped text holds both streams, so cargo steps are known lines there.
+
+The after-run hook gives a parser stdout only, without an exit code. These proofs work from that text: `cargo test`, pytest, eslint text with its totals, mypy, rubocop, oxlint, biome check, swiftlint. A proof of a build or package parser needs exit 0, or no exit code.
 
 ## `cargo check` and `cargo fmt` Handlers
 
@@ -334,6 +350,8 @@ Tier 1 recognizes four pattern types on the combined stdout+stderr stream:
 
 `success` in Tier 1 requires all three conditions: `exit_code == Some(0) && errors == 0 && !BUILD_FAILED_RE.is_match(combined)`. If gradle exits 0 and the text says `BUILD FAILED`, the summary reads as failed, so skim prints gradle's own text and exits 0.
 
+A run with exit 0 takes `passed_run` first: each line that is no task, progress or count line stays in the view.
+
 Duration parsing handles the `3.456 secs` format only (extracts the first token and multiplies by 1000). The `1 min 2 secs` format is not parsed — `parse_gradle_duration` returns `None` for multi-word durations.
 
 ## Maven Parser Details
@@ -345,6 +363,8 @@ Tier 1 pattern types on the combined stream:
 - Warning lines: `[WARNING] message` via `MAVEN_WARN_RE`
 - Build outcome: `[INFO] BUILD SUCCESS` and `[INFO] BUILD FAILURE` via `MAVEN_SUCCESS_RE` / `MAVEN_FAILURE_RE`
 - Total time: `[INFO] Total time:  2.345 s` via `MAVEN_TIME_RE`
+
+A run with exit 0 takes `passed_run` first: each line that is no progress stays in the view.
 
 `success` requires `exit_code == Some(0) && MAVEN_SUCCESS_RE.is_match(combined) && errors == 0`. Unlike gradle, maven requires the `BUILD SUCCESS` marker in the output. A zero exit code without the marker gives `success = false`, so skim prints maven's own text and exits 0.
 
