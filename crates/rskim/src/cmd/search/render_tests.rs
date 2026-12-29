@@ -3444,3 +3444,36 @@ fn a_called_definition_that_is_the_added_place_shows_under_its_file_only() {
             .is_none_or(|sites| sites == &json!([]))
     );
 }
+
+#[test]
+fn a_file_past_the_parse_reserve_names_the_reserve_and_not_the_main_budget() {
+    let names: Vec<String> = (0..12).map(|i| format!("new{i:02}.rs")).collect();
+    let mut files = vec![("z.rs", "fn CacheBuffer() { load_cache(); }\n")];
+    files.extend(
+        names
+            .iter()
+            .map(|name| (name.as_str(), "fn cache_buffer() {}\n")),
+    );
+    let (query, scan) = word_scan(&files, &["Cache Buffer"]);
+
+    let output = text(&query, &scan);
+    assert!(
+        output
+            .contains("note: 2 matched files have no labels (parse budget: 10 files or 10 MiB); "),
+        "{output}"
+    );
+    assert!(!output.contains("500 files"), "{output}");
+    assert!(
+        output.contains("2 matched files have no labels; narrow the pattern to label more files"),
+        "{output}"
+    );
+    let json = json_of(&query, &scan, limited(20, 0));
+    let reasons: Vec<&str> = json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|file| file["unlabelled_reason"].as_str())
+        .collect();
+    assert_eq!(reasons, ["counted_budget", "counted_budget"]);
+    assert_eq!(json["parse"]["budget_hit"], true);
+}

@@ -51,8 +51,8 @@ use super::rank::{
 };
 use super::roles::{BestDeclaration, CalledName, Role, Unlabelled, WordDeclaration, shown_places};
 use super::scan::{
-    CapsHit, DefBody, DefText, DefinitionSite, FileScan, Limits, Record, ScanOutput,
-    best_word_lines,
+    COUNTED_PARSE_BYTES, COUNTED_PARSE_FILES, CapsHit, DefBody, DefText, DefinitionSite, FileScan,
+    Limits, Record, ScanOutput, best_word_lines,
 };
 use super::universe::LeftOut;
 use crate::output::{elision_marker_with_remedy, escape_text, quote_path, shown_text};
@@ -353,14 +353,19 @@ fn bytes_label(bytes: usize) -> String {
     }
 }
 
+fn parse_budget_label(files: usize, bytes: usize) -> String {
+    format!(
+        "parse budget: {} or {}",
+        plural(files as u64, "file"),
+        bytes_label(bytes)
+    )
+}
+
 /// Why matched files have no labels, for the note.
 fn unlabelled_reason(reason: Unlabelled, limits: &Limits) -> String {
     match reason {
-        Unlabelled::Budget => format!(
-            "parse budget: {} or {}",
-            plural(limits.parse_files as u64, "file"),
-            bytes_label(limits.parse_bytes)
-        ),
+        Unlabelled::Budget => parse_budget_label(limits.parse_files, limits.parse_bytes),
+        Unlabelled::CountedBudget => parse_budget_label(COUNTED_PARSE_FILES, COUNTED_PARSE_BYTES),
         Unlabelled::ParseCap => format!(
             "above the per-file parse cap of {}",
             bytes_label(limits.per_file_parse_cap)
@@ -643,7 +648,11 @@ fn name_link_notices(report: &Report<'_>, called: &CalledDefinitions<'_>, notes:
         } else {
             "files have"
         };
-        let remedy = if scan.parse.by_reason.contains_key(&Unlabelled::Budget) {
+        let budgets = [Unlabelled::Budget, Unlabelled::CountedBudget];
+        let remedy = if budgets
+            .iter()
+            .any(|reason| scan.parse.by_reason.contains_key(reason))
+        {
             "; narrow the pattern to label more files"
         } else {
             ""

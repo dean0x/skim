@@ -153,6 +153,9 @@ impl RoleCounts {
 pub(in crate::cmd) enum Unlabelled {
     /// The parse budget (files or bytes) was spent before this file.
     Budget,
+    /// The file matches only by the counted word rule, and the parse reserve of
+    /// such files was spent before it.
+    CountedBudget,
     /// The file is above the per-file parse cap.
     ParseCap,
     /// The parser failed.
@@ -169,6 +172,7 @@ impl Unlabelled {
     pub(in crate::cmd) fn key(self) -> &'static str {
         match self {
             Unlabelled::Budget => "budget",
+            Unlabelled::CountedBudget => "counted_budget",
             Unlabelled::ParseCap => "parse_cap",
             Unlabelled::ParseFailed => "parse_failed",
             Unlabelled::Changed => "changed",

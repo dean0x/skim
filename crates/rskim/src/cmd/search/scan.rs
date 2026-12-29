@@ -235,9 +235,9 @@ pub(super) struct ScanQuery {
 }
 
 /// New matches cannot spend the parse budget for exact files.
-const COUNTED_PARSE_FILES: usize = 10;
+pub(super) const COUNTED_PARSE_FILES: usize = 10;
 /// Bound the cost of labelling new matches independently of the exact files.
-const COUNTED_PARSE_BYTES: usize = 10 * 1024 * 1024;
+pub(super) const COUNTED_PARSE_BYTES: usize = 10 * 1024 * 1024;
 
 /// Which definition bodies a scan keeps.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -459,8 +459,8 @@ pub(super) struct Cost {
 /// What the scan could label.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ParseStats {
-    /// A matched file was left unparsed because the files or bytes budget was
-    /// spent.
+    /// A matched file was left unparsed because the files or bytes of the parse
+    /// budget, or of the reserve for counted word matches, were spent.
     pub(super) budget_hit: bool,
     /// Matched files with no labels, for any reason.
     pub(super) unlabelled_files: u64,
@@ -998,6 +998,7 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
         files: limits.parse_files,
         bytes: limits.parse_bytes,
         file_cap: limits.per_file_parse_cap,
+        spent: Unlabelled::Budget,
         hit: false,
     };
     match &counted.config.query.plan {
@@ -1036,6 +1037,7 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
             let mut reserve = ParseQuota {
                 files: COUNTED_PARSE_FILES,
                 bytes: COUNTED_PARSE_BYTES,
+                spent: Unlabelled::CountedBudget,
                 hit: false,
                 ..quota
             };
@@ -1067,6 +1069,8 @@ struct ParseQuota {
     files: usize,
     bytes: usize,
     file_cap: usize,
+    /// The reason of a file that this quota has no room for.
+    spent: Unlabelled,
     hit: bool,
 }
 
@@ -1077,7 +1081,7 @@ impl ParseQuota {
             Some(_) if m.len > self.file_cap => Plan::Skip(Unlabelled::ParseCap),
             Some(_) if self.files == 0 || m.len > self.bytes => {
                 self.hit = true;
-                Plan::Skip(Unlabelled::Budget)
+                Plan::Skip(self.spent)
             }
             Some(_) => {
                 self.files -= 1;
