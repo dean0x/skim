@@ -97,16 +97,28 @@ pub fn parse_macro_items(parser: &mut Parser, source: &str) -> Result<MacroItemP
 
 /// Whether the walk can find a brace macro call. The walk visits each node, so
 /// this cheap test leaves out most files. `false` must be certain: a tree with
-/// no error has only space and comments between the `!` and the `{` of a call.
+/// no error has only space and comments between the path, the `!` and the `{`
+/// of a call.
 fn may_hold_blocks(tree: &Tree, source: &str) -> bool {
     let bytes = source.as_bytes();
     // Error recovery can put other text between `!` and `{`.
     tree.root_node().has_error()
-        || source.match_indices('!').any(|(at, _)| {
-            let before = &bytes[..at];
-            // `//!` and `/*!` open a comment: that `!` calls no macro.
-            !before.ends_with(b"//") && !before.ends_with(b"/*") && may_open_brace(&bytes[at + 1..])
-        })
+        || source
+            .match_indices('!')
+            .any(|(at, _)| may_end_macro_path(&bytes[..at]) && may_open_brace(&bytes[at + 1..]))
+}
+
+/// Whether the `!` after `before` can follow a macro path: a name, space or
+/// the end of a comment.
+fn may_end_macro_path(before: &[u8]) -> bool {
+    // `//!` and `/*!` open a comment.
+    if before.ends_with(b"//") || before.ends_with(b"/*") {
+        return false;
+    }
+    // Of the ASCII marks, only `_` ends a name and only `/` ends a comment.
+    before
+        .last()
+        .is_some_and(|&byte| matches!(byte, b'_' | b'/') || !byte.is_ascii_punctuation())
 }
 
 /// Whether `{` can be the first token of `rest`.
@@ -123,9 +135,11 @@ fn may_open_brace(rest: &[u8]) -> bool {
                 };
                 at += 2 + end + 1;
             }
-            // `/` can open a block comment. The grammar can read a control
-            // byte or a byte outside ASCII as space.
-            [byte, ..] => return matches!(byte, b'{' | b'/') || !byte.is_ascii_graphic(),
+            // A block comment can hide the brace.
+            [b'/', b'*', ..] => return true,
+            // The grammar can read a control byte or a byte outside ASCII as
+            // space.
+            [byte, ..] => return *byte == b'{' || !byte.is_ascii_graphic(),
         }
     }
     true
@@ -464,6 +478,11 @@ mod tests {
             "foo! //! why\n // and\n { fn a() {} }",
             "foo! /* why */ { fn a() {} }",
             "foo /* why */! { fn a() {} }",
+            "foo/**/!{ fn a() {} }",
+            "foo ! { fn a() {} }",
+            "foo_! { fn a() {} }",
+            "r#match! { fn a() {} }",
+            "caf\u{e9}! { fn a() {} }",
             "a::b! { fn a() {} }",
             "mod m { foo! { fn a() {} } }",
             "const BROKEN: u8 = ;\nfoo! { fn a() {} }",
@@ -487,6 +506,10 @@ mod tests {
             "// Stop!\n// Then go.\nfn a() {}",
             "fn f() { println!(\"{}!\", 1); }",
             "fn f(x: bool) -> bool { !x }",
+            "const S: &str = \"!{\";",
+            "const S: &str = \"!/keep\";",
+            "const S: &str = \"Stop! /tmp\";",
+            "fn f(x: bool) -> bool { (!{ x }) }",
         ] {
             assert_gate(source, false, 0);
         }
@@ -495,7 +518,7 @@ mod tests {
     /// A false "maybe" costs a walk and changes nothing.
     #[test]
     fn text_in_a_string_or_a_comment_only_costs_the_walk() {
-        assert_gate("const S: &str = \"!{\";", true, 0);
+        assert_gate("const S: &str = \"name!{\";", true, 0);
         assert_gate("// call it as name!{}\nfn a() {}", true, 0);
     }
 
