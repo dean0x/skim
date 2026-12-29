@@ -20,9 +20,9 @@ In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed
 | Files | `ls`, `tree`, `find`, `grep`, `rg` |
 | Infrastructure | `gh`, `docker`, `kubectl`, `terraform`, `aws`, `curl`, `wget`, `dig`, `nslookup` |
 | Databases | `psql`, `mysql`, `sqlite3` |
-| Logs | `skim log` reads JSON or plain text from stdin, joins repeated lines, removes debug lines and shortens stack traces |
+| Logs | `skim log` reads JSON or plain text from stdin, joins repeated lines, removes debug lines and shortens stack traces. When it leaves out times, the first line says so; `--keep-timestamps` keeps them |
 
-For `docker` and `kubectl`, only `logs` (also `docker compose logs`) has a shorter view. It joins lines that are equal apart from the time, and keeps debug lines. With `--timestamps` or `-t`, you get the log as it is. All other commands of these two tools print their own output.
+For `docker` and `kubectl`, only `logs` (also `docker compose logs`) has a shorter view. It joins lines that are equal apart from the time, and keeps debug lines. When the view leaves out times, the first line says so. With `--timestamps` or `-t`, you get the log as it is. All other commands of these two tools print their own output.
 
 If skim cannot make the output shorter, it prints the output of the tool. For the raw output of one command, set `SKIM_PASSTHROUGH=1`:
 

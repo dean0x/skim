@@ -177,7 +177,8 @@ pub struct LogResult {
     pub total_lines: usize,
     /// Number of unique messages after deduplication.
     pub unique_messages: usize,
-    /// Number of DEBUG/TRACE lines hidden (unless `--keep-debug`).
+    /// Number of DEBUG/TRACE lines hidden (unless `--keep-debug`). A record of more
+    /// than one line stays, so the count is exact.
     pub debug_hidden: usize,
     /// Number of duplicate messages removed.
     pub deduplicated_count: usize,
@@ -186,6 +187,9 @@ pub struct LogResult {
     /// True when `--debug-only` mode was requested.
     #[serde(default)]
     pub debug_only: bool,
+    /// True when the view left out the time of at least one line.
+    #[serde(default)]
+    pub times_left_out: bool,
     /// Number of stack frames left out of long traces (the first and last frames stay).
     ///
     /// # AD-LOG-10 (2026-04-11)
@@ -245,6 +249,7 @@ impl LogResult {
             deduplicated_count,
             entries,
             debug_only,
+            times_left_out: false,
             stack_frames_elided,
             rendered,
         }
@@ -787,6 +792,7 @@ fn try_parse_json_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
 
     let mut all_entries: Vec<(Option<String>, String)> = Vec::with_capacity(256);
     let mut total_lines = 0usize;
+    let mut times_left_out = false;
 
     for line in input.lines() {
         let trimmed = line.trim();
@@ -796,12 +802,18 @@ fn try_parse_json_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         total_lines += 1;
 
         all_entries.push(match serde_json::from_str::<Value>(trimmed) {
-            Ok(Value::Object(fields)) => json_entry(&fields, flags.keep_timestamps),
+            Ok(Value::Object(fields)) => {
+                times_left_out |= !flags.keep_timestamps
+                    && fields.iter().any(|(key, value)| is_time_field(key, value));
+                json_entry(&fields, flags.keep_timestamps)
+            }
             _ => (None, trimmed.to_string()),
         });
     }
 
-    Some(apply_compression(all_entries, total_lines, 0, flags))
+    let mut result = apply_compression(all_entries, total_lines, 0, flags);
+    result.times_left_out = times_left_out;
+    Some(result)
 }
 
 const LEVEL_KEYS: &[&str] = &["level", "severity", "lvl", "log_level"];
@@ -877,6 +889,7 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
     let mut pending_stack: VecDeque<String> = VecDeque::new();
     let mut total_stack_frames_elided: usize = 0;
     let mut frame_ctx = FrameContext::Idle;
+    let mut times_left_out = false;
 
     for line in input.lines() {
         let trimmed = line.trim();
@@ -968,6 +981,7 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         );
 
         total_lines += 1;
+        times_left_out |= without_ts.len() < trimmed.len();
 
         if let Some((level, message)) = classify_log_line(without_ts) {
             all_entries.push((Some(level), message));
@@ -991,12 +1005,9 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         return None;
     }
 
-    Some(apply_compression(
-        all_entries,
-        total_lines,
-        total_stack_frames_elided,
-        flags,
-    ))
+    let mut result = apply_compression(all_entries, total_lines, total_stack_frames_elided, flags);
+    result.times_left_out = times_left_out;
+    Some(result)
 }
 
 /// Attach the buffered frames to the entry before them, or give them an entry of
@@ -1082,7 +1093,7 @@ fn filter_debug_entries(
             if is_debug {
                 filtered.push((level, message));
             }
-        } else if is_debug && !flags.keep_debug {
+        } else if is_debug && !flags.keep_debug && !message.contains('\n') {
             debug_hidden += 1;
         } else {
             filtered.push((level, message));

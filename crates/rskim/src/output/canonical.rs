@@ -1555,6 +1555,9 @@ pub(crate) struct LogResult {
     /// True when --debug-only mode was requested.
     #[serde(default)]
     pub(crate) debug_only: bool,
+    /// True when the view left out the time of at least one line.
+    #[serde(default)]
+    pub(crate) times_left_out: bool,
     /// Number of stack frames left out of long traces (the first and last frames stay).
     ///
     /// # AD-LOG-10 (2026-04-11)
@@ -1616,8 +1619,19 @@ impl LogResult {
             deduplicated_count,
             entries,
             debug_only,
+            times_left_out: false,
             stack_frames_elided,
             rendered,
+        }
+    }
+
+    /// If the view left out a time, say so on its first line, with `remedy`, the
+    /// way to keep the times.
+    pub(crate) fn name_left_out_times(&mut self, remedy: &str) {
+        if self.times_left_out {
+            let end = self.rendered.find('\n').unwrap_or(self.rendered.len());
+            self.rendered
+                .insert_str(end, &format!("; times left out ({remedy})"));
         }
     }
 
@@ -2926,6 +2940,7 @@ mod tests {
             deduplicated_count: 45,
             entries: vec![],
             debug_only: false,
+            times_left_out: false,
             stack_frames_elided: 0,
             rendered: String::new(),
         };

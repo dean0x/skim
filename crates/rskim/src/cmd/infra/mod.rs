@@ -288,7 +288,10 @@ fn parse_log(output: &CommandOutput, tool: &str, operation: &str) -> ParseResult
     let view = |log: LogResult| {
         let proof = log.debug_hidden == 0;
         let mut summary = format!("{} lines, {} unique", log.total_lines, log.unique_messages);
-        if log.deduplicated_count > 0 || log.stack_frames_elided > 0 {
+        if log.times_left_out {
+            summary.push_str("; times left out");
+        }
+        if log.times_left_out || log.deduplicated_count > 0 || log.stack_frames_elided > 0 {
             summary.push_str("; ");
             summary.push_str(crate::output::ELISION_HINT);
         }

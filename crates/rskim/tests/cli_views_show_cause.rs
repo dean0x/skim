@@ -5,7 +5,8 @@
 //! - Skim serves a view only if its parser proved each line that it leaves out.
 #![cfg(unix)]
 
-use std::process::Output;
+use std::io::Write;
+use std::process::{Output, Stdio};
 
 use tempfile::TempDir;
 mod common;
@@ -333,4 +334,109 @@ fn the_newest_line_of_a_long_log_shows() {
     let run = skim_with_stub("docker", &stdout, "", &["docker", "logs", "api-1"]);
 
     assert!(text(&run.stdout).ends_with(&format!("ERROR: {CAUSE}\n")));
+}
+
+/// One line many times, each time with its own time.
+fn timed_log(line: impl Fn(usize) -> String) -> String {
+    (0..30).map(|n| line(n) + "\n").collect()
+}
+
+fn timed_text_log() -> String {
+    timed_log(|n| format!("2024-01-15T10:00:{n:02}Z INFO: tick"))
+}
+
+/// Run `skim log <flags>` with `input` on stdin.
+fn skim_log(input: &str, flags: &[&str]) -> String {
+    let dir = TempDir::new().expect("tempdir");
+    let mut child = common::skim_sandboxed_std(dir.path(), &common::skim_bin())
+        .arg("log")
+        .args(flags)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("skim must start");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write the log");
+    text(&child.wait_with_output().expect("skim must end").stdout)
+}
+
+#[test]
+fn a_log_view_says_that_it_left_times_out() {
+    let json = timed_log(|n| {
+        format!(r#"{{"time":"2024-01-15T10:00:{n:02}Z","level":"info","msg":"tick"}}"#)
+    });
+
+    for stdout in [timed_text_log(), json] {
+        for argv in [
+            &["docker", "logs", "api-1"][..],
+            &["kubectl", "logs", "api-0"][..],
+        ] {
+            let run = skim_with_stub(argv[0], &stdout, "", argv);
+
+            let shown = text(&run.stdout);
+            let summary = shown.lines().next().unwrap_or_default();
+            assert!(summary.contains("times left out"), "{argv:?}: {shown}");
+            assert!(summary.contains("SKIM_PASSTHROUGH=1"), "{argv:?}: {shown}");
+            assert_eq!(shown.matches("SKIM_PASSTHROUGH=1").count(), 1, "{shown}");
+        }
+    }
+}
+
+#[test]
+fn a_log_view_with_no_time_to_leave_out_says_nothing_about_times() {
+    let stdout = repeated("INFO: tick", 30);
+
+    let run = skim_with_stub("docker", &stdout, "", &["docker", "logs", "api-1"]);
+
+    let shown = text(&run.stdout);
+    assert!(shown.contains("(\u{d7}30)"), "{shown}");
+    assert!(!shown.contains("times left out"), "{shown}");
+}
+
+/// The words about the times count for the size of the view.
+#[test]
+fn a_short_log_with_times_goes_out_raw() {
+    let stdout = "2024-01-15T10:00:01Z INFO: a\n2024-01-15T10:00:02Z INFO: b\n";
+
+    let run = skim_with_stub("docker", stdout, "", &["docker", "logs", "api-1"]);
+
+    assert_eq!(text(&run.stdout), stdout);
+    assert_eq!(skim_log(stdout, &[]), stdout);
+}
+
+#[test]
+fn skim_log_names_the_flag_that_keeps_the_times() {
+    let shown = skim_log(&timed_text_log(), &[]);
+
+    let summary = shown.lines().next().unwrap_or_default();
+    assert!(summary.contains("times left out"), "{shown}");
+    assert!(summary.contains("--keep-timestamps"), "{shown}");
+    for (input, flags) in [
+        (repeated("INFO: tick", 30), &[][..]),
+        (timed_text_log(), &["--keep-timestamps"][..]),
+    ] {
+        let shown = skim_log(&input, flags);
+        assert!(!shown.contains("times left out"), "{flags:?}: {shown}");
+    }
+}
+
+/// A debug record of more than one line stays, so the count of hidden lines is exact.
+#[test]
+fn skim_log_counts_each_debug_line_that_it_hides() {
+    let input = format!(
+        "DEBUG: one\nDEBUG: two\nDEBUG: request failed\n    at {CAUSE} (/srv/app/m.js:1:1)\n{}",
+        repeated("INFO: tick", 30)
+    );
+
+    let shown = skim_log(&input, &[]);
+
+    assert!(shown.contains(CAUSE), "{shown}");
+    assert!(
+        shown.contains("2 debug lines hidden (skim log --debug-only)"),
+        "{shown}"
+    );
 }
