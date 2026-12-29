@@ -273,7 +273,7 @@ pub(crate) fn passed_text(raw: &str) -> Option<TestResult> {
 }
 
 /// `text` without the lines that npm prints before a script starts.
-pub(crate) fn without_npm_header(text: &str) -> &str {
+fn without_npm_header(text: &str) -> &str {
     let mut lines = text.trim_start().splitn(3, '\n');
     match (lines.next(), lines.next(), lines.next()) {
         (Some(script), Some(command), Some(rest)) if is_npm_header(script, command) => rest,

@@ -15,7 +15,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::cmd::execution::{ExitSource, parser_input, raw_unless_view_is_proven};
-use crate::cmd::test::vitest::without_npm_header;
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, RunView};
 use crate::runner::CommandOutput;
@@ -94,7 +93,9 @@ pub(super) fn run_script(
             raw_override: None,
             never_passthrough: false,
         },
-        move |output, source| parse_script_output(output, source, script.as_ref(), json_output),
+        move |output, source| {
+            parse_script_output(output, source, script_name, script.as_ref(), json_output)
+        },
     )
 }
 
@@ -133,6 +134,7 @@ impl RunView for ScriptView {
 fn parse_script_output(
     output: &CommandOutput,
     source: ExitSource,
+    script_name: &str,
     script: Option<&NpmScript>,
     json_output: bool,
 ) -> (ParseResult<ScriptView>, bool) {
@@ -146,7 +148,36 @@ fn parse_script_output(
         Some(script) if script.is_one_command() => script.tool(),
         _ => ScriptTool::Unknown,
     };
-    (parse_npm_output(output, source, tool, json_output), failed)
+    let view = parse_npm_output(output, source, script_name, tool, json_output);
+    (view, failed)
+}
+
+/// `text` without the two lines that npm prints before a script starts:
+/// `> app@1.0.0 lint` and `> eslint src`. For a package without a name or a version, the
+/// first line is `> lint`.
+///
+/// With `--silent`, npm prints no header, and the tool can print such lines too. So the
+/// first line must end with the name of the script.
+fn without_header<'t>(text: &'t str, script_name: &str) -> &'t str {
+    let starts_the_script = |line: &str| {
+        let words = line.strip_prefix("> ");
+        let package = words.and_then(|words| words.strip_suffix(script_name));
+        package.is_some_and(|package| {
+            package.is_empty()
+                || package
+                    .strip_suffix(' ')
+                    .is_some_and(|package| !package.is_empty() && !package.contains(' '))
+        })
+    };
+    let mut lines = text.trim_start().splitn(3, '\n');
+    match (lines.next(), lines.next(), lines.next()) {
+        (Some(script), Some(command), Some(rest))
+            if starts_the_script(script) && command.starts_with("> ") =>
+        {
+            rest
+        }
+        _ => text,
+    }
 }
 
 /// Select the appropriate parser based on the detected tool.
@@ -171,6 +202,7 @@ fn parse_script_output(
 fn parse_npm_output(
     output: &CommandOutput,
     source: ExitSource,
+    script_name: &str,
     tool: ScriptTool,
     json_output: bool,
 ) -> ParseResult<ScriptView> {
@@ -198,7 +230,7 @@ fn parse_npm_output(
     let own_text = super::combine_output(&input).into_owned();
     if source.child_failed() {
         let input = input.to_mut();
-        input.stdout = without_npm_header(&input.stdout).to_string();
+        input.stdout = without_header(&input.stdout, script_name).to_string();
     }
     let (output, own_text) = (input.as_ref(), own_text.as_str());
 
@@ -258,7 +290,8 @@ mod tests {
 
     /// The output of a child.
     fn parse_run(output: &CommandOutput, tool: ScriptTool) -> ParseResult<ScriptView> {
-        parse_npm_output(output, ExitSource::Process(output.exit_code), tool, false)
+        let source = ExitSource::Process(output.exit_code);
+        parse_npm_output(output, source, "lint", tool, false)
     }
 
     #[test]
@@ -315,7 +348,13 @@ mod tests {
         // vitest_regex_fail.txt is a plain-text vitest summary (tier 2 input).
         let fixture = load_fixture("test", "vitest_regex_fail.txt");
         let output = make_output_full(&fixture, "", Some(0));
-        let result = parse_npm_output(&output, ExitSource::Stdin, ScriptTool::Vitest, false);
+        let result = parse_npm_output(
+            &output,
+            ExitSource::Stdin,
+            "test",
+            ScriptTool::Vitest,
+            false,
+        );
         // The vitest regex parser recognises this fixture — expect Degraded.
         assert!(
             result.is_degraded(),
@@ -329,7 +368,7 @@ mod tests {
         // Jest delegates to the same vitest parser; the regex tier handles plain text.
         let fixture = load_fixture("test", "vitest_regex_fail.txt");
         let output = make_output_full(&fixture, "", Some(0));
-        let result = parse_npm_output(&output, ExitSource::Stdin, ScriptTool::Jest, false);
+        let result = parse_npm_output(&output, ExitSource::Stdin, "test", ScriptTool::Jest, false);
         assert!(
             result.is_degraded(),
             "Expected Degraded (regex tier) for jest with vitest-format fixture, got {}",
@@ -406,14 +445,18 @@ mod tests {
     fn test_npm_header_is_no_unknown_line_of_the_tool() {
         let report = load_fixture("lint", "eslint_fail.json");
         let header = "\n> app@1.0.0 lint\n> eslint -f json .\n\n";
-        let output = make_output_full(&format!("{header}{report}"), "", Some(1));
-        assert!(parse_run(&output, ScriptTool::Eslint).is_full());
+        // npm 10 prints the second form for a package without a name or a version.
+        for header in [header, "\n> lint\n> eslint -f json .\n\n"] {
+            let output = make_output_full(&format!("{header}{report}"), "", Some(1));
+            assert!(parse_run(&output, ScriptTool::Eslint).is_full(), "{header}");
+        }
 
         // Only the two lines of the header go away, and the own text keeps them.
         // With `--silent` npm prints no header, so the first lines are of the tool.
         for text in [
             format!("{header}> cause\n{report}"),
             format!("> Error: no answer\n> cause\n{report}"),
+            format!("> can not lint\n> cause\n{report}"),
         ] {
             let output = make_output_full(&text, "", Some(1));
             let result = parse_run(&output, ScriptTool::Eslint);
