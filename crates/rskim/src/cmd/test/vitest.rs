@@ -9,6 +9,7 @@
 //!   parsing fails.
 //! - **Tier 3 (passthrough)**: Returns raw output unchanged when nothing parses.
 
+use std::collections::HashSet;
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
@@ -17,6 +18,7 @@ use regex::Regex;
 use crate::cmd::execution::is_npm_header;
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::kept_lines::{Line, lines_of_view};
 
 use super::shared::{
     ArgPreparation, JsonReports, TestKind, TestRunnerConfig, context_shows_the_rest,
@@ -138,60 +140,86 @@ static RE_PASSED_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
 static RE_NOT_RUN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*[↓□○✎] (.+)$").expect("valid regex"));
 
-/// The view of a text report of vitest or jest, only if each of its lines has the form
-/// of a run that passed. A printed text, an obsolete snapshot, a coverage table and a
-/// warning have other forms, so such a run stays as it is.
-///
-/// A verbose run of jest has a line for each `describe` above its tests. Such a line
-/// counts only if a deeper test line follows it.
+/// The numbers of the lines that are a `describe` above its tests in a verbose run
+/// of jest. Such a line counts only if a deeper test line follows it.
+fn describe_lines(lines: &[&str]) -> HashSet<usize> {
+    let mut found = HashSet::new();
+    // The line numbers and indents of the headings that still wait for their test.
+    let mut waiting: Vec<(usize, usize)> = Vec::new();
+    for (number, line) in lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let text = line.trim_start();
+        let indent = line.len() - text.len();
+        let deeper = indent > waiting.last().map_or(0, |&(_, indent)| indent);
+        let is_test = text.starts_with(['✓', '√']) || RE_NOT_RUN.is_match(line);
+        if is_test && deeper {
+            found.extend(waiting.drain(..).map(|(number, _)| number));
+        } else if deeper
+            && !RE_PASSED_PROGRESS.is_match(line)
+            && !RE_VITEST_COUNTS.is_match(line)
+            && !text.starts_with("console.")
+        {
+            waiting.push((number, indent));
+        } else {
+            waiting.clear();
+        }
+    }
+    found
+}
+
+/// The view of a text report of vitest or jest, only if the report is of a run that
+/// passed. It keeps each line without the form of such a run, up to the bound of
+/// [`lines_of_view`]: a printed text, an obsolete snapshot or a warning. A line of a
+/// failed test gives `None`.
 pub(crate) fn passed_text(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
+    let no_parse = ParseResult::Passthrough(String::new());
+    if super::shared::piped_text_failed(&no_parse, TestKind::Vitest, &cleaned) {
+        return None;
+    }
+    let lines: Vec<&str> = without_npm_header(&cleaned).lines().collect();
+    let described = describe_lines(&lines);
     let (mut pass, mut skip, mut runs) = (0, 0, 0);
     let mut not_run = Vec::new();
-    // The indent of the last `describe` line that still waits for its test.
-    let mut heading: Option<usize> = None;
-    let lines = without_npm_header(&cleaned).lines().map(str::trim_end);
-    for line in lines.filter(|line| !line.is_empty()) {
-        let indent = line.len() - line.trim_start().len();
+    let rest = lines
+        .iter()
+        .enumerate()
+        .filter(|(number, _)| !described.contains(number))
+        .map(|(_, line)| *line);
+    let other = lines_of_view(rest, |line| {
         let counts = RE_VITEST_COUNTS
             .captures(line)
             .or_else(|| RE_JEST_COUNTS.captures(line));
-        let test_line = if let Some(counts) = counts {
+        if let Some(counts) = counts {
             for count in counts[1].split([',', '|']) {
                 let mut words = count.split_whitespace();
                 let (Some(number), Some(word)) = (words.next(), words.next()) else {
                     continue;
                 };
-                let number: usize = number.parse().ok()?;
+                let Ok(number) = number.parse::<usize>() else {
+                    return Line::Unknown;
+                };
                 match word {
                     "passed" => pass += number,
                     _ => skip += number,
                 }
             }
             runs += 1;
-            false
         } else if let Some(entry) = RE_NOT_RUN.captures(line) {
             not_run.push(TestEntry {
                 name: entry[1].to_string(),
                 outcome: TestOutcome::Skip,
                 detail: None,
             });
-            true
-        } else if RE_PASSED_PROGRESS.is_match(line) {
-            line.trim_start().starts_with(['✓', '√'])
-        } else if indent > heading.unwrap_or(0) && !line.trim_start().starts_with("console.") {
-            heading = Some(indent);
-            continue;
-        } else {
-            return None;
-        };
-        if let Some(above) = heading.take()
-            && !(test_line && indent > above)
-        {
-            return None;
+        } else if !RE_PASSED_PROGRESS.is_match(line) {
+            return Line::Unknown;
         }
-    }
-    if runs == 0 || heading.is_some() {
+        Line::Known
+    })?;
+    if runs == 0 {
         return None;
     }
     let summary = TestSummary {
@@ -200,10 +228,11 @@ pub(crate) fn passed_text(raw: &str) -> Option<TestResult> {
         skip,
         duration_ms: None,
     };
-    let lines = skip_lines(&not_run).join("\n");
+    let mut lines = skip_lines(&not_run);
+    lines.extend(other);
     Some(
         TestResult::new(summary, not_run)
-            .with_lines(&lines)
+            .with_lines(&lines.join("\n"))
             .complete_if(true),
     )
 }

@@ -276,12 +276,15 @@ fn the_text_of_a_failed_run_shows_as_a_whole() {
 fn the_line_about_a_report_file_stays() {
     let (text, _, _) = common::vitest_run("pass");
     let line = "JSON report written to /w/report.json";
-    for code in [0, 1] {
+    for (code, expected) in [
+        // A passed run keeps the line below its summary.
+        (0, format!("pass: 1 fail: 0 skip: 1\n{line}\n")),
+        (1, format!("{text}{line}\n")),
+    ] {
         let vitest = FakeTool::vitest(&text, &format!("echo '{line}'\nexit {code}"));
 
         let run = vitest.skim(&["vitest", "run"]);
 
-        let expected = format!("{text}{line}\n");
         assert_eq!(run, (Some(code), expected, String::new()));
     }
 }

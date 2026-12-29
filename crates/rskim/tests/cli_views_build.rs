@@ -318,6 +318,15 @@ fn a_printed_text_of_a_passed_vitest_run_stays() {
 
     let run = skim_with_stub("vitest", &text, "", &["vitest", "run"]);
 
+    assert_kept(&run, &text, "pass: 23 fail: 0 skip: 1", CAUSE);
+}
+
+#[test]
+fn a_passed_vitest_run_with_many_printed_lines_keeps_the_text() {
+    let text = vitest_text(&format!("{CAUSE}\n").repeat(11));
+
+    let run = skim_with_stub("vitest", &text, "", &["vitest", "run"]);
+
     assert_raw(&run, &text, "");
 }
 
@@ -347,10 +356,9 @@ fn a_console_log_of_a_passed_jest_run_stays() {
 
     let run = skim_with_stub("jest", "", &text, &["jest"]);
 
-    assert_raw(&run, "", &text);
+    assert_kept(&run, &text, "pass: 24 fail: 0 skip: 0\n", CAUSE);
 }
 
-/// A folder with a `package.json` whose test script is `script`, and a stub `npm`.
 fn npm_test(script: &str, stdout: &str, stderr: &str) -> Output {
     let dir = TempDir::new().expect("tempdir");
     std::fs::write(
