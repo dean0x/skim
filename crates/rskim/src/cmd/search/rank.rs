@@ -15,12 +15,16 @@
 //!
 //! A counted word view also has a **new order** of at most ten files
 //! ([`rank_part_starts`]): kind, then weighted log counts of the lines with a
-//! hit at the start of a word part, then path. It has no score.
+//! hit at the start of a word part, then path. The list of that view takes turns
+//! from the list without the new order (the **list of today**) and from the new
+//! order ([`merge_word_lists`]). Its score is the length of the list minus the
+//! position.
 //!
 //! Each rank of the two views computes the key and the score together. The score never increases
 //! down the ranked list.
 
 use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
 use memchr::memmem;
@@ -481,13 +485,79 @@ pub(super) fn rank_word_view(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
     ranked
 }
 
-/// Keep added files below every nonzero exact file score, even when an
-/// added file holds all sixteen words and an exact file holds only one.
-const ADDED_WORD_SCORE_DIVISOR: f64 = 1_000.0;
+// ============================================================================
+// Mixed list
+// ============================================================================
+
+/// The list of a view, and where its files stand in the list of today: the list
+/// without the new order.
+#[derive(Debug)]
+pub(super) struct RankedList {
+    pub(super) files: Vec<Ranked>,
+    /// From file index to place in the whole list of today, from 0. A file that
+    /// only the new order brings to its first places has none, also when it
+    /// stands further down in the list of today.
+    pub(super) today_places: HashMap<usize, usize>,
+}
+
+impl RankedList {
+    /// A list that the new order does not change.
+    pub(super) fn of_today(files: Vec<Ranked>) -> Self {
+        let today_places = files
+            .iter()
+            .enumerate()
+            .map(|(place, file)| (file.index, place))
+            .collect();
+        Self {
+            files,
+            today_places,
+        }
+    }
+}
+
+/// Mix the list of today with the new order: place `i` of today, then place `i`
+/// of the new order, for each place of the new order. Each later copy goes away,
+/// and the rest of today follows in its order. The score is the length of the
+/// list minus the position.
+#[must_use]
+pub(super) fn merge_word_lists(today: &[Ranked], new_order: &[usize]) -> RankedList {
+    debug_assert!(new_order.len() <= NEW_ORDER_PLACES);
+    let turns = (0..NEW_ORDER_PLACES)
+        .flat_map(|place| {
+            [
+                today.get(place).map(|file| file.index),
+                new_order.get(place).copied(),
+            ]
+        })
+        .flatten()
+        .chain(today.iter().skip(NEW_ORDER_PLACES).map(|file| file.index));
+    let mut listed = HashSet::new();
+    let order: Vec<usize> = turns.filter(|&index| listed.insert(index)).collect();
+    let length = order.len();
+    let files = order
+        .into_iter()
+        .enumerate()
+        .map(|(position, index)| Ranked {
+            index,
+            score: (length - position) as f64,
+        })
+        .collect();
+    let today_places = today
+        .iter()
+        .enumerate()
+        .filter(|(place, file)| *place < NEW_ORDER_PLACES || !new_order.contains(&file.index))
+        .map(|(place, file)| (file.index, place))
+        .collect();
+    RankedList {
+        files,
+        today_places,
+    }
+}
 
 /// Each group applies the same fallback independently. Exact inputs refer to
 /// counted indices, or to indices beyond the counted slice for link-only files.
-/// Returns the list, and how many of its first files come from the exact group.
+/// Returns the list of today, and how many of its first files come from the
+/// exact group.
 pub(super) fn rank_counted_view<'a>(
     exact: impl IntoIterator<Item = (usize, WordInput<'a>)>,
     counted: &[WordInput<'_>],
@@ -506,12 +576,7 @@ pub(super) fn rank_counted_view<'a>(
     result.extend(
         rank_word_candidates(counted)
             .into_iter()
-            .filter_map(|rank| {
-                (!seen[rank.index]).then_some(Ranked {
-                    score: rank.score / ADDED_WORD_SCORE_DIVISOR,
-                    ..rank
-                })
-            }),
+            .filter(|rank| !seen[rank.index]),
     );
     (result, from_exact)
 }

@@ -2377,7 +2377,14 @@ fn word_pages_are_slices_of_the_same_ranked_list_in_text_and_json() {
         "weak.rs",
     ];
     for (path, count) in expected.into_iter().zip([8, 7, 6, 5, 4, 3, 2, 1]) {
-        repo.write(path, "// fetch data\n".repeat(count));
+        // The last file holds the words inside other words: the new order
+        // does not move it in front of the Markdown files.
+        let line = if path == "weak.rs" {
+            "// xfetch xdata\n"
+        } else {
+            "// fetch data\n"
+        };
+        repo.write(path, line.repeat(count));
     }
     repo.track_all();
 
@@ -2624,7 +2631,8 @@ fn a_word_query_lists_the_files_that_hold_all_the_words_by_prior_then_count() {
     repo.write("src/f.rs", "// alpha beta gamma\n// alpha beta gamma\n");
     repo.write("docs/b.md", "alpha beta gamma\n");
     repo.write("tests/c.rs", "alpha\nbeta\ngamma\nalpha beta gamma\n");
-    repo.write("src/d.rs", "alpha beta\n");
+    // Hits inside words only: no file of the new order.
+    repo.write("src/d.rs", "xalpha xbeta\n");
     repo.track_all();
     let run = repo.search(&["alpha beta gamma"]);
     assert_eq!(run.code, 0);
@@ -2699,7 +2707,8 @@ fn a_word_query_lists_a_file_whose_name_holds_a_word_first_among_equals() {
     repo.write("src/a.rs", "// alpha beta\n".repeat(20));
     repo.write("src/withAlpha.rs", "// alpha beta\n");
     repo.write("src/z.rs", "// alpha beta\n");
-    repo.write("src/beta.rs", "// alpha\n");
+    // A hit inside a word: no file of the new order.
+    repo.write("src/beta.rs", "// xalpha\n");
     repo.write("src/alpha.rs", "// neither word\n");
     repo.track_all();
 
@@ -4035,4 +4044,61 @@ fn a_token_budget_holds_a_file_block_with_its_extra_place() {
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn the_pages_of_a_mixed_word_list_join_to_the_whole_list() {
+    let repo = SearchRepo::new();
+    // Today's list holds the files with both words, here inside other words. The
+    // new order brings the files that hold one word at its start.
+    for i in 0..6 {
+        repo.write(&format!("src/full{i}.rs"), "// xfetch xdata\n");
+    }
+    for i in 0..5 {
+        repo.write(&format!("src/part{i}.rs"), "// fetch\n");
+    }
+    repo.track_all();
+    let page = |limit: usize, offset: usize| {
+        let (limit, offset) = (limit.to_string(), offset.to_string());
+        let args = [
+            "fetch data",
+            "--limit",
+            &limit,
+            "--offset",
+            &offset,
+            "--json",
+        ];
+        let run = repo.search(&args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        json_of(&run)
+    };
+    let files = |answer: &Value| -> Vec<(String, f64)> {
+        answer["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| {
+                (
+                    file["path"].as_str().unwrap().to_owned(),
+                    file["score"].as_f64().unwrap(),
+                )
+            })
+            .collect()
+    };
+
+    let whole = files(&page(20, 0));
+    let expected: Vec<(String, f64)> = (0..11)
+        .map(|at| {
+            let kind = if at % 2 == 0 { "full" } else { "part" };
+            (format!("src/{kind}{}.rs", at / 2), f64::from(11 - at))
+        })
+        .collect();
+    assert_eq!(whole, expected);
+    for limit in [3, 7, 20] {
+        let joined: Vec<(String, f64)> = (0..whole.len())
+            .step_by(limit)
+            .flat_map(|offset| files(&page(limit, offset)))
+            .collect();
+        assert_eq!(joined, whole, "--limit {limit}");
+    }
 }

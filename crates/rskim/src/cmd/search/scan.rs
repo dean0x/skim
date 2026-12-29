@@ -390,8 +390,8 @@ pub(super) struct FileScan {
     /// The place of the file in the new order, from 0, if it is one of the
     /// first [`NEW_ORDER_PLACES`](super::rank::NEW_ORDER_PLACES).
     pub(super) new_place: Option<usize>,
-    /// The reserve of the new order paid for the parse. Today's order and
-    /// today's links do not read what that parse found.
+    /// The reserve of the new order paid for the parse. Today's order does not
+    /// read what that parse found, and its links come after those of today.
     pub(super) reserved_parse: bool,
     /// Exact definitions already shown by the base view.
     pub(super) protected_defs: Vec<u32>,
@@ -1484,8 +1484,8 @@ impl Counted<'_> {
             if let Some(sites) = result.budget_definitions.take() {
                 definitions.push((files.len(), sites));
             }
-            // Today's order and today's links do not read what the reserve
-            // parsed: that keeps the list of today as it was.
+            // Today's order and the links of the exact group do not read what the
+            // reserve parsed: that keeps the list of today as it was.
             let reserved = result.file.reserved_parse;
             if !reserved && let Some(exact) = &mut result.file.exact {
                 exact.def_words = result.file.rank_name_words;
