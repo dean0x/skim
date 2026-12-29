@@ -40,6 +40,7 @@ use std::cmp::Reverse;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher as _;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -2194,6 +2195,27 @@ struct CountedPass<'p, 's, 'a> {
     added: Option<&'p mut AddedSearch<'s, 'a>>,
 }
 
+/// The words that a line holds, one bit for each word.
+fn word_hits(words: &[Matcher], line: &str) -> u32 {
+    debug_assert!(words.len() <= super::rank::MAX_WORDS);
+    words.iter().enumerate().fold(0u32, |hits, (index, m)| {
+        hits | (u32::from(m.is_match(line)) << index)
+    })
+}
+
+/// The matches of the words of `hits` on `line`, in word order.
+fn hit_matches<'a>(
+    words: &'a [Matcher],
+    hits: u32,
+    line: &'a str,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    words
+        .iter()
+        .enumerate()
+        .filter(move |(index, _)| hits & (1 << index) != 0)
+        .flat_map(move |(_, m)| m.matches(line))
+}
+
 /// The role of a line under a list of words, and how many of the words it holds.
 fn classify_words(
     labelling: &Labelling,
@@ -2202,17 +2224,9 @@ fn classify_words(
     start: usize,
     identifier: bool,
 ) -> (Option<LineHit>, u32) {
-    debug_assert!(words.len() <= super::rank::MAX_WORDS);
-    let hits = words.iter().enumerate().fold(0u32, |hits, (index, m)| {
-        hits | (u32::from(m.is_match(line)) << index)
-    });
-    let matches = words
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| hits & (1 << index) != 0)
-        .flat_map(|(_, m)| m.matches(line));
+    let hits = word_hits(words, line);
     (
-        labelling.classify_line(line, start, matches, identifier),
+        labelling.classify_line(line, start, hit_matches(words, hits, line), identifier),
         hits.count_ones(),
     )
 }
@@ -2267,13 +2281,47 @@ fn collect_lines(
     };
     let prefilter = counted_pass.as_ref().map(|pass| pass.words);
     let pattern = prefilter.and_then(|words| words.prefilter.as_ref());
+    // The second pass of an exact file writes its role counts, and no output
+    // reads those of a `link_only` file, which has no second pass. So the first
+    // pass needs a role only for a definition line or a stored line.
+    let roles_replaced = file.exact.is_some() && !file.counted_view;
+    // In an identifier query a declared name can be `partial`. A word list is
+    // never such a query.
+    debug_assert!(!(roles_replaced && identifier));
+    // Whether a line of a role other than `def` gets a record.
+    let has_place = |records: &[Record], number: u32, distinct: u32| match select {
+        Select::First => records.len() < quota.records,
+        Select::BestWords => {
+            quota.records > 0
+                && (records.len() < quota.records
+                    || records
+                        .iter()
+                        .any(|r| key(r.line, r.distinct_words) < key(number, distinct)))
+        }
+    };
     for (number, start, line) in matching_lines(text, pattern) {
         let (hit, distinct) = match plan {
             LinePlan::Pattern(matcher) => (
                 labelling.classify_line(line, start, matcher.matches(line), identifier),
                 1,
             ),
-            LinePlan::Words(words) => classify_words(labelling, words, line, start, identifier),
+            LinePlan::Words(words) => {
+                let hits = word_hits(words, line);
+                let distinct = hits.count_ones();
+                if roles_replaced
+                    && distinct > 0
+                    && !labelling.declares_any(start, hit_matches(words, hits, line))
+                    && !has_place(&file.records, number, distinct)
+                {
+                    other_lines += 1;
+                    continue;
+                }
+                let matches = hit_matches(words, hits, line);
+                (
+                    labelling.classify_line(line, start, matches, identifier),
+                    distinct,
+                )
+            }
         };
         let Some(hit) = hit else {
             if pinned_line == Some(number) {
@@ -2284,7 +2332,9 @@ fn collect_lines(
         if let Some(added) = counted_pass.as_mut().and_then(|pass| pass.added.as_mut()) {
             added.note_line(start, line);
         }
-        file.roles.add(hit.role);
+        if !roles_replaced {
+            file.roles.add(hit.role);
+        }
         let call_shapes = match (&target, plan, labelling) {
             (Some(target), LinePlan::Pattern(matcher), Labelling::Labelled(labels))
                 if hit.role == Role::Call =>
@@ -2314,19 +2364,7 @@ fn collect_lines(
             };
             file.defs.remove(index);
         }
-        let room = is_def
-            || match select {
-                Select::First => file.records.len() < quota.records,
-                Select::BestWords => {
-                    quota.records > 0
-                        && (file.records.len() < quota.records
-                            || file
-                                .records
-                                .iter()
-                                .any(|r| key(r.line, r.distinct_words) < key(number, distinct)))
-                }
-            };
-        if !room {
+        if !is_def && !has_place(&file.records, number, distinct) {
             continue;
         }
         let (text, truncated_bytes) = clip_line(line, LINE_WIDTH_CAP);

@@ -292,6 +292,7 @@ fn takes_body_words(decl: &Declaration) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(super) static BODY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static ROLE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The definitions that can be the added place of one file, and the body words
@@ -1717,6 +1718,8 @@ impl Labels {
     /// The role of one match, as a byte range of the source, by the rule
     /// order of this module. `partial` is not decided here.
     pub(super) fn role(&self, range: &Range<usize>) -> Role {
+        #[cfg(test)]
+        ROLE_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
         match &self.parts {
             Parts::Text | Parts::Graph { .. } => Role::Text,
             Parts::Fields { fields, .. } => match field_at(fields, range.start) {
@@ -1727,12 +1730,11 @@ impl Labels {
             Parts::Code {
                 lang,
                 tree,
-                names,
                 fields,
                 imports,
                 ..
             } => {
-                if names.contains_key(&(range.start, range.end)) {
+                if self.declares(range) {
                     return Role::Def;
                 }
                 let byte = range.start;
@@ -1755,6 +1757,15 @@ impl Labels {
                 }
             }
         }
+    }
+
+    /// Whether `range` is exactly a declared name of a code file: the first
+    /// rule of [`Self::role`], which needs no look at the tree.
+    fn declares(&self, range: &Range<usize>) -> bool {
+        matches!(
+            &self.parts,
+            Parts::Code { names, .. } if names.contains_key(&(range.start, range.end))
+        )
     }
 
     fn is_markdown(&self) -> bool {
@@ -2625,6 +2636,21 @@ fn row_to_line(row: usize) -> u32 {
 }
 
 impl Labelling {
+    /// Whether one of `matches`, byte ranges in the line at `line_start`, is a
+    /// declared name. Without an identifier query, [`Self::classify_line`] then
+    /// gives the line the role [`Role::Def`], and no other line gets that role.
+    pub(super) fn declares_any(
+        &self,
+        line_start: usize,
+        mut matches: impl Iterator<Item = Range<usize>>,
+    ) -> bool {
+        match self {
+            Labelling::Labelled(labels) => matches
+                .any(|range| labels.declares(&(line_start + range.start..line_start + range.end))),
+            Labelling::Unlabelled(_) => false,
+        }
+    }
+
     /// Decide the role of one matching line.
     ///
     /// `line_start` is the byte offset of `line` in the file. `matches` are
