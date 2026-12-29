@@ -1250,10 +1250,12 @@ pub(crate) fn grammar_extension(path: &Path) -> &str {
 /// tree-sitter version can change it; a test of the stop then fails.
 const ERROR_RECOVERY_LOG: &str = "resume version";
 
-/// Progress checks, one per 100 parse steps, that [`Parser::parse_clean`] gives
-/// a source before it watches the log. The log adds about half to the time of a
-/// parse, and most macro bodies end first. Up to here an error costs little.
-const UNWATCHED_CHECKS: usize = 32;
+/// [`Parser::parse_clean`] watches the log for `WATCHED_CHECKS` progress checks
+/// after each `PLAIN_CHECKS` without it. One check is 100 parse steps. The log
+/// makes a parse much slower, so it is on for a small part only. An error that
+/// makes a parse slow comes back many times, so a short look finds it.
+const PLAIN_CHECKS: usize = 32;
+const WATCHED_CHECKS: usize = 1;
 
 /// Wrapper around tree-sitter Parser with language context
 ///
@@ -1406,38 +1408,52 @@ impl Parser {
         Ok(tree)
     }
 
-    /// Parse `source`, and stop at its first syntax error. A stop needs no
+    /// Parse `source`, and stop soon after a syntax error. A stop needs no
     /// clock, so the same source always gives the same answer. `None`: no full
-    /// tree. A tree can still hold an error that is found near its end.
+    /// tree. A tree can still hold an error, for example one near its end.
     ///
-    /// A parse that is longer than [`UNWATCHED_CHECKS`] starts again, and then
-    /// the log watches it. A source with no error is never stopped.
+    /// A source with no error is never stopped. Its parse pauses to set or
+    /// remove the log, and goes on from there.
     pub(crate) fn parse_clean(&mut self, source: &str) -> Option<tree_sitter::Tree> {
         self.check_limits(source).ok()?;
-        let mut checks = 0;
-        let mut proven = false;
-        let tree = self.parse_until(source, |state| {
-            checks += 1;
-            proven = state.has_error();
-            proven || checks > UNWATCHED_CHECKS
-        });
-        if tree.is_some() || proven {
-            return tree;
-        }
-
         let error = Rc::new(Cell::new(false));
-        let seen = Rc::clone(&error);
-        // `ParseState::has_error` stays false while one of several readings of
-        // the text has no error, and that can be all of a long parse. The log
-        // line comes when no reading is left without one.
-        self.tree_sitter_parser
-            .set_logger(Some(Box::new(move |_, message| {
-                if message.starts_with(ERROR_RECOVERY_LOG) {
-                    seen.set(true);
+        let mut tree = None;
+        // Each part does at least 100 parse steps, so a clean parse needs far
+        // fewer parts than the source has bytes.
+        for part in 0..source.len().saturating_add(2) {
+            let watched = part % 2 == 1;
+            let mut left = if watched {
+                // `ParseState::has_error` stays false while one of several
+                // readings of the text has no error, and that can be all of a
+                // long parse. The log line comes when no reading is left
+                // without one.
+                let seen = Rc::clone(&error);
+                self.tree_sitter_parser
+                    .set_logger(Some(Box::new(move |_, message| {
+                        if message.starts_with(ERROR_RECOVERY_LOG) {
+                            seen.set(true);
+                        }
+                    })));
+                WATCHED_CHECKS
+            } else {
+                PLAIN_CHECKS
+            };
+            tree = self.parse_part(source, |state| {
+                if state.has_error() {
+                    error.set(true);
                 }
-            })));
-        let tree = self.parse_until(source, |_| error.get());
-        self.tree_sitter_parser.set_logger(None);
+                left = left.saturating_sub(1);
+                error.get() || left == 0
+            });
+            self.tree_sitter_parser.set_logger(None);
+            // With checks left, the parse did not pause: it ended.
+            if tree.is_some() || error.get() || left > 0 {
+                break;
+            }
+        }
+        if tree.is_none() {
+            self.drop_stopped_parse();
+        }
         tree
     }
 
@@ -1446,25 +1462,40 @@ impl Parser {
     fn parse_until(
         &mut self,
         source: &str,
+        stop: impl FnMut(&tree_sitter::ParseState) -> bool,
+    ) -> Option<tree_sitter::Tree> {
+        let tree = self.parse_part(source, stop);
+        if tree.is_none() {
+            self.drop_stopped_parse();
+        }
+        tree
+    }
+
+    /// As [`Parser::parse_until`], but the next call goes on from the stop. The
+    /// caller must pass the same `source` again or call
+    /// [`Parser::drop_stopped_parse`].
+    fn parse_part(
+        &mut self,
+        source: &str,
         mut stop: impl FnMut(&tree_sitter::ParseState) -> bool,
     ) -> Option<tree_sitter::Tree> {
         let options = tree_sitter::ParseOptions::new().progress_callback(&mut stop);
         let bytes = source.as_bytes();
-        let tree = self.tree_sitter_parser.parse_with_options(
+        self.tree_sitter_parser.parse_with_options(
             &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
             None,
             Some(options),
-        );
-        if tree.is_none() {
-            #[cfg(test)]
-            {
-                self.stopped_parses += 1;
-            }
-            // A parse that stopped early would otherwise resume at its stop
-            // point on the next call, whatever source that call passes.
-            self.tree_sitter_parser.reset();
+        )
+    }
+
+    /// A parse that stopped early would otherwise resume at its stop point on
+    /// the next call, whatever source that call passes.
+    fn drop_stopped_parse(&mut self) {
+        #[cfg(test)]
+        {
+            self.stopped_parses += 1;
         }
-        tree
+        self.tree_sitter_parser.reset();
     }
 
     /// Get language for this parser

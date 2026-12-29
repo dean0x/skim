@@ -763,6 +763,24 @@ mod tests {
         }
     }
 
+    /// Each node in source order, with no recursion: some trees are very deep.
+    fn nodes(tree: &Tree) -> Vec<(u16, Range<usize>, u32)> {
+        let mut cursor = tree.walk();
+        let mut found = Vec::new();
+        loop {
+            let node = cursor.node();
+            found.push((node.kind_id(), node.byte_range(), cursor.depth()));
+            if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return found;
+                }
+            }
+        }
+    }
+
     /// Short tokens give the most parse steps for each byte. A pattern in a
     /// parameter list also has a second reading that ends in an error, while
     /// the first one stays clean: that must not stop the parse.
@@ -783,9 +801,12 @@ mod tests {
             format!("const A: [u8; 9] = [{}];", "0,".repeat(20_000)),
             format!("/*{}*/ fn f() {{}}", "x ".repeat(100_000)),
         ] {
-            let tree = parser.parse_clean(&body);
+            let tree = parser.parse_clean(&body).unwrap();
             let head = &body[..40.min(body.len())];
-            assert!(tree.is_some_and(|t| !t.root_node().has_error()), "{head}");
+            assert!(!tree.root_node().has_error(), "{head}");
+            let plain = parser.parse(&body).unwrap();
+            assert!(nodes(&tree) == nodes(&plain), "{head}");
+            assert_eq!(parser.stopped_parses, 0, "{head}");
         }
     }
 
@@ -799,9 +820,8 @@ mod tests {
 
         let parsed = parse_macro_items(&mut parser, &source).unwrap();
 
-        // One stop for each table. The clean outer body is long, so its parse
-        // stops one time too, and starts again with the log.
-        assert_eq!(parser.stopped_parses, 3);
+        // One stop for each table, none for the long clean body around the second.
+        assert_eq!(parser.stopped_parses, 2);
         assert_eq!(parsed.calls.len(), 1);
         let unread: Vec<_> = parsed.not_read.iter().map(|r| &source[r.clone()]).collect();
         assert_eq!(unread, [flat, inner]);
