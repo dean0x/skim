@@ -1326,11 +1326,10 @@ fn check_limits(limits: &[u32]) -> anyhow::Result<()> {
 /// word and at most [`PAGINATION_ADDED_FILES`] others.
 pub const PAGINATION_MIN_FILES: u64 = 3;
 
-/// The most files that the page bound of a list of words leaves room for, over
-/// the files that hold every counted word. They can hold only some words. An
-/// own copy of the ten places that the mixed list of `skim search`
-/// (`cmd/search`) takes from its second order. A word view with no second order
-/// adds none. The bench crate imports nothing from `rskim`.
+/// The room, in files, that the page bound of a list of words keeps free over the
+/// files that hold every counted word. `skim search` adds none today when
+/// [`PAGINATION_MIN_FILES`] or more files hold every typed word in the case as
+/// typed. The bench crate imports nothing from `rskim`.
 pub const PAGINATION_ADDED_FILES: u64 = 10;
 
 fn check_pagination(e: &PaginationEntry, universe: Option<&TextUniverse>) -> anyhow::Result<()> {

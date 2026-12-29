@@ -344,6 +344,11 @@ fn parse_file(value: &Value) -> anyhow::Result<FileEntry> {
     let words_matched = req_u64(obj, "words_matched").with_context(|| format!("file {path:?}"))?;
     // The words that count, which can be fewer than the typed words.
     let words_total = req_u64(obj, "words_total").with_context(|| format!("file {path:?}"))?;
+    // The reader tells a partial row by the difference of the two numbers.
+    anyhow::ensure!(
+        (1..=words_total).contains(&words_matched),
+        "file {path:?}: words_matched {words_matched} is not from 1 to words_total {words_total}"
+    );
     Ok(FileEntry {
         row: ResultRow {
             path: path.clone(),
@@ -1205,6 +1210,21 @@ mod tests {
             f.as_object_mut().unwrap().remove(key);
             let err = page(&envelope(vec![f])).unwrap_err();
             assert!(format!("{err:#}").contains(key), "{key}: {err:#}");
+        }
+    }
+
+    #[test]
+    fn a_word_count_from_one_to_the_total_is_read_and_no_other() {
+        for matched in [1, 2] {
+            let p = page(&envelope(vec![file("a.rs", matched, 2, &[(1, "def")])])).unwrap();
+            assert_eq!(p.rows[0].holds_each_word, matched == 2);
+        }
+        for matched in [0, 3] {
+            let err = page(&envelope(vec![file("a.rs", matched, 2, &[(1, "def")])])).unwrap_err();
+            let text = format!("{err:#}");
+            for part in ["a.rs", &format!("words_matched {matched}"), "words_total 2"] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
         }
     }
 
