@@ -45,6 +45,49 @@ const SILENT_WHEN_CLEAN: &[&str] = &["golangci-lint"];
 /// report has only zeros then.
 const REASON_ON_STDERR: &[&str] = &["biome"];
 
+/// What a linter that runs as typed prints when it finds nothing, and the options that
+/// print another report, write it to a file or leave findings out of it.
+const CLEAN_TEXTS: &[(&str, &[&str], &[&str])] = &[
+    (
+        "eslint",
+        &[""],
+        &["--format", "-f", "--output-file", "-o", "--init"],
+    ),
+    (
+        "ruff",
+        &["", "All checks passed!"],
+        &[
+            "--output-format",
+            "--output-file",
+            "-o",
+            "--silent",
+            "-s",
+            "--diff",
+            "--fix-only",
+        ],
+    ),
+    (
+        "swiftlint",
+        &[""],
+        &["--reporter", "--output", "--fix", "--autocorrect"],
+    ),
+];
+
+/// The report without a finding for a passed run of a linter in [`CLEAN_TEXTS`]. Only a
+/// reader of `--json` needs it, because the text of such a run is as short as a view.
+fn clean_report(
+    program: &str,
+    args: &[String],
+    output: &CommandOutput,
+    source: ExitSource,
+) -> Option<LintResult> {
+    let (tool, texts, other_reports) = CLEAN_TEXTS.iter().find(|(tool, ..)| *tool == program)?;
+    let clean = matches!(source, ExitSource::Process(Some(0)))
+        && texts.contains(&output.stdout.trim())
+        && !super::user_has_flag(args, other_reports);
+    clean.then(|| group_report(tool, vec![], true))
+}
+
 /// Run a linter through the shared pipeline. A lint result with no issues
 /// cannot explain a failed run, so the tool's diagnostics replace it.
 ///
@@ -93,7 +136,11 @@ fn run_linter_on(
         let may_be_silent = silent_when_clean && matches!(source, ExitSource::Process(Some(0)));
         let parsed = parse(&parser_input(output));
         let parsed = if ctx.json_output {
-            parsed
+            match parsed {
+                ParseResult::Passthrough(text) => clean_report(program, args, output, source)
+                    .map_or(ParseResult::Passthrough(text), ParseResult::Full),
+                view => view,
+            }
         } else {
             text_unless_clearly_shorter(parsed, output)
         };
@@ -269,16 +316,16 @@ fn print_help() {
     println!();
     println!("Examples:");
     println!("  skim biome check .        Run biome check");
-    println!("  skim black src/           Run black --check");
+    println!("  skim black --check src/   Run black --check");
     println!("  skim dprint check .       Run dprint check");
     println!("  skim eslint .             Run eslint");
-    println!("  skim gofmt ./...          Run gofmt -l");
+    println!("  skim gofmt -l .           Run gofmt -l");
     println!("  skim golangci-lint run ./...   Run golangci-lint");
     println!("  skim mypy src/            Run mypy");
     println!("  skim oxlint src/          Run oxlint");
-    println!("  skim prettier .           Run prettier --check");
+    println!("  skim prettier --check .   Run prettier --check");
     println!("  skim ruff check .         Run ruff check");
-    println!("  skim rustfmt src/         Run rustfmt --check");
+    println!("  skim rustfmt --check src/main.rs  Run rustfmt --check");
     println!("  eslint . 2>&1 | skim eslint  Pipe eslint output");
 }
 
@@ -844,23 +891,20 @@ mod tests {
                 ],
             ),
             (
-                "eslint",
+                "oxlint",
                 &[
                     "eqeqeq",
                     "import/no-unresolved",
                     "@typescript-eslint/no-explicit-any",
                     "@next/next/no-img-element",
-                ],
-                &["Parsing error:"],
-            ),
-            (
-                "oxlint",
-                &[
-                    "eqeqeq",
                     "eslint(eqeqeq)",
                     "eslint-plugin-react-hooks(exhaustive-deps)",
                 ],
-                &["typescript(TS2322)", "eslint(eqeqeq): Expected ==="],
+                &[
+                    "typescript(TS2322)",
+                    "eslint(eqeqeq): Expected ===",
+                    "Parsing error:",
+                ],
             ),
             ("prettier", &["formatting"], &["other"]),
             ("rustfmt", &["formatting"], &["other"]),
@@ -869,12 +913,12 @@ mod tests {
                 &["Style/StringLiterals", "RSpec/Rails/HttpStatus"],
                 &["Lint/Syntax", "Syntax", "fatal"],
             ),
+            // `ruff format`. The view of `ruff check` has the messages.
             (
                 "ruff",
-                &["F401", "E501", "PLR0913", "formatting"],
-                &["invalid-syntax", "E902", "E999", "io-error"],
+                &["formatting"],
+                &["F401", "invalid-syntax", "E902", "E999", "io-error"],
             ),
-            ("swiftlint", &["force_cast"], &["Force Cast"]),
             ("a new linter", &[], &["F401", "formatting"]),
         ];
         for (tool, known, unknown) in cases {
@@ -922,6 +966,49 @@ mod tests {
                     let shown = message.trim().replace('\n', "\n    ");
                     let view = format!(" (unknown) (1 error):\n  a:1: {shown}");
                     assert!(result.as_ref().ends_with(&view), "{}", result.as_ref());
+                }
+            }
+        }
+    }
+
+    /// The view of these linters has each message, so the form of a rule proves nothing.
+    #[test]
+    fn a_view_of_findings_needs_the_file_and_the_message_of_each_finding() {
+        for tool in CLEARLY_SHORTER {
+            for rule in ["F401", "E902", "invalid-syntax", "Force Cast", UNKNOWN_RULE] {
+                for (file, message, tells) in [
+                    ("a", "m", true),
+                    ("a", "m\n\n\tn\n", true),
+                    ("a", "", false),
+                    ("a", " \n", false),
+                    ("", "m", false),
+                ] {
+                    let findings = |reads_all| {
+                        let issue = LintIssue {
+                            file: file.to_string(),
+                            line: 1,
+                            rule: rule.to_string(),
+                            message: message.to_string(),
+                            severity: LintSeverity::Error,
+                        };
+                        let finding = Finding { issue, column: 7 };
+                        report_of_findings(tool, vec![finding], reads_all)
+                    };
+                    let result = findings(true);
+                    assert_eq!(result.is_complete(), tells, "{tool}: {file:?} {message:?}");
+                    assert!(!findings(false).is_complete());
+                    if tells {
+                        let mut lines = message.trim().lines();
+                        let mut shown = lines.next().unwrap().to_string();
+                        if rule != UNKNOWN_RULE {
+                            shown += &format!(" [{rule}]");
+                        }
+                        for line in lines {
+                            shown += &format!("\n  {line}");
+                        }
+                        let view = format!("{tool} 1 errors, 0 warnings\na\n 1:7 {shown}");
+                        assert_eq!(result.as_ref(), view);
+                    }
                 }
             }
         }
@@ -992,8 +1079,10 @@ mod tests {
         let golangci = r#"{"Issues":[{"FromLinter":"errcheck","Text":"m","Pos":{"Filename":"a.go","Line":1}}],"Report":{"Linters":[]}}"#;
         let rubocop = r#"{"files":[{"path":"a.rb","offenses":[{"cop_name":"Style/A"}]}],"summary":{"offense_count":1}}"#;
         let ruff = r#"[{"code":"F401","message":"m","filename":"a.py","location":{"row":1}}]"#;
-        let swiftlint =
-            r#"[{"file":"a.swift","line":1,"rule_id":"force_cast","severity":"Error"}]"#;
+        let swiftlint = r#"[{"file":"a.swift","line":1,"rule_id":"force_cast","severity":"Error","reason":"m"}]"#;
+        let ruff_text = "a.py:1:8: F401 `os` imported but unused\nFound 1 error.\n";
+        let swiftlint_text = "a.swift:1:7: error: Force casts should be avoided (force_cast)\n\
+                              Done linting! Found 1 violation, 1 serious in 1 file.\n";
         let oxlint =
             r#"[{"filePath":"a.ts","messages":[{"ruleId":"eqeqeq","severity":2,"line":1}]}]"#;
         let mypy = r#"{"file":"a.py","line":1,"message":"m","hint":null,"code":"return","severity":"error"}"#;
@@ -1002,18 +1091,8 @@ mod tests {
         let cases: &[(Parse, &str, &str, &str)] = &[
             // A finding without a rule that is no parse error.
             (eslint::parse_impl, eslint_json, "\"semi\"", "null"),
-            (
-                eslint::parse_impl,
-                eslint_json,
-                "\"m\"",
-                "\"Definition for rule 'semi' was not found.\"",
-            ),
-            (
-                eslint::parse_impl,
-                eslint_text,
-                "Missing semicolon",
-                "Definition for rule 'semi' was not found",
-            ),
+            (eslint::parse_impl, eslint_json, "\"m\"", "\"\""),
+            (eslint::parse_impl, eslint_text, "  error  ", "  fatal  "),
             (
                 eslint::parse_impl,
                 eslint_json,
@@ -1076,8 +1155,29 @@ mod tests {
                 "{\"errors\":[],\"files\"",
             ),
             (ruff::parse_check_impl, ruff, "[{", "[{\"error\":\"m\"},{"),
+            (ruff::parse_check_impl, ruff, "\"m\"", "\"\""),
+            (ruff::parse_check_impl, ruff_text, "Found 1", "Found 2"),
+            (
+                ruff::parse_check_impl,
+                ruff_text,
+                "\nFound",
+                "\nOops!\nFound",
+            ),
             (swiftlint::parse_impl, swiftlint, "\"rule_id\"", "\"error\""),
             (swiftlint::parse_impl, swiftlint, "Error", "Warning"),
+            (swiftlint::parse_impl, swiftlint, "\"m\"", "\"\""),
+            (
+                swiftlint::parse_impl,
+                swiftlint_text,
+                "\nDone",
+                "\nOops!\nDone",
+            ),
+            (
+                swiftlint::parse_impl,
+                swiftlint_text,
+                " error:",
+                " warning:",
+            ),
             (oxlint::parse_impl, oxlint, "\"eqeqeq\"", "null"),
             (mypy::parse_impl, mypy, "{\"file\"", "Traceback:\n{\"file\""),
             (

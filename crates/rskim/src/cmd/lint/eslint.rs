@@ -94,10 +94,9 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
         return ParseResult::Full(of_a_run(result, output.exit_code));
     }
 
-    let combined = combine_stdout_stderr(output);
-
+    // The stderr of the run shows next to the view, so the view has no part of it.
     let passed = matches!(output.exit_code, None | Some(0));
-    if let Some(result) = try_parse_text(&combined, passed) {
+    if let Some(result) = try_parse_text(&output.stdout, passed) {
         let result = of_a_run(result, output.exit_code);
         return if result.is_complete() {
             ParseResult::Full(result)
@@ -107,7 +106,7 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
         };
     }
 
-    ParseResult::Passthrough(combined.into_owned())
+    ParseResult::Passthrough(combine_stdout_stderr(output).into_owned())
 }
 
 // ============================================================================
@@ -385,8 +384,11 @@ mod tests {
         let text = "\n/a/c.js\n  1:9  error  Parsing error: Unexpected token ;\n\n/a/d.js\n  1:1  error  Unexpected var, use let or const instead  no-var\n";
         let result = try_parse_text(text, true).unwrap();
         assert_eq!(result.errors, 2);
-        assert!(result.as_ref().contains("/a/c.js:1"));
-        assert!(result.as_ref().contains("no-var"));
+        assert_eq!(
+            result.as_ref(),
+            "eslint 2 errors, 0 warnings\n/a/c.js\n 1:9 Parsing error: Unexpected token ;\n\
+             /a/d.js\n 1:1 Unexpected var, use let or const instead [no-var]"
+        );
     }
 
     #[test]

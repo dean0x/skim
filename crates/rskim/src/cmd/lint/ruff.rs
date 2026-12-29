@@ -153,9 +153,8 @@ pub(crate) fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult
         return ParseResult::Full(result);
     }
 
-    let combined = combine_stdout_stderr(output);
-
-    if let Some(result) = try_parse_text(&combined) {
+    // The stderr of the run shows next to the view, so the view has no part of it.
+    if let Some(result) = try_parse_text(&output.stdout) {
         return if result.is_complete() {
             ParseResult::Full(result)
         } else {
@@ -164,7 +163,7 @@ pub(crate) fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult
         };
     }
 
-    ParseResult::Passthrough(combined.into_owned())
+    ParseResult::Passthrough(combine_stdout_stderr(output).into_owned())
 }
 
 // ============================================================================

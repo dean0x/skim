@@ -27,18 +27,27 @@ fn report(name: &str) -> String {
 
 /// Run `skim <argv>` with a fake tool that saves its arguments and prints `stdout`.
 fn skim_with(argv: &[&str], stdout: &str, code: i32) -> (Output, String) {
+    skim_with_stderr(argv, stdout, "", code)
+}
+
+fn skim_with_stderr(argv: &[&str], stdout: &str, stderr: &str, code: i32) -> (Output, String) {
     let dir = TempDir::new().expect("tempdir");
     let path = |name: &str| dir.path().join(name);
     std::fs::write(path("answer"), stdout).expect("answer");
+    std::fs::write(path("error"), stderr).expect("error");
+    std::fs::write(path("package.json"), r#"{"scripts":{"lint":"eslint src"}}"#)
+        .expect("package.json");
     let script = format!(
-        "#!/bin/sh\necho \"$*\" > '{}'\ncat '{}'\nexit {code}\n",
+        "#!/bin/sh\necho \"$*\" > '{}'\ncat '{}'\ncat '{}' >&2\nexit {code}\n",
         path("args").display(),
-        path("answer").display()
+        path("answer").display(),
+        path("error").display()
     );
     common::write_stub_script(dir.path(), argv[0], &script);
     let output = common::skim_sandboxed_std(dir.path(), &common::skim_bin())
         .args(argv)
         .env("PATH", common::stub_path(dir.path()))
+        .current_dir(dir.path())
         .stdin(std::process::Stdio::null())
         .output()
         .expect("skim must start");
@@ -104,10 +113,11 @@ fn messages(tool: &str, report: &str) -> Vec<String> {
     report.lines().filter_map(of_line).collect()
 }
 
-const LINTERS: [(&str, &[&str]); 3] = [
-    ("eslint", &["eslint", "src"]),
-    ("ruff", &["ruff", "check", "src"]),
-    ("swiftlint", &["swiftlint", "lint"]),
+/// The name of a linter, its command, and its exit code for a run with an error.
+const LINTERS: [(&str, &[&str], i32); 3] = [
+    ("eslint", &["eslint", "src"], 1),
+    ("ruff", &["ruff", "check", "src"], 1),
+    ("swiftlint", &["swiftlint", "lint"], 2),
 ];
 
 fn squeezed(text: &str) -> usize {
@@ -116,13 +126,13 @@ fn squeezed(text: &str) -> usize {
 
 #[test]
 fn each_message_shows_on_both_ways() {
-    for (tool, argv) in LINTERS {
+    for (tool, argv, code) in LINTERS {
         for count in COUNTS {
             let raw = report(&format!("{tool}_{count}"));
             let messages = messages(tool, &raw);
             assert_eq!(messages.len(), count, "{tool}: the test reads each message");
 
-            let (failed, args) = skim_with(argv, &raw, 1);
+            let (failed, args) = skim_with(argv, &raw, code);
             let (passed, _) = skim_with(argv, &raw, 0);
             let served = [
                 text(&failed.stdout),
@@ -130,7 +140,7 @@ fn each_message_shows_on_both_ways() {
                 after_run(&argv.join(" "), &raw),
             ];
 
-            assert_eq!(failed.status.code(), Some(1), "{tool} {count}");
+            assert_eq!(failed.status.code(), Some(code), "{tool} {count}");
             assert_eq!(args, argv[1..].join(" "), "{tool} runs as typed");
             for shown in &served {
                 for message in &messages {
@@ -152,9 +162,9 @@ fn each_message_shows_on_both_ways() {
 
 #[test]
 fn one_finding_shows_as_the_text_of_the_tool() {
-    for (tool, argv) in [LINTERS[0], LINTERS[2]] {
+    for (tool, argv, code) in [LINTERS[0], LINTERS[2]] {
         let raw = report(&format!("{tool}_1"));
-        let (run, _) = skim_with(argv, &raw, 1);
+        let (run, _) = skim_with(argv, &raw, code);
         assert_eq!((text(&run.stdout), text(&run.stderr)), (raw, String::new()));
     }
 }
@@ -162,9 +172,9 @@ fn one_finding_shows_as_the_text_of_the_tool() {
 /// The text of ESLint has one short line for each finding, so mixed findings have no view.
 #[test]
 fn fifty_findings_get_a_short_view() {
-    for (tool, argv) in [LINTERS[1], LINTERS[2]] {
+    for (tool, argv, code) in [LINTERS[1], LINTERS[2]] {
         let raw = report(&format!("{tool}_50"));
-        let (run, _) = skim_with(argv, &raw, 1);
+        let (run, _) = skim_with(argv, &raw, code);
         let shown = text(&run.stdout);
         assert!(shown.starts_with(&format!("{tool} ")), "{tool}: {shown}");
         assert!(shown.len() < raw.len(), "{tool}: {shown}");
@@ -263,10 +273,148 @@ fn a_ruff_syntax_error_shows_as_the_text_of_ruff() {
 /// A line that skim does not know can be the cause of the failure.
 #[test]
 fn a_report_with_an_unknown_line_stays_as_it_is() {
-    for (tool, argv) in LINTERS {
+    for (tool, argv, code) in LINTERS {
         let raw = format!("{}cause-of-the-state-4711\n", report(&format!("{tool}_50")));
-        let (run, _) = skim_with(argv, &raw, 1);
+        let (run, _) = skim_with(argv, &raw, code);
         assert_eq!(text(&run.stdout), raw, "{tool}");
+    }
+}
+
+/// The reader of `--json` gets the data of each run, also if a text view is not clearly
+/// shorter than the text of the tool.
+#[test]
+fn the_json_view_has_the_findings_of_a_report_that_has_no_text_view() {
+    let raw = report("eslint_10");
+    let messages = messages("eslint", &raw);
+
+    let (text_run, _) = skim_with(&["npm", "run", "lint"], &raw, 1);
+    assert_eq!(text(&text_run.stdout), raw);
+
+    for argv in [
+        &["eslint", "src", "--json"][..],
+        &["npm", "run", "lint", "--json"],
+    ] {
+        let (run, _) = skim_with(argv, &raw, 1);
+        let shown = text(&run.stdout);
+        assert_eq!(run.status.code(), Some(1), "{argv:?}");
+        assert!(!shown.contains("passthrough"), "{argv:?}: {shown}");
+        for message in &messages {
+            assert!(shown.contains(message), "{argv:?}: {message}\n{shown}");
+        }
+    }
+}
+
+/// A run without a finding has data too: the text of such a run has no counts.
+#[test]
+fn the_json_view_of_a_clean_run_has_the_counts() {
+    let clean = "All checks passed!\n";
+    let cases: [(&[&str], &str, &str); 4] = [
+        (&["eslint", "src"], "", ""),
+        (&["ruff", "check", "src"], clean, ""),
+        (&["ruff", "check", "--quiet", "src"], "", ""),
+        (&["swiftlint", "lint", "--quiet"], "", ""),
+    ];
+    for (argv, stdout, stderr) in cases {
+        let with_json = [argv, &["--json"]].concat();
+        let (run, _) = skim_with_stderr(&with_json, stdout, stderr, 0);
+        let data: serde_json::Value = serde_json::from_slice(&run.stdout).expect("JSON");
+        assert_eq!(data["tool"], argv[0]);
+        assert_eq!((&data["errors"], &data["warnings"]), (&json!(0), &json!(0)));
+
+        // Without `--json`, the text of the tool shows.
+        let (run, _) = skim_with(argv, stdout, 0);
+        assert_eq!(text(&run.stdout), stdout, "{argv:?}");
+    }
+
+    // Such a run does not say that there is no finding: it failed, or its report is in a
+    // file, or it leaves findings out.
+    let unknown: [(&[&str], &str, i32); 5] = [
+        (&["eslint", "src"], "", 1),
+        (&["eslint", "-o", "report.txt", "src"], "", 0),
+        (&["ruff", "check", "src"], clean, 1),
+        (&["ruff", "check", "--diff", "src"], "", 0),
+        (&["swiftlint", "--fix"], "", 0),
+    ];
+    for (argv, stdout, code) in unknown {
+        let (run, _) = skim_with(&[argv, &["--json"]].concat(), stdout, code);
+        let shown = text(&run.stdout);
+        assert!(!shown.contains(r#""errors":0"#), "{argv:?}: {shown}");
+    }
+}
+
+/// The view of a run that passed has the findings of stdout. A warning on stderr is not a
+/// part of it, because it shows on stderr.
+#[test]
+fn a_warning_on_stderr_shows_one_time_next_to_a_view() {
+    let warning = "warning: cause-of-the-state-4711\n";
+    let eslint: String = (1..=8)
+        .map(|n| format!("  {n}:1  warning  Unexpected console statement  no-console\n"))
+        .collect();
+    let eslint = format!("\n/w/a.js\n{eslint}\n✖ 8 problems (0 errors, 8 warnings)\n\n");
+    for (argv, raw) in [
+        (LINTERS[0].1, eslint),
+        (&["ruff", "check", "--exit-zero", "src"], report("ruff_10")),
+    ] {
+        let (run, _) = skim_with_stderr(argv, &raw, warning, 0);
+        let start = format!("{} ", argv[0]);
+        assert!(text(&run.stdout).starts_with(&start), "{argv:?}: a view");
+        assert!(!text(&run.stdout).contains("4711"), "{argv:?}");
+        assert_eq!(text(&run.stderr), warning, "{argv:?}");
+    }
+}
+
+/// The JSON decoder gives real control characters. They show as text in each view.
+#[test]
+fn a_json_report_never_moves_the_cursor_or_starts_a_line() {
+    let message = "x\u{1b}[2K\ry\nSECOND";
+    let file = |n: usize| format!("a{n}\u{1b}[2K\r\nSECOND.ts");
+    let eslint = |n: usize| {
+        json!({"filePath": file(n), "errorCount": 1, "warningCount": 0, "messages": [
+            {"ruleId": "semi", "severity": 2, "message": message, "line": 3, "column": 5}]})
+    };
+    let ruff = |n: usize| {
+        json!({"code": "F401", "message": message, "filename": file(n),
+               "location": {"row": 3, "column": 5}, "end_location": {"row": 3, "column": 9},
+               "cell": null, "fix": null, "noqa_row": 3,
+               "url": "https://docs.astral.sh/ruff/rules/unused-import"})
+    };
+    let swiftlint = |n: usize| {
+        json!({"file": file(n), "line": 3, "character": 5, "rule_id": "semi",
+               "severity": "Error", "type": "Semi", "reason": message})
+    };
+    for count in [1, 30] {
+        let reports: [(&[&str], serde_json::Value, i32); 3] = [
+            (
+                &["eslint", "--format", "json", "src"],
+                (0..count).map(eslint).collect(),
+                1,
+            ),
+            (
+                &["ruff", "check", "--output-format", "json"],
+                (0..count).map(ruff).collect(),
+                1,
+            ),
+            (
+                &["swiftlint", "--reporter", "json"],
+                (0..count).map(swiftlint).collect(),
+                2,
+            ),
+        ];
+        for (argv, report, code) in reports {
+            // The indent of the report makes it longer than its view.
+            let raw = serde_json::to_string_pretty(&report).expect("JSON");
+            let (run, _) = skim_with(argv, &raw, code);
+            let shown = text(&run.stdout);
+            assert!(shown.starts_with(argv[0]), "{argv:?} {count}: {shown}");
+            assert!(shown.contains("a0\\x1B[2K\\x0D\\x0ASECOND.ts"), "{shown}");
+            assert!(shown.contains("x\\x1B[2K\\x0Dy ["), "{shown}");
+            assert!(shown.contains("\n  SECOND"), "{shown}");
+            assert!(
+                !shown.contains(['\u{1b}', '\r']),
+                "{argv:?} {count}: {shown}"
+            );
+            assert!(!shown.contains("\nSECOND"), "{argv:?} {count}: {shown}");
+        }
     }
 }
 

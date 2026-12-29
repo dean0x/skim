@@ -94,7 +94,7 @@ pub(super) fn run_script(
             raw_override: None,
             never_passthrough: false,
         },
-        move |output, source| parse_script_output(output, source, script.as_ref()),
+        move |output, source| parse_script_output(output, source, script.as_ref(), json_output),
     )
 }
 
@@ -134,6 +134,7 @@ fn parse_script_output(
     output: &CommandOutput,
     source: ExitSource,
     script: Option<&NpmScript>,
+    json_output: bool,
 ) -> (ParseResult<ScriptView>, bool) {
     let failed = source.failed(|| {
         script.is_some_and(NpmScript::runs_tests)
@@ -145,7 +146,7 @@ fn parse_script_output(
         Some(script) if script.is_one_command() => script.tool(),
         _ => ScriptTool::Unknown,
     };
-    (parse_npm_output(output, source, tool), failed)
+    (parse_npm_output(output, source, tool, json_output), failed)
 }
 
 /// Select the appropriate parser based on the detected tool.
@@ -171,6 +172,7 @@ fn parse_npm_output(
     output: &CommandOutput,
     source: ExitSource,
     tool: ScriptTool,
+    json_output: bool,
 ) -> ParseResult<ScriptView> {
     /// The parser result as text. A summary goes out only if the parser proved it,
     /// and a piped one also if it shows a failure.
@@ -212,7 +214,12 @@ fn parse_npm_output(
         }
         ScriptTool::Eslint => {
             let result = crate::cmd::lint::eslint::parse_impl(output);
-            match crate::cmd::lint::text_unless_clearly_shorter(result, output) {
+            let result = if json_output {
+                result
+            } else {
+                crate::cmd::lint::text_unless_clearly_shorter(result, output)
+            };
+            match result {
                 ParseResult::Passthrough(_) => ParseResult::Passthrough(own_text.to_string()),
                 view => shown(view, own_text, source),
             }
@@ -251,7 +258,7 @@ mod tests {
 
     /// The output of a child.
     fn parse_run(output: &CommandOutput, tool: ScriptTool) -> ParseResult<ScriptView> {
-        parse_npm_output(output, ExitSource::Process(output.exit_code), tool)
+        parse_npm_output(output, ExitSource::Process(output.exit_code), tool, false)
     }
 
     #[test]
@@ -308,7 +315,7 @@ mod tests {
         // vitest_regex_fail.txt is a plain-text vitest summary (tier 2 input).
         let fixture = load_fixture("test", "vitest_regex_fail.txt");
         let output = make_output_full(&fixture, "", Some(0));
-        let result = parse_npm_output(&output, ExitSource::Stdin, ScriptTool::Vitest);
+        let result = parse_npm_output(&output, ExitSource::Stdin, ScriptTool::Vitest, false);
         // The vitest regex parser recognises this fixture — expect Degraded.
         assert!(
             result.is_degraded(),
@@ -322,7 +329,7 @@ mod tests {
         // Jest delegates to the same vitest parser; the regex tier handles plain text.
         let fixture = load_fixture("test", "vitest_regex_fail.txt");
         let output = make_output_full(&fixture, "", Some(0));
-        let result = parse_npm_output(&output, ExitSource::Stdin, ScriptTool::Jest);
+        let result = parse_npm_output(&output, ExitSource::Stdin, ScriptTool::Jest, false);
         assert!(
             result.is_degraded(),
             "Expected Degraded (regex tier) for jest with vitest-format fixture, got {}",

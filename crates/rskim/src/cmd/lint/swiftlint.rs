@@ -35,8 +35,7 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     expected_exit_codes: &[2],
     forward_stderr: false,
     skip_net_savings_guard: false,
-    // swiftlint exits 0 silently when no violations; raw output is empty and
-    // passthrough is consistent with swiftlint's native no-output-on-clean behaviour.
+    // A clean run prints `Done linting! Found 0 violations, ...`, and nothing with `--quiet`.
     synthesize_success_line: None,
     raw_override: None,
     never_passthrough: false,
