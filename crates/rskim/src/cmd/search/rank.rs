@@ -13,7 +13,11 @@
 //!   Keep all such files in one prefix for the candidate filter. The parse plan
 //!   always uses the base rank, without declaration evidence.
 //!
-//! Each rank computes the key and the score together. The score never increases
+//! A counted word view also has a **new order** of at most ten files
+//! ([`rank_part_starts`]): kind, then weighted log counts of the lines with a
+//! hit at the start of a word part, then path. It has no score.
+//!
+//! Each rank of the two views computes the key and the score together. The score never increases
 //! down the ranked list.
 
 use std::cmp::Reverse;
@@ -241,6 +245,106 @@ pub(super) fn rank_labelled(inputs: &[LabelledInput<'_>]) -> Vec<Ranked> {
         .collect();
     keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     keyed.into_iter().map(|(_, _, ranked)| ranked).collect()
+}
+
+// ============================================================================
+// New order
+// ============================================================================
+
+/// Places of the new order.
+pub(super) const NEW_ORDER_PLACES: usize = 10;
+
+/// A file below one of these folders is code of another project.
+const VENDORED_FOLDERS: [&str; 6] = [
+    "vendor",
+    "vendored",
+    "third_party",
+    "third-party",
+    "node_modules",
+    "bower_components",
+];
+
+const MINIFIED_ENDINGS: [&str; 2] = [".min.js", ".min.css"];
+
+const TRANSLATION_EXTENSIONS: [&str; 2] = ["po", "pot"];
+
+/// What the new order ranks one file by.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PartStartInput<'a> {
+    pub(super) path: &'a Path,
+    pub(super) prior: FilePrior,
+    /// Lines of each word with a hit at the start of a word part.
+    pub(super) counts: &'a [u32],
+}
+
+/// The kind of a file for the new order alone: vendored, minified and
+/// translation files stand with the generated ones. The case is exact.
+fn new_order_kind(rel: &Path, prior: FilePrior) -> FilePrior {
+    let vendored = rel.parent().is_some_and(|folders| {
+        folders
+            .components()
+            .any(|part| VENDORED_FOLDERS.iter().any(|v| part.as_os_str() == *v))
+    });
+    let minified = rel.file_name().is_some_and(|name| {
+        MINIFIED_ENDINGS
+            .iter()
+            .any(|ending| name.as_encoded_bytes().ends_with(ending.as_bytes()))
+    });
+    let translation = rel
+        .extension()
+        .is_some_and(|extension| TRANSLATION_EXTENSIONS.iter().any(|t| extension == *t));
+    if vendored || minified || translation {
+        FilePrior::Generated
+    } else {
+        prior
+    }
+}
+
+/// `ln(1 + N/df)` with `N` searched files, of which `df` hold the word. `df` is
+/// at most `N`, and a word that no file holds gives nothing.
+fn part_weight(df: u64, searched: u64) -> f64 {
+    let df = df.min(searched);
+    if df == 0 {
+        0.0
+    } else {
+        (searched as f64 / df as f64).ln_1p()
+    }
+}
+
+/// The first [`NEW_ORDER_PLACES`] files of the new order, as indices into
+/// `inputs`, best first. The key is the kind, then the sum over the words of
+/// `weight * ln(1 + count)`, higher first, then the path. A file with no count
+/// is not in the order.
+#[must_use]
+pub(super) fn rank_part_starts(inputs: &[PartStartInput<'_>], searched: u64) -> Vec<usize> {
+    let words = inputs.first().map_or(0, |input| input.counts.len());
+    debug_assert!(words <= MAX_WORDS && inputs.iter().all(|i| i.counts.len() == words));
+    let weights: Vec<f64> = (0..words)
+        .map(|word| {
+            let df = inputs.iter().filter(|i| i.counts[word] > 0).count();
+            part_weight(df as u64, searched)
+        })
+        .collect();
+    let mut keyed: Vec<_> = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, input)| input.counts.iter().any(|&count| count > 0))
+        .map(|(index, input)| {
+            let sum: f64 = input
+                .counts
+                .iter()
+                .zip(&weights)
+                .map(|(&count, weight)| weight * f64::from(count).ln_1p())
+                .sum();
+            // Equal sums can differ in the last bits.
+            let key = (sum * WORD_TAIL_KEY_SCALE).round() as i64;
+            let kind = new_order_kind(input.path, input.prior);
+            (kind, Reverse(key), input.path, index)
+        })
+        .collect();
+    keyed.sort_unstable();
+    keyed.truncate(NEW_ORDER_PLACES);
+    keyed.into_iter().map(|(.., index)| index).collect()
 }
 
 // ============================================================================

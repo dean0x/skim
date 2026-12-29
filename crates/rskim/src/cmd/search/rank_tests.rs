@@ -683,3 +683,121 @@ fn counted_full_matches_do_not_displace_exact_fallback_files() {
         &result.iter().map(|file| file.score).collect::<Vec<_>>()
     ));
 }
+
+// ============================================================================
+// New order
+// ============================================================================
+
+fn start_order<'a>(files: &[(&'a str, &[u32])], searched: u64) -> Vec<&'a str> {
+    let inputs: Vec<_> = files
+        .iter()
+        .map(|&(path, counts)| PartStartInput {
+            path: Path::new(path),
+            prior: prior(path),
+            counts,
+        })
+        .collect();
+    rank_part_starts(&inputs, searched)
+        .into_iter()
+        .map(|index| files[index].0)
+        .collect()
+}
+
+#[test]
+fn vendored_minified_and_translation_files_stand_behind_source_test_and_docs() {
+    let demoted = [
+        "vendor/a.rs",
+        "a/vendored/a.rs",
+        "third_party/a.rs",
+        "third-party/a.rs",
+        "node_modules/x/a.js",
+        "bower_components/a.js",
+        "web/app.min.js",
+        "web/app.min.css",
+        "i18n/de.po",
+        "i18n/de.pot",
+    ];
+    let kept = ["z.rs", "z_test.go", "z.md"];
+    let mut files: Vec<(&str, &[u32])> = demoted.iter().map(|&path| (path, &[9][..])).collect();
+    files.truncate(NEW_ORDER_PLACES - kept.len());
+    for path in kept {
+        files.push((path, &[1]));
+    }
+    assert_eq!(start_order(&files, 20)[..kept.len()], kept);
+    for path in demoted {
+        let order = start_order(&[(path, &[9]), ("z.md", &[1])], 20);
+        assert_eq!(order, ["z.md", path]);
+    }
+}
+
+#[test]
+fn only_a_parent_folder_with_the_exact_case_makes_a_file_vendored() {
+    for path in [
+        "static/a.js",
+        "locale/a.py",
+        "src/vendor",
+        "src/vendor.rs",
+        "Vendor/a.rs",
+        "vendors/a.rs",
+        "de.PO",
+        "app.MIN.js",
+        "a.min.rs",
+    ] {
+        let order = start_order(&[(path, &[9]), ("zz/z.rs", &[1])], 20);
+        assert_eq!(order, [path, "zz/z.rs"]);
+    }
+}
+
+#[test]
+fn a_rare_word_and_more_lines_rank_higher() {
+    let files: [(&str, &[u32]); 4] = [
+        ("a.rs", &[1, 0]),
+        ("b.rs", &[4, 0]),
+        ("c.rs", &[0, 1]),
+        ("none.rs", &[0, 0]),
+    ];
+    // The second word is in one file of ten, the first in two.
+    assert_eq!(start_order(&files, 10), ["b.rs", "c.rs", "a.rs"]);
+}
+
+#[test]
+fn weights_are_finite_for_the_smallest_and_largest_inputs() {
+    for searched in [0, 1, 2, u64::MAX] {
+        for df in [0, 1, searched, u64::MAX] {
+            let weight = part_weight(df, searched);
+            assert!(weight.is_finite() && weight >= 0.0, "{df} {searched}");
+        }
+    }
+    assert!(part_weight(0, 5).abs() < f64::EPSILON);
+    // More files than the search read count as all of them.
+    assert_eq!(part_weight(9, 2).to_bits(), part_weight(2, 2).to_bits());
+    assert_eq!(
+        part_weight(2, 2).to_bits(),
+        std::f64::consts::LN_2.to_bits()
+    );
+
+    let most = [u32::MAX; MAX_WORDS];
+    let one = [1; MAX_WORDS];
+    let files: [(&str, &[u32]); 2] = [("a.rs", &one), ("z.rs", &most)];
+    for searched in [1, 2, u64::MAX] {
+        assert_eq!(start_order(&files, searched), ["z.rs", "a.rs"]);
+    }
+    assert_eq!(start_order(&files, 0), ["a.rs", "z.rs"]);
+}
+
+#[test]
+fn equal_sums_sort_by_path_and_the_order_has_ten_places() {
+    // The same three terms, added in another order.
+    let files: [(&str, &[u32]); 3] = [
+        ("c.rs", &[1, 2, 6]),
+        ("a.rs", &[6, 2, 1]),
+        ("b.rs", &[2, 6, 1]),
+    ];
+    assert_eq!(start_order(&files, 3), ["a.rs", "b.rs", "c.rs"]);
+
+    let paths: Vec<String> = (0..12).rev().map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<(&str, &[u32])> = paths.iter().map(|p| (p.as_str(), &[1][..])).collect();
+    let order = start_order(&files, 12);
+    assert_eq!(order.len(), NEW_ORDER_PLACES);
+    assert_eq!((order[0], order[9]), ("f00.rs", "f09.rs"));
+}
