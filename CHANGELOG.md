@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.19.0] - 2026-12-29
+
 A `skim search` for several words now ignores case and common words such as `the`.
 Search, `--symbol` and `skim graph` find definitions inside Rust macro blocks.
 
