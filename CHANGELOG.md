@@ -31,7 +31,7 @@ This is true for `skim <command>` and for the views in auto mode of Claude Code.
 - `vitest`, `jest`, `playwright` and `cypress` run as you typed them. Skim adds no reporter.
 - `make -n` and `make -p` print their own output.
 - Auto mode: a text report with warnings from `ruff`, `mypy`, `golangci-lint`, `rubocop`, `oxlint` or `biome` stays as it is.
-  The old view did not have each message. `eslint` and `swiftlint` keep their short view.
+  The old view did not have each message. `eslint` and `swiftlint` keep their short view: it names the rule, the file and the line of each finding, not its message.
 
 ### Fixed
 
