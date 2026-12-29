@@ -430,6 +430,7 @@ fn injected_log_format(args: &[String], output_format: OutputFormat, decorate: b
 ///
 /// The `--format` of skim drops them, so the view asks for them again. By
 /// default git shows them only on a terminal.
+#[allow(clippy::disallowed_methods)] // a terminal check on stdout; it writes nothing
 fn shows_decorations(global_flags: &[String], args: &[String]) -> bool {
     if args
         .iter()

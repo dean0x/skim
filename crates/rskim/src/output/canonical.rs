@@ -3130,8 +3130,7 @@ mod tests {
     }
 
     #[test]
-    fn test_show_commit_result_date_is_json_only() {
-        // date must appear in JSON but not in the text render.
+    fn test_show_commit_result_date_is_in_text_and_json() {
         let result = ShowCommitResult::new(
             "fedcba9".to_string(),
             "Grace".to_string(),
@@ -3144,8 +3143,8 @@ mod tests {
         );
         let text = result.to_string();
         assert!(
-            !text.contains("2024-05-15"),
-            "date must NOT appear in text render (JSON-only): {text}"
+            text.contains("2024-05-15"),
+            "date must appear in the text render: {text}"
         );
         let json = serde_json::to_string(&result).unwrap();
         assert!(
