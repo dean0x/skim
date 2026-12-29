@@ -190,10 +190,10 @@ fn mask_stdout(stdout: &str, count: &mut usize) -> String {
     }
     let mut masked = String::with_capacity(stdout.len());
     let mut rest = stdout;
-    let starts_with_headers = RE_STATUS_LINE
-        .find(stdout)
-        .is_some_and(|line| line.start() == 0);
-    while let Some(start) = next_header_block(rest, starts_with_headers) {
+    let any_line_end = RE_STATUS_LINE.captures(stdout).is_some_and(|first| {
+        first.get(0).is_some_and(|line| line.start() == 0) && first.get(1).is_none()
+    });
+    while let Some(start) = next_header_block(rest, any_line_end) {
         let (body, block) = rest.split_at(start);
         let (headers, after) = block.split_at(header_block_len(block));
         masked.push_str(body);
@@ -207,9 +207,10 @@ fn mask_stdout(stdout: &str, count: &mut usize) -> String {
 /// The start of the next header block in `rest`. curl prints the answers of more than
 /// one address one after the other.
 ///
-/// A body can show an answer as an example. So if the output does not start with a
-/// status line (`any_line_end`), only a line with the end that HTTP asks for starts a
-/// block.
+/// A body can show an answer as an example. So only a line with the end that HTTP asks
+/// for, CRLF, starts a block. `any_line_end` is for an output whose first line is a status
+/// line without that end. A known limit: a body with CRLF lines that looks like an HTTP
+/// answer can show `***`.
 fn next_header_block(rest: &str, any_line_end: bool) -> Option<usize> {
     RE_STATUS_LINE
         .captures_iter(rest)

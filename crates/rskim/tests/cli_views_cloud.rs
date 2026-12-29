@@ -317,6 +317,38 @@ fn curl_leaves_an_example_answer_in_a_body() {
     assert_eq!(text(&run.stdout), stdout);
 }
 
+/// The headers of `-i` end each line with CRLF. So an example with other line ends is a
+/// part of the body.
+#[test]
+fn curl_leaves_an_example_answer_below_included_headers() {
+    let answer = |cookie: &str| format!("HTTP/1.1 200 OK\r\nSet-Cookie: {cookie}\r\n\r\n");
+    let example = "# Login\n\nHTTP/1.1 200 OK\nSet-Cookie: sid=<session>\nX-Api-Key: your-key\n\n";
+    let stdout = format!(
+        "{}{example}{}ok",
+        answer("a=invented"),
+        answer("b=invented")
+    );
+
+    let run = skim_with_stub(
+        "curl",
+        &stdout,
+        "",
+        0,
+        &[
+            "curl",
+            "-si",
+            "http://127.0.0.1:9/x",
+            "http://127.0.0.1:9/y",
+        ],
+    );
+
+    assert_eq!(
+        text(&run.stdout),
+        format!("{}{example}{}ok", answer("***"), answer("***"))
+    );
+    assert!(text(&run.stderr).contains("2 credential values"));
+}
+
 #[test]
 fn curl_masks_the_values_of_the_common_api_key_headers() {
     let names = [
