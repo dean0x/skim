@@ -671,7 +671,9 @@ fn counted_full_matches_do_not_displace_exact_fallback_files() {
             )
         })
         .collect();
-    let result = rank_counted_view(exact, &counted);
+    let (result, from_exact) = rank_counted_view(exact, &counted);
+    // The link-only file 15 has no place, so twelve exact files come first.
+    assert_eq!(from_exact, 12);
     assert_eq!(order(&result), (0..15).collect::<Vec<_>>());
     assert_eq!(
         result[12].score,

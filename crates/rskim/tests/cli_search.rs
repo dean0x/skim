@@ -3653,4 +3653,36 @@ fn a_file_with_only_an_ignored_word_gives_no_match() {
     let result = json_of(&run);
     assert_eq!(result["total_files"], 0);
     assert_eq!(result["total_lines"], 0);
+    assert_eq!(result["ignored_words"], serde_json::json!(["the"]));
+    let run = repo.search(&["the Cache Buffer"]);
+    assert_eq!(run.code, 1);
+    assert!(
+        run.stderr.contains("left out; ignored: the)"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_word_list_names_the_ignored_words_in_its_header_and_json() {
+    let repo = SearchRepo::new();
+    for path in ["a.rs", "b.rs", "c.rs"] {
+        repo.write(path, "// cache buffer\n");
+    }
+    repo.track_all();
+    let typed = "The cache of the BUFFER";
+    let run = repo.search(&[typed]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stdout
+            .contains("files: 3 hold all 2 words (ignored: The, of); 3 listed\n"),
+        "{}",
+        run.stdout
+    );
+    let result = json_of(&repo.search(&[typed, "--json"]));
+    assert_eq!(result["words"], serde_json::json!(["cache", "BUFFER"]));
+    assert_eq!(result["ignored_words"], serde_json::json!(["The", "of"]));
+    assert_eq!(result["case"], "insensitive");
+    assert_eq!(result["files_with_all_words"], 3);
+    assert_eq!(result["files"][0]["words_total"], 2);
 }

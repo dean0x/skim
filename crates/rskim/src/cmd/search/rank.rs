@@ -383,10 +383,11 @@ const ADDED_WORD_SCORE_DIVISOR: f64 = 1_000.0;
 
 /// Each group applies the same fallback independently. Exact inputs refer to
 /// counted indices, or to indices beyond the counted slice for link-only files.
+/// Returns the list, and how many of its first files come from the exact group.
 pub(super) fn rank_counted_view<'a>(
     exact: impl IntoIterator<Item = (usize, WordInput<'a>)>,
     counted: &[WordInput<'_>],
-) -> Vec<Ranked> {
+) -> (Vec<Ranked>, usize) {
     let (indices, inputs): (Vec<_>, Vec<_>) = exact.into_iter().unzip();
     let mut seen = vec![false; counted.len()];
     let mut result = Vec::new();
@@ -397,6 +398,7 @@ pub(super) fn rank_counted_view<'a>(
             result.push(Ranked { index, ..rank });
         }
     }
+    let from_exact = result.len();
     result.extend(
         rank_word_candidates(counted)
             .into_iter()
@@ -407,7 +409,7 @@ pub(super) fn rank_counted_view<'a>(
                 })
             }),
     );
-    result
+    (result, from_exact)
 }
 
 fn rank_word_candidates(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
