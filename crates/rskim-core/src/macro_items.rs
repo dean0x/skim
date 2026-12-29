@@ -763,13 +763,15 @@ mod tests {
         }
     }
 
-    /// Short tokens give the most parse steps for each byte, and some of these
-    /// have two readings, of which one stops at an error.
+    /// Short tokens give the most parse steps for each byte. A pattern in a
+    /// parameter list also has a second reading that ends in an error, while
+    /// the first one stays clean: that must not stop the parse.
     #[test]
     fn a_clean_dense_body_is_never_stopped() {
         let mut parser = Parser::new(Language::Rust).unwrap();
         for body in [
             "struct A;".repeat(3_000),
+            "fn f((b, c): (u8, u8), &d: &u8) {}".repeat(500),
             "a!();".repeat(4_000),
             ";".repeat(20_000),
             format!("fn f() {{ {} }}", "a<b;".repeat(4_000)),
