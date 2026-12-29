@@ -254,12 +254,8 @@ fn passed_view(
     let (result, knows_stderr) = if !is_nextest {
         let result = passed_libtest(&output.stdout, piped, has(&["-q", "--quiet"]))?;
         (result, only_cargo_steps(&output.stderr))
-    } else if piped {
-        (passed_nextest(&output.stdout)?, false)
-    } else if output.stdout.trim().is_empty() {
-        (passed_nextest(&output.stderr)?, true)
     } else {
-        return None;
+        (passed_nextest(&combined_text(output))?, true)
     };
     Some(CargoView {
         result: result.complete_if(true),
@@ -350,7 +346,7 @@ static RE_NEXTEST_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(?:─+|",
         r" *Nextest run ID \S+ with nextest profile: \S+|",
-        r" *Starting \d+ tests? across \d+ binar(?:y|ies)(?: \(.*\))?|",
+        r" *Starting \d+ tests? across \d+ (?:test )?binar(?:y|ies)(?: \(.*\))?|",
         r" *PASS \[ *[\d.]+s\] (?:\( *\d+/\d+\) )?\S.*)$",
     ))
     .expect("valid regex")

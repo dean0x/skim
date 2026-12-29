@@ -328,13 +328,12 @@ fn a_run_that_passes_without_skipped_tests_shows_the_shorter_text() {
     }
 }
 
-/// A warning of go on stderr is in the text of go. A summary hides it, so one line
-/// names it, and that line counts for the length of the summary.
+/// A warning of go on stderr is in the text of go. A summary does not have it, so it
+/// shows next to the summary, on stderr.
 #[cfg(unix)]
 #[test]
 fn a_run_that_passes_shows_or_names_the_warnings_of_go() {
     let warning = "go: warning: \"./x/...\" matched no packages\n";
-    let notice = "[skim] go: 1 warning not shown \u{2014} SKIM_PASSTHROUGH=1 for full output\n";
     let ok = |package: &str| format!("ok  \t{package}\t0.150s");
     let long = [ok(LONG_PACKAGE), ok(LONG_PACKAGE), ok(LONG_PACKAGE)];
     let long: Vec<&str> = long.iter().map(String::as_str).collect();
@@ -344,17 +343,17 @@ fn a_run_that_passes_shows_or_names_the_warnings_of_go() {
         (
             passed_package(LONG_PACKAGE, &passed, &long),
             "pass: 1 fail: 0 skip: 0 150ms\n".to_string(),
-            notice,
+            warning,
         ),
         (
             passed_package("ex.com/a", &skipped, &[&short]),
             "pass: 1 fail: 0 skip: 1 150ms\n".to_string(),
-            notice,
+            warning,
         ),
         (
             passed_package("ex.com/a", &passed, &[&short]),
-            format!("{short}\n{warning}"),
-            "",
+            format!("{short}\n"),
+            warning,
         ),
     ] {
         let run = run_fake_go(&["./..."], &events, "", warning, 0);
@@ -482,6 +481,10 @@ fn a_coverage_line_that_a_test_prints_is_not_the_coverage_of_go() {
         text += &format!("{ok}\n");
         verbose += &format!("--- PASS: TestAdd (0.00s)\n{}\n", lines.join("\n"));
     }
+    // Plain `go test -v` shows the printed lines.
+    let run = run_fake_go(&["-v", "./..."], &events, &verbose, "", 0);
+    assert_eq!(run.stdout, verbose.replace("\u{1b}]0;title\u{7}", ""));
+
     for args in [
         &["./..."][..],
         &["."],
@@ -489,10 +492,8 @@ fn a_coverage_line_that_a_test_prints_is_not_the_coverage_of_go() {
         &["-run", "TestAdd", "./a"],
         &["./a", "-run=TestAdd", "-count", "1"],
         &["-race", "./a", "-args", "x"],
-        &["-v", "./..."],
     ] {
-        let text = if args[0] == "-v" { &verbose } else { &text };
-        let run = run_fake_go(args, &events, text, "", 0);
+        let run = run_fake_go(args, &events, &text, "", 0);
         let counts = "pass: 6 fail: 0 skip: 0 ";
         assert!(run.stdout.starts_with(counts), "{args:?}: {}", run.stdout);
         assert_eq!(run.stdout.lines().count(), 1, "{args:?}: {}", run.stdout);
@@ -505,9 +506,13 @@ fn a_coverage_line_that_a_test_prints_is_not_the_coverage_of_go() {
         &[],
         &["PASS", printed, "ok  \tex.com/a\t0.150s"],
     );
-    for args in [&["."][..], &[], &["-cover=false"], &["-args", "-cover"]] {
+    let ok = "ok  \tex.com/a\t0.150s\n";
+    let run = run_fake_go(&["."], &one, "", "", 0);
+    assert_eq!(run.stdout, ok);
+    // Without a package argument, plain go shows what the test prints.
+    for args in [&[][..], &["-cover=false"], &["-args", "-cover"]] {
         let run = run_fake_go(args, &one, "", "", 0);
-        assert_eq!(run.stdout, "ok  \tex.com/a\t0.150s\n", "{args:?}");
+        assert_eq!(run.stdout, format!("{printed}\n{ok}"), "{args:?}");
     }
 }
 
@@ -537,10 +542,11 @@ fn a_run_of_the_folder_shows_the_coverage_that_go_prints() {
         &["-v", "-cover", "-golden", "x"],
     ] {
         let run = run_fake_go(args, &events, &verbose, "", 0);
+        // Plain go shows each line that the test prints.
         let expected = if args[0] == "-v" {
-            format!("pass: 1 fail: 0 skip: 0 150ms\nex.com/a\t{coverage}\n")
+            verbose.clone()
         } else {
-            format!("{coverage}\n{ok}\n")
+            format!("{other}\n{coverage}\n{other}\nteardown\n{ok}\n")
         };
         assert_eq!(run.stdout, expected, "{args:?}");
         assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
@@ -557,7 +563,8 @@ fn the_coverage_of_a_folder_shows_for_goflags_and_for_piped_text() {
     let events = passed_package("ex.com/a", &[("TestAdd", "pass")], &["PASS", coverage, ok]);
     let run = |go_flags| run_fake_go_with(go_flags, &[], &events, "", "", 0).stdout;
     assert_eq!(run("-count=1 -cover"), format!("{coverage}\n{ok}\n"));
-    assert_eq!(run("-count=1"), format!("{ok}\n"));
+    // Without coverage, a test printed the line, and plain go shows it.
+    assert_eq!(run("-count=1"), format!("{coverage}\n{ok}\n"));
 
     let home = tempfile::TempDir::new().unwrap();
     let passed: String = (0..9)

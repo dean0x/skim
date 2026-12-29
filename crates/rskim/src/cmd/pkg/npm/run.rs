@@ -203,7 +203,7 @@ fn parse_npm_output(
     match tool {
         ScriptTool::Vitest | ScriptTool::Jest => {
             let combined = super::combine_output(output);
-            let result = crate::cmd::test::vitest::parse_run(combined.as_ref());
+            let result = crate::cmd::test::vitest::parse_summary(combined.as_ref());
             // Both streams are one text here, so a proven view holds what stderr had.
             shown(result, own_text, source).map(|view| ScriptView {
                 knows_stderr: true,

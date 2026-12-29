@@ -74,14 +74,22 @@ static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-/// [`parse`] for the test runners: a run that passed is proven line by line, and a
-/// failed run by the failure context that shows below its summary.
-pub(crate) fn parse_run(raw: &str) -> ParseResult<TestResult> {
-    if let Some(result) = passed_text(raw) {
-        let note = "vitest: JSON parse failed, using regex";
-        return ParseResult::Degraded(result, vec![note.to_string()]);
+/// [`parse`] with the line by line proof of a run that passed. A view with no
+/// failure context, such as that of an npm script, has only this proof.
+pub(crate) fn parse_summary(raw: &str) -> ParseResult<TestResult> {
+    match passed_text(raw) {
+        Some(result) => {
+            let note = "vitest: JSON parse failed, using regex";
+            ParseResult::Degraded(result, vec![note.to_string()])
+        }
+        None => parse(raw),
     }
-    parse(raw).map(|result| {
+}
+
+/// [`parse_summary`] for the test runners: the failure context below the summary
+/// of a failed run is a proof too.
+fn parse_run(raw: &str) -> ParseResult<TestResult> {
+    parse_summary(raw).map(|result| {
         let proof = result.is_complete()
             || result.reports_failure()
                 && has_each_failure(&result.summary, &result.entries)

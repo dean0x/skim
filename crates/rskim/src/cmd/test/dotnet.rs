@@ -64,9 +64,11 @@ static RE_DOTNET_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-/// A compiler warning. A run that passed has no failure context that shows it.
-static RE_DOTNET_WARNING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r": warning [A-Z]+\d*: ").expect("valid regex"));
+/// A compiler warning, or a line that names a skipped test. A run that passed has no
+/// failure context that shows it.
+static RE_DOTNET_NEEDS_A_READER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m): warning [A-Z]+\d*: |\[SKIP\]\r?$|^\s*Skipped \S.*\[").expect("valid regex")
+});
 
 /// The start of a project: `Test run for /a/P1.dll (.NETCoreApp,Version=v8.0)`.
 static RE_DOTNET_PROJECT: LazyLock<Regex> =
@@ -271,18 +273,20 @@ fn parse(raw: &str, trx: &[String]) -> ParseResult<TestResult> {
     let files = try_parse_trx(raw, trx).filter(has_a_test);
     let console =
         try_parse_regex(&cleaned, projects.saturating_sub(without_test)).filter(has_a_test);
+    let proven = |files: TestResult| {
+        // `TreatNoTestsAsError` fails a run for a project without a test.
+        let complete = without_test == 0
+            && has_each_failure(&files.summary, &files.entries)
+            && text_adds_no_cause(&cleaned)
+            && (files.summary.fail > 0 || !RE_DOTNET_NEEDS_A_READER.is_match(&cleaned));
+        files.complete_if(complete)
+    };
     match (files, console) {
         // Tier 1: TRX XML. The console lines, when present, must agree.
         (Some(files), Some(console)) if same_counts(&files.summary, &console.summary) => {
-            // `TreatNoTestsAsError` fails a run for a project without a test.
-            let complete = without_test == 0
-                && has_each_failure(&files.summary, &files.entries)
-                && text_adds_no_cause(&cleaned)
-                && (files.summary.fail > 0
-                    || files.summary.skip == 0 && !RE_DOTNET_WARNING.is_match(&cleaned));
-            ParseResult::Full(files.complete_if(complete))
+            ParseResult::Full(proven(files))
         }
-        (Some(files), None) if trx.len() >= projects => ParseResult::Full(files),
+        (Some(files), None) if trx.len() >= projects => ParseResult::Full(proven(files)),
         // Tier 2: the summary lines on the console.
         (_, Some(console)) => ParseResult::Degraded(
             console,
@@ -729,6 +733,22 @@ mod tests {
             "Expected Full when trx content provided explicitly, got {}",
             result.tier_name()
         );
+    }
+
+    #[test]
+    fn a_passed_run_with_a_warning_or_a_named_skip_is_not_complete() {
+        let console = "Test run for /bin/MyProject.dll (.NETCoreApp,Version=v8.0)\nPassed! - Failed: 0, Passed: 3, Skipped: 0, Total: 3, Duration: 2s - MyProject.dll (net8.0)\n";
+        let warning = "/w/A.cs(3,9): warning CS0168: The variable 'x' is declared but never used\n";
+        let is_complete = |text: String| match parse(&text, &[TRX_PASS.to_string()]) {
+            ParseResult::Full(report) => report.is_complete(),
+            other => panic!("expected Full, got {}", other.tier_name()),
+        };
+
+        assert!(is_complete(console.to_string()));
+        assert!(!is_complete(format!("{warning}{console}")));
+        assert!(!is_complete(format!(
+            "  Skipped MyTests.TestOld [1 ms]\n{console}"
+        )));
     }
 
     // --- a run with more than one project ---

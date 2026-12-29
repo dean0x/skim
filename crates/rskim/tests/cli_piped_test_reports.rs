@@ -249,16 +249,13 @@ fn a_piped_npm_script_that_runs_tests_fails_with_its_report() {
 
 /// A count of warnings does not hide the counts of the tests.
 #[test]
-fn piped_pytest_text_with_warnings_has_a_summary() {
+fn piped_pytest_text_with_warnings_keeps_them() {
     let good = "tests/test_a.py .....                                [100%]\n\
                 ======================== 5 passed, 2 warnings in 0.10s ========================\n";
     let shown = pipe(PYTEST, good);
     assert_eq!(shown.code, Some(0));
-    assert!(
-        shown.stdout.starts_with("pass: 5 fail: 0"),
-        "{}",
-        shown.stdout
-    );
+    // A summary of a run that passed does not count its warnings.
+    assert_eq!(shown.stdout, good);
 
     let failing = fixture("pytest_fail.txt").replace("1 failed in", "1 failed, 2 warnings in");
     let shown = pipe(PYTEST, &failing);

@@ -111,14 +111,12 @@ pub(crate) fn run(
 
     let _ = result.emit_markers(&mut io::stderr().lock());
     let status = if result.is_passthrough() {
-        write_to_stdout(&cleaned)?
+        write_to_stdout(&crate::output::strip_ansi(&output.stdout))?
     } else {
         view.write()?
     };
-    // The text of a run that passed holds its stderr.
-    let stderr_follows = failed || !result.is_passthrough();
     if status == StdoutStatus::PipeClosed
-        || (stderr_follows && write_to_stderr(&output.stderr)? == StdoutStatus::PipeClosed)
+        || write_to_stderr(&output.stderr)? == StdoutStatus::PipeClosed
     {
         return Ok(pipe_closed_exit());
     }
@@ -280,6 +278,69 @@ static SECTION_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("valid regex")
 });
+
+// ============================================================================
+// Runs that passed
+// ============================================================================
+
+/// The other lines of a run that passed: the progress, the result of a passed test,
+/// and the start of the workers of pytest-xdist.
+static PASSED_PROGRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:(?:\S+\.py )?[.s]+\s*(?:\[ *\d+%\])?|",
+        r"\S+::[^\s\[]+(?:\[.*\])? PASSED\s*(?:\[ *\d+%\])?|",
+        r"\[gw\d+\] \[ *\d+%\] PASSED \S+|",
+        r"created: \d+/\d+ workers?|\d+ workers? \[\d+ items?\]|bringing up nodes\.\.\.)$",
+    ))
+    .expect("valid regex")
+});
+
+/// A skipped test with its reason, in verbose mode or in the short summary.
+static PASSED_SKIP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:SKIPPED \[\d+\] .+|\S+::.+ SKIPPED(?: \(.*\))?\s*(?:\[ *\d+%\])?)$")
+        .expect("valid regex")
+});
+
+/// The last line of a run with passed and skipped tests only.
+static PASSED_SUMMARY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^=*\s*\d+ (?:passed|skipped)(?:, \d+ skipped)? in [\d.]+s",
+        r"(?: \([^()]*\d:\d\d:\d\d\))?\s*=*$",
+    ))
+    .expect("valid regex")
+});
+
+/// The lines that the view of a passed run keeps, only if each other line has a
+/// known form. A warning, a printed text, an expected failure and a coverage table
+/// have other forms, so such a run stays as it is.
+fn passed_lines(output: &str) -> Option<Vec<String>> {
+    let mut kept = Vec::new();
+    let mut before_tests = false;
+    let mut in_short_summary = false;
+    for line in output.lines().map(str::trim) {
+        if let Some(header) = SECTION_HEADER_RE.captures(line) {
+            before_tests = &header[1] == "test session starts";
+            in_short_summary = &header[1] == "short test summary info";
+            if !before_tests && !in_short_summary {
+                return None;
+            }
+            continue;
+        }
+        let collected = before_tests && COLLECTED_RE.is_match(line);
+        let is_header_line = before_tests && (collected || SESSION_LINE_RE.is_match(line));
+        before_tests &= !collected;
+        if PASSED_SKIP_RE.is_match(line) && (in_short_summary || !line.starts_with("SKIPPED")) {
+            kept.push(format!(" {line}"));
+        } else if !(line.is_empty()
+            || is_header_line
+            || PASSED_PROGRESS_RE.is_match(line)
+            || PASSED_SUMMARY_RE.is_match(line))
+        {
+            return None;
+        }
+    }
+    Some(kept)
+}
 
 /// Parsed summary counts extracted from a pytest summary line.
 struct SummaryCounts {
@@ -580,11 +641,22 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
         duration_ms: counts.duration_ms,
     };
 
-    let mut known_lines = known_lines.into_iter();
-    let each_line_shows =
-        shared::context_shows_the_rest(output, |_| known_lines.next().unwrap_or(false));
-    let complete = each_line_shows && has_each_failure(&summary, &entries);
-    Some(TestResult::new(summary, entries).complete_if(complete))
+    let result = TestResult::new(summary, entries);
+    // A failed run shows its failure context. A run that passed has none, so each
+    // of its lines needs a known form.
+    let result = if result.summary.fail > 0 || source.child_failed() {
+        let mut known_lines = known_lines.into_iter();
+        let each_line_shows =
+            shared::context_shows_the_rest(output, |_| known_lines.next().unwrap_or(false));
+        let complete = each_line_shows && has_each_failure(&result.summary, &result.entries);
+        result.complete_if(complete)
+    } else {
+        match passed_lines(output) {
+            Some(kept) => result.with_lines(&kept.join("\n")).complete_if(true),
+            None => result,
+        }
+    };
+    Some(result)
 }
 
 /// Whether the header of a failure block (`TestA.test_x`, `ERROR at setup of
