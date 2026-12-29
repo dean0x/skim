@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The views of `eslint`, `ruff check` and `swiftlint` keep the message of each finding, with its place and its rule. Before, a view could leave the messages out.
+  This is true for `skim <command>` and for auto mode, where a `ruff check` text with findings now also gets a view.
+- For these three linters, the text of the tool shows if the view is not clearly shorter. A view has at most 3/4 of the characters of the text.
+  So a clean `skim ruff check` prints `All checks passed!`, the text of ruff.
+  With `--json`, the paths of ruff are as ruff prints them, not absolute.
+- `prettier` is not in the list of supported linters in the documentation now. `skim prettier` prints the text of prettier, which is as short as a view.
+
+### Fixed
+
+- If `ruff check` cannot parse a file, skim shows the text of ruff. Before, skim printed a JSON report.
+- The view of a passed `skim ruff check` hides source lines. Now a line on stderr says so.
+- `skim npm run lint` with eslint can give a view if the package has no name or no version.
+- The examples in the help of the linters (such as `skim black --help`) name the options `--check` and `-l`. Without them, `black`, `rustfmt` and `prettier` do not do the check that the example states.
+
 ## [3.18.2] - 2026-12-29
 
 A short view no longer hides the cause of a problem in a run that passed.

@@ -14,7 +14,7 @@ In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed
 |---|---|
 | Test runners | `cargo test`, `cargo nextest`, `pytest`, `vitest`, `jest`, `go test`, `playwright`, `cypress`, `dotnet test`, `swift test` |
 | Build tools | `cargo build`, `cargo check`, `cargo clippy`, `make`, `tsc`, `gradle`, `mvn` |
-| Linters | `eslint`, `ruff`, `mypy`, `golangci-lint`, `biome`, `oxlint`, `prettier`, `rustfmt`, `black`, `gofmt`, `dprint`, `rubocop`, `swiftlint` |
+| Linters | `eslint`, `ruff`, `mypy`, `golangci-lint`, `biome`, `oxlint`, `rustfmt`, `black`, `gofmt`, `dprint`, `rubocop`, `swiftlint` |
 | Package managers | `npm`, `pnpm`, `yarn`, `pip`, `cargo audit` |
 | Git | `git status`, `git log`, `git diff`, `git show` |
 | Files | `ls`, `tree`, `find`, `grep`, `rg` |
@@ -62,11 +62,16 @@ Some views of cloud, network and database tools:
 - `make -n` and `make -p` print their own output
 
 ## Lint Output Compression
-- `skim eslint`, `skim ruff`, `skim mypy`, `skim golangci-lint`, `skim prettier`, `skim rustfmt`, `skim biome`, `skim dprint`, `skim oxlint`, `skim black`, `skim gofmt`
+- `skim eslint`, `skim ruff`, `skim mypy`, `skim golangci-lint`, `skim rustfmt`, `skim biome`, `skim dprint`, `skim oxlint`, `skim black`, `skim gofmt`, `skim swiftlint`
 - Extracts errors and warnings with severity grouping
+- `skim eslint`, `skim ruff check` and `skim swiftlint` run the command without an added report format. Their view keeps the message, the place and the rule of each finding. A message that repeats in a file, or in many files, can show one time with all its places
+- The view of these three linters shows only if it is clearly shorter: at most 3/4 of the characters of the tool text, where a run of blanks counts as one. Else the text of the tool shows. `npm run` with `eslint` follows the same rule
+- If `ruff check` cannot parse a file, the text of `ruff` shows
+- If a message in the text of the tool has more than one line, that text shows, because no line then proves its file and its rule
+- If the view of `ruff check` hides source lines, a line on stderr says so, also for a run that passed
 - A clean run of `eslint` or `golangci-lint` 1 prints nothing, as the tool itself does. Use the exit code in scripts
 - A warning that a linter writes on stderr shows as it is, next to the view
-- `skim dprint` and `skim gofmt` print the text of the tool
+- `skim dprint` and `skim gofmt` print the text of the tool. `skim prettier` does the same, because that text is as short as a view. Only text on a pipe (`prettier --check src 2>&1 | skim prettier`) gets a view
 
 ## Package Manager Compression
 - `skim npm`, `skim pnpm`, `skim pip`, `skim cargo audit`

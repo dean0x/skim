@@ -621,7 +621,7 @@ impl fmt::Display for BuildResult {
 // ============================================================================
 
 /// Severity level for a lint issue
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) enum LintSeverity {
     Error,
     Warning,

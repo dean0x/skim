@@ -18,7 +18,8 @@ pub(crate) mod ruff;
 pub(crate) mod rustfmt;
 pub(crate) mod swiftlint;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
@@ -26,21 +27,80 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::execution::{
-    ExitSource, ToolRoute, adds_json_format, own_failure_text, parser_input,
+    ExitSource, Omission, ToolRoute, adds_json_format, own_failure_text, parser_input,
     raw_unless_view_is_proven, run_tool_inner,
 };
 use super::{RunContext, ToolRunConfig, extract_show_stats};
-use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure};
+use crate::output::canonical::{
+    LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure, RunView,
+};
 use crate::output::{ParseResult, compressed_output_hint, escape_text};
 use crate::runner::CommandOutput;
 
 /// The linters that print nothing when they find nothing. With JSON that skim added,
 /// their answer is a report without a finding.
-const SILENT_WHEN_CLEAN: &[&str] = &["eslint", "golangci-lint"];
+const SILENT_WHEN_CLEAN: &[&str] = &["golangci-lint"];
 
 /// The linters that say on stderr why a run without a finding failed. Their JSON
 /// report has only zeros then.
 const REASON_ON_STDERR: &[&str] = &["biome"];
+
+/// How a linter that runs as typed says that it found nothing.
+struct CleanText {
+    tool: &'static str,
+    text: &'static str,
+    /// The options that make such a run silent. Else an empty stdout proves nothing.
+    silent_with: &'static [&'static str],
+    /// The options that print another report, write it to a file or leave findings out of it.
+    other_reports: &'static [&'static str],
+}
+
+const CLEAN_TEXTS: &[CleanText] = &[
+    CleanText {
+        tool: "eslint",
+        text: "",
+        silent_with: &[],
+        other_reports: &["--format", "-f", "--output-file", "-o", "--init"],
+    },
+    CleanText {
+        tool: "ruff",
+        text: "All checks passed!",
+        silent_with: &["--quiet", "-q"],
+        other_reports: &[
+            "--output-format",
+            "--output-file",
+            "-o",
+            "--silent",
+            "-s",
+            "--diff",
+            "--fix-only",
+        ],
+    },
+    CleanText {
+        tool: "swiftlint",
+        text: "",
+        silent_with: &[],
+        other_reports: &["--reporter", "--output", "--fix", "--autocorrect"],
+    },
+];
+
+/// The report without a finding for a passed run of a linter in [`CLEAN_TEXTS`]. Only a
+/// reader of `--json` needs it, because the text of such a run is as short as a view.
+fn clean_report(
+    program: &str,
+    args: &[String],
+    output: &CommandOutput,
+    source: ExitSource,
+) -> Option<LintResult> {
+    let known = CLEAN_TEXTS.iter().find(|known| known.tool == program)?;
+    let stdout = output.stdout.trim();
+    let says_so =
+        stdout == known.text || stdout.is_empty() && super::user_has_flag(args, known.silent_with);
+    let clean = matches!(source, ExitSource::Process(Some(0)))
+        && says_so
+        && !super::user_has_flag(args, known.other_reports);
+    clean.then(|| group_report(program, vec![], true))
+}
 
 /// Run a linter through the shared pipeline. A lint result with no issues
 /// cannot explain a failed run, so the tool's diagnostics replace it.
@@ -51,7 +111,8 @@ const REASON_ON_STDERR: &[&str] = &["biome"];
 /// answer, so both get the summary line.
 ///
 /// Of a report with a summary and a list the shorter one shows. The line about more output
-/// counts for the one that hides something.
+/// counts for the one that hides something. A linter in [`CLEARLY_SHORTER`] gets this line
+/// also for a run that passed.
 ///
 /// Piped text gives exit code 1 if it shows a failed run. Only for biome does skim read that.
 fn run_linter(
@@ -89,6 +150,15 @@ fn run_linter_on(
             source.failed(|| program == "biome" && biome::piped_text_failed(&output.stdout));
         let may_be_silent = silent_when_clean && matches!(source, ExitSource::Process(Some(0)));
         let parsed = parse(&parser_input(output));
+        let parsed = if ctx.json_output {
+            match parsed {
+                ParseResult::Passthrough(text) => clean_report(program, args, output, source)
+                    .map_or(ParseResult::Passthrough(text), ParseResult::Full),
+                view => view,
+            }
+        } else {
+            text_unless_clearly_shorter(parsed, output)
+        };
         let clean = matches!(&parsed, ParseResult::Full(report) if report.is_proven_clean());
         let no_files = matches!(&parsed, ParseResult::Full(report) if report.checked_no_files());
         let gives_reason = may_give_reason && !output.stderr.trim().is_empty();
@@ -119,7 +189,10 @@ fn run_linter_on(
         // With these options the plain text of mypy has columns or source lines too.
         let shows_more = |arg: &String| arg == "--pretty" || arg.starts_with("--show-");
         // The data for `--json` has no text of the tool, and less than the list.
-        let mut hides_nothing = may_be_silent && clean && !ctx.json_output;
+        let mut omission = match may_be_silent && clean && !ctx.json_output {
+            true => Omission::Nothing,
+            false => Omission::Unproven,
+        };
         let shown = shown.map(|mut report| {
             let (list, whole) = report.list.take().unwrap_or_default();
             let whole = whole && !args.iter().any(shows_more);
@@ -127,10 +200,15 @@ fn run_linter_on(
             if list.is_empty() || list.len() + list_hint > report.as_ref().len() + hint {
                 return report;
             }
-            hides_nothing = whole && !ctx.json_output;
+            omission = match (ctx.json_output, whole) {
+                (true, _) => Omission::Unproven,
+                (false, true) => Omission::Nothing,
+                (false, false) if CLEARLY_SHORTER.contains(&program) => Omission::KnownLines,
+                (false, false) => Omission::Unproven,
+            };
             report.with_text(list)
         });
-        ((shown, hides_nothing), failed)
+        ((shown, omission), failed)
     };
     run_tool_inner(config, args, ctx, prepare_args, parse_run, route)
 }
@@ -261,16 +339,16 @@ fn print_help() {
     println!();
     println!("Examples:");
     println!("  skim biome check .        Run biome check");
-    println!("  skim black src/           Run black --check");
+    println!("  skim black --check src/   Run black --check");
     println!("  skim dprint check .       Run dprint check");
     println!("  skim eslint .             Run eslint");
-    println!("  skim gofmt ./...          Run gofmt -l");
+    println!("  skim gofmt -l .           Run gofmt -l");
     println!("  skim golangci-lint run ./...   Run golangci-lint");
     println!("  skim mypy src/            Run mypy");
     println!("  skim oxlint src/          Run oxlint");
-    println!("  skim prettier .           Run prettier --check");
+    println!("  skim prettier --check .   Run prettier --check");
     println!("  skim ruff check .         Run ruff check");
-    println!("  skim rustfmt src/         Run rustfmt --check");
+    println!("  skim rustfmt --check src/main.rs  Run rustfmt --check");
     println!("  eslint . 2>&1 | skim eslint  Pipe eslint output");
 }
 
@@ -290,7 +368,8 @@ const SHOWS_MESSAGES: &[&str] = &["golangci-lint", "mypy"];
 static RE_BIOME_RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:(?:lint|assist)/[\w/]+|suppressions/unused)$").unwrap());
 
-/// `eqeqeq`, `import/no-unresolved`, `@typescript-eslint/no-explicit-any`
+/// `eqeqeq`, `import/no-unresolved`, `@typescript-eslint/no-explicit-any`: a rule of ESLint
+/// or of a JavaScript plugin of oxlint.
 static RE_ESLINT_RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:@?[\w.-]+/)*[\w-]+$").unwrap());
 
@@ -302,12 +381,6 @@ static RE_OXLINT_CODE: LazyLock<Regex> =
 /// `Style/StringLiterals`, `RSpec/Rails/HttpStatus`
 static RE_RUBOCOP_COP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[A-Z]\w*/)+[A-Z]\w*$").unwrap());
-
-/// `F401`
-static RE_RUFF_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z]+\d+$").unwrap());
-
-/// `force_cast`
-static RE_SWIFTLINT_RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9_]+$").unwrap());
 
 /// Whether the rule of an issue tells what is wrong, so that the reader does not
 /// need the message. A rule of an unknown form does not.
@@ -323,18 +396,15 @@ fn rule_tells_the_finding(tool: &str, issue: &LintIssue) -> bool {
         "oxlint" if RE_OXLINT_CODE.is_match(rule) => true,
         // An error about a rule (`Definition for rule 'x' was not found.`) has the
         // name of that rule too, and only its message holds the name in quotes.
-        "eslint" | "oxlint" => {
+        "oxlint" => {
             RE_ESLINT_RULE.is_match(rule)
                 && !["'", "\""]
                     .iter()
                     .any(|quote| issue.message.contains(&format!("{quote}{rule}{quote}")))
         }
-        "prettier" | "rustfmt" => rule == "formatting",
+        "prettier" | "ruff" | "rustfmt" => rule == "formatting",
         // `Lint/Syntax` is a file that does not parse.
         "rubocop" => RE_RUBOCOP_COP.is_match(rule) && rule != "Lint/Syntax",
-        // `E902` and `E999` are a file that ruff can not read or parse.
-        "ruff" => rule == "formatting" || RE_RUFF_CODE.is_match(rule) && !rule.starts_with("E9"),
-        "swiftlint" => RE_SWIFTLINT_RULE.is_match(rule),
         _ => false,
     }
 }
@@ -360,8 +430,7 @@ pub(crate) fn group_report(tool: &str, issues: Vec<LintIssue>, reads_all: bool) 
 /// Whether an issue says that a file does not parse. Only its message tells the finding.
 fn is_parse_error(tool: &str, issue: &LintIssue) -> bool {
     let known = match (tool, issue.rule.as_str()) {
-        // The parser of ESLint proves that no other issue is without a rule.
-        ("eslint", UNKNOWN_RULE) | ("biome", "parse") => true,
+        ("biome", "parse") => true,
         ("biome", biome::FORMAT_CATEGORY) => issue.message == biome::FORMAT_ABORTED,
         _ => false,
     };
@@ -472,6 +541,169 @@ fn list_issues(tool: &str, issues: &[LintIssue], entries: &[&Value], column: &st
     }
     let lines: Vec<_> = lines.iter().map(|line| escape_text(line)).collect();
     lines.join("\n")
+}
+
+/// An issue with its column, or 0 if the tool gives none.
+pub(crate) struct Finding {
+    pub(crate) issue: LintIssue,
+    pub(crate) column: u64,
+}
+
+/// The report of a linter whose view has the message of each finding (eslint, ruff and
+/// swiftlint). It is complete if `reads_all` says that the parser knows each other part of
+/// the report, and if each finding has a file and a message.
+///
+/// The view has two forms, and the shorter one shows. Both have the file, the line, the
+/// column, the severity, the message and the rule of each finding. A text that is the same
+/// for some findings shows one time:
+///
+/// ```text
+/// eslint 3 errors, 0 warnings       eslint 3 errors, 0 warnings
+/// /w/a.js                           Unexpected var, use let or const instead [no-var]
+///  4:1 9:1 Unexpected var ...        /w/a.js:4:1 9:1
+/// /w/b.js                            /w/b.js:7:3
+///  7:3 Unexpected var ...
+/// ```
+///
+/// A finding has no severity if the first line tells it: all findings have the same one.
+pub(crate) fn report_of_findings(
+    tool: &str,
+    findings: Vec<Finding>,
+    reads_all: bool,
+) -> LintResult {
+    let explained = findings
+        .iter()
+        .all(|finding| !finding.issue.file.is_empty() && !finding.issue.message.trim().is_empty());
+    let lists = [findings_by_file(&findings), findings_by_text(&findings)];
+    let issues: Vec<_> = findings.into_iter().map(|finding| finding.issue).collect();
+    let found = !issues.is_empty();
+    let report = group_by_rule(tool, issues, true).complete_if(reads_all && explained);
+    let shorter = lists.into_iter().min_by_key(String::len);
+    let Some(list) = shorter.filter(|_| found) else {
+        return report;
+    };
+    let counts = report.as_ref().lines().next().unwrap_or_default();
+    let view = format!("{counts}\n{list}");
+    let mut report = report.with_text(view.clone());
+    report.list = Some((view, true));
+    report
+}
+
+/// The items of each key, in the order in which the keys come.
+fn grouped<K: Eq + Hash + Copy, T>(items: impl Iterator<Item = (K, T)>) -> Vec<(K, Vec<T>)> {
+    let mut places: HashMap<K, usize> = HashMap::new();
+    let mut groups: Vec<(K, Vec<T>)> = Vec::new();
+    for (key, item) in items {
+        let place = *places.entry(key).or_insert(groups.len());
+        match groups.get_mut(place) {
+            Some((_, group)) => group.push(item),
+            None => groups.push((key, vec![item])),
+        }
+    }
+    groups
+}
+
+/// The text of a finding without its place: its severity, message and rule.
+type FindingText<'a> = (Option<&'a LintSeverity>, &'a str, &'a str);
+
+fn finding_texts(findings: &[Finding]) -> impl Iterator<Item = (FindingText<'_>, &Finding)> {
+    let first = findings.first().map(|finding| &finding.issue.severity);
+    let mixed = findings
+        .iter()
+        .any(|finding| Some(&finding.issue.severity) != first);
+    findings.iter().map(move |finding| {
+        let issue = &finding.issue;
+        let severity = mixed.then_some(&issue.severity);
+        let text = (severity, issue.message.trim(), issue.rule.as_str());
+        (text, finding)
+    })
+}
+
+/// The lines of a text. The other lines of a message follow the first one.
+fn finding_lines((severity, message, rule): FindingText<'_>) -> String {
+    let mut lines = message.lines().map(escape_text);
+    let mut text = severity.map_or_else(String::new, |severity| format!("{severity}: "));
+    text += &lines.next().unwrap_or_default();
+    if rule != UNKNOWN_RULE {
+        text += &format!(" [{}]", escape_text(rule));
+    }
+    for line in lines {
+        text += &format!("\n  {line}");
+    }
+    text
+}
+
+/// `12:7`, `12`, or nothing for a finding about the whole file.
+fn place_of(finding: &Finding) -> Option<String> {
+    match (finding.issue.line, finding.column) {
+        (0, _) => None,
+        (line, 0) => Some(line.to_string()),
+        (line, column) => Some(format!("{line}:{column}")),
+    }
+}
+
+fn findings_by_file(findings: &[Finding]) -> String {
+    let texts = finding_texts(findings);
+    let files =
+        grouped(texts.map(|(text, finding)| (finding.issue.file.as_str(), (text, finding))));
+    let mut lines = Vec::new();
+    for (file, texts) in files {
+        lines.push(escape_text(file).to_string());
+        for (text, found) in grouped(texts.into_iter()) {
+            let mut words: Vec<_> = found.into_iter().filter_map(place_of).collect();
+            words.push(finding_lines(text));
+            lines.push(format!(" {}", words.join(" ")));
+        }
+    }
+    lines.join("\n")
+}
+
+fn findings_by_text(findings: &[Finding]) -> String {
+    let mut lines = Vec::new();
+    for (text, found) in grouped(finding_texts(findings)) {
+        lines.push(finding_lines(text));
+        let files = found
+            .iter()
+            .map(|finding| (finding.issue.file.as_str(), *finding));
+        for (file, found) in grouped(files) {
+            let places: Vec<_> = found.into_iter().filter_map(place_of).collect();
+            let colon = if places.is_empty() { "" } else { ":" };
+            lines.push(format!(" {}{colon}{}", escape_text(file), places.join(" ")));
+        }
+    }
+    lines.join("\n")
+}
+
+/// The linters whose view must be clearly shorter than the text of the tool. That text has
+/// the same facts in the form that the reader knows.
+const CLEARLY_SHORTER: &[&str] = &["eslint", "ruff", "swiftlint"];
+
+/// The text of the tool in place of a view with findings that is not clearly shorter: a
+/// view has at most three quarters of the characters. A run of blanks counts as one
+/// character, because a model reads the columns of a table at that price.
+pub(crate) fn text_unless_clearly_shorter(
+    parsed: ParseResult<LintResult>,
+    output: &CommandOutput,
+) -> ParseResult<LintResult> {
+    let (ParseResult::Full(view) | ParseResult::Degraded(view, _)) = &parsed else {
+        return parsed;
+    };
+    if !CLEARLY_SHORTER.contains(&view.tool.as_str()) || view.groups.is_empty() {
+        return parsed;
+    }
+    let size = |text: &str| {
+        let words = text.split_whitespace();
+        words.map(|word| word.chars().count() + 1).sum::<usize>()
+    };
+    let replaced = match view.stands_for_stderr() {
+        true => size(&output.stdout) + size(&output.stderr),
+        false => size(&output.stdout),
+    };
+    if size(view.as_ref()) * 4 <= replaced * 3 {
+        parsed
+    } else {
+        ParseResult::Passthrough(output.stdout.clone())
+    }
 }
 
 /// Whether an issue is an error. For most linters a warning is no cause of a
@@ -682,23 +914,20 @@ mod tests {
                 ],
             ),
             (
-                "eslint",
+                "oxlint",
                 &[
                     "eqeqeq",
                     "import/no-unresolved",
                     "@typescript-eslint/no-explicit-any",
                     "@next/next/no-img-element",
-                ],
-                &["Parsing error:"],
-            ),
-            (
-                "oxlint",
-                &[
-                    "eqeqeq",
                     "eslint(eqeqeq)",
                     "eslint-plugin-react-hooks(exhaustive-deps)",
                 ],
-                &["typescript(TS2322)", "eslint(eqeqeq): Expected ==="],
+                &[
+                    "typescript(TS2322)",
+                    "eslint(eqeqeq): Expected ===",
+                    "Parsing error:",
+                ],
             ),
             ("prettier", &["formatting"], &["other"]),
             ("rustfmt", &["formatting"], &["other"]),
@@ -707,12 +936,12 @@ mod tests {
                 &["Style/StringLiterals", "RSpec/Rails/HttpStatus"],
                 &["Lint/Syntax", "Syntax", "fatal"],
             ),
+            // `ruff format`. The view of `ruff check` has the messages.
             (
                 "ruff",
-                &["F401", "E501", "PLR0913", "formatting"],
-                &["invalid-syntax", "E902", "E999", "io-error"],
+                &["formatting"],
+                &["F401", "invalid-syntax", "E902", "E999", "io-error"],
             ),
-            ("swiftlint", &["force_cast"], &["Force Cast"]),
             ("a new linter", &[], &["F401", "formatting"]),
         ];
         for (tool, known, unknown) in cases {
@@ -760,6 +989,49 @@ mod tests {
                     let shown = message.trim().replace('\n', "\n    ");
                     let view = format!(" (unknown) (1 error):\n  a:1: {shown}");
                     assert!(result.as_ref().ends_with(&view), "{}", result.as_ref());
+                }
+            }
+        }
+    }
+
+    /// The view of these linters has each message, so the form of a rule proves nothing.
+    #[test]
+    fn a_view_of_findings_needs_the_file_and_the_message_of_each_finding() {
+        for tool in CLEARLY_SHORTER {
+            for rule in ["F401", "E902", "invalid-syntax", "Force Cast", UNKNOWN_RULE] {
+                for (file, message, tells) in [
+                    ("a", "m", true),
+                    ("a", "m\n\n\tn\n", true),
+                    ("a", "", false),
+                    ("a", " \n", false),
+                    ("", "m", false),
+                ] {
+                    let findings = |reads_all| {
+                        let issue = LintIssue {
+                            file: file.to_string(),
+                            line: 1,
+                            rule: rule.to_string(),
+                            message: message.to_string(),
+                            severity: LintSeverity::Error,
+                        };
+                        let finding = Finding { issue, column: 7 };
+                        report_of_findings(tool, vec![finding], reads_all)
+                    };
+                    let result = findings(true);
+                    assert_eq!(result.is_complete(), tells, "{tool}: {file:?} {message:?}");
+                    assert!(!findings(false).is_complete());
+                    if tells {
+                        let mut lines = message.trim().lines();
+                        let mut shown = lines.next().unwrap().to_string();
+                        if rule != UNKNOWN_RULE {
+                            shown += &format!(" [{rule}]");
+                        }
+                        for line in lines {
+                            shown += &format!("\n  {line}");
+                        }
+                        let view = format!("{tool} 1 errors, 0 warnings\na\n 1:7 {shown}");
+                        assert_eq!(result.as_ref(), view);
+                    }
                 }
             }
         }
@@ -830,8 +1102,10 @@ mod tests {
         let golangci = r#"{"Issues":[{"FromLinter":"errcheck","Text":"m","Pos":{"Filename":"a.go","Line":1}}],"Report":{"Linters":[]}}"#;
         let rubocop = r#"{"files":[{"path":"a.rb","offenses":[{"cop_name":"Style/A"}]}],"summary":{"offense_count":1}}"#;
         let ruff = r#"[{"code":"F401","message":"m","filename":"a.py","location":{"row":1}}]"#;
-        let swiftlint =
-            r#"[{"file":"a.swift","line":1,"rule_id":"force_cast","severity":"Error"}]"#;
+        let swiftlint = r#"[{"file":"a.swift","line":1,"rule_id":"force_cast","severity":"Error","reason":"m"}]"#;
+        let ruff_text = "a.py:1:8: F401 `os` imported but unused\nFound 1 error.\n";
+        let swiftlint_text = "a.swift:1:7: error: Force casts should be avoided (force_cast)\n\
+                              Done linting! Found 1 violation, 1 serious in 1 file.\n";
         let oxlint =
             r#"[{"filePath":"a.ts","messages":[{"ruleId":"eqeqeq","severity":2,"line":1}]}]"#;
         let mypy = r#"{"file":"a.py","line":1,"message":"m","hint":null,"code":"return","severity":"error"}"#;
@@ -840,24 +1114,15 @@ mod tests {
         let cases: &[(Parse, &str, &str, &str)] = &[
             // A finding without a rule that is no parse error.
             (eslint::parse_impl, eslint_json, "\"semi\"", "null"),
-            (
-                eslint::parse_impl,
-                eslint_json,
-                "\"m\"",
-                "\"Definition for rule 'semi' was not found.\"",
-            ),
-            (
-                eslint::parse_impl,
-                eslint_text,
-                "Missing semicolon",
-                "Definition for rule 'semi' was not found",
-            ),
+            (eslint::parse_impl, eslint_json, "\"m\"", "\"\""),
+            (eslint::parse_impl, eslint_text, "  error  ", "  fatal  "),
             (
                 eslint::parse_impl,
                 eslint_json,
                 "\"errorCount\":1",
                 "\"errorCount\":2",
             ),
+            (eslint::parse_impl, eslint_text, "semicolon", "semi\ncolon"),
             (
                 eslint::parse_impl,
                 eslint_json,
@@ -914,8 +1179,35 @@ mod tests {
                 "{\"errors\":[],\"files\"",
             ),
             (ruff::parse_check_impl, ruff, "[{", "[{\"error\":\"m\"},{"),
+            (ruff::parse_check_impl, ruff, "\"m\"", "\"\""),
+            (ruff::parse_check_impl, ruff_text, "Found 1", "Found 2"),
+            (
+                ruff::parse_check_impl,
+                ruff_text,
+                "\nFound",
+                "\nOops!\nFound",
+            ),
             (swiftlint::parse_impl, swiftlint, "\"rule_id\"", "\"error\""),
             (swiftlint::parse_impl, swiftlint, "Error", "Warning"),
+            (swiftlint::parse_impl, swiftlint, "\"m\"", "\"\""),
+            (
+                swiftlint::parse_impl,
+                swiftlint_text,
+                "\nDone",
+                "\nOops!\nDone",
+            ),
+            (
+                swiftlint::parse_impl,
+                swiftlint_text,
+                "1 violation,",
+                "2 violations,",
+            ),
+            (
+                swiftlint::parse_impl,
+                swiftlint_text,
+                " error:",
+                " warning:",
+            ),
             (oxlint::parse_impl, oxlint, "\"eqeqeq\"", "null"),
             (mypy::parse_impl, mypy, "{\"file\"", "Traceback:\n{\"file\""),
             (

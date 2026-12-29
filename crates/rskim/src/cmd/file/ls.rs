@@ -30,7 +30,7 @@ use crate::output::{ParseResult, elision_marker};
 use crate::runner::CommandOutput;
 
 use super::{MAX_DISPLAY_ENTRIES, MAX_INPUT_LINES};
-use super::{StdinRead, ToolRoute, run_tool_inner};
+use super::{Omission, StdinRead, ToolRoute, run_tool_inner};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
@@ -76,7 +76,12 @@ pub(crate) fn run(
             args,
             ctx,
             |_| {},
-            |output, source| ((parse_tree(output), false), source.failed(|| false)),
+            |output, source| {
+                (
+                    (parse_tree(output), Omission::Unproven),
+                    source.failed(|| false),
+                )
+            },
             ToolRoute::Query(StdinRead::IfReady.for_args(args).into()),
         ),
         _ => super::run_passthrough_tool(

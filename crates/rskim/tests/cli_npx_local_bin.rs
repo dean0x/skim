@@ -357,18 +357,18 @@ mod via_npx {
     }
 
     /// The prepared arguments follow the tool, in order: the handler's own
-    /// injection (`--format json`) sits where it always sat.
+    /// injection (`--format=json`) sits where it always sat.
     #[test]
     fn test_via_npx_keeps_the_prepared_argument_order() {
         let rig = Rig::new();
         rig.install_npx();
-        rig.install_local("eslint");
+        rig.install_local("oxlint");
 
-        let outcome = rig.run(&["eslint", "--via-npx", "src", "lib"]);
+        let outcome = rig.run(&["oxlint", "--via-npx", "src", "lib"]);
 
         assert_eq!(outcome.code, Some(0), "stderr={:?}", outcome.stderr);
         assert_eq!(
-            outcome.calls[0], "npx --no-install eslint --format json src lib",
+            outcome.calls[0], "npx --no-install oxlint src lib --format=json",
             "{:?}",
             outcome.calls
         );
@@ -605,7 +605,7 @@ mod via_npx {
         assert_eq!(outcome.code, Some(0), "stderr={:?}", outcome.stderr);
         assert_eq!(
             outcome.calls,
-            vec!["path-eslint --format json src --via-npx".to_string()],
+            vec!["path-eslint src --via-npx".to_string()],
             "no npx start, and the flag is the tool's own argument"
         );
     }
@@ -712,7 +712,6 @@ mod via_npx {
             let outcome = rig.run(&args);
             let tail = typed.strip_prefix(&format!("npx {tool} ")).unwrap();
             let expected = match tool {
-                "eslint" => format!("--format json {tail}"),
                 "biome" if !tail.starts_with("format ") => format!("{tail} --reporter=json"),
                 "oxlint" => format!("{tail} --format=json"),
                 _ => tail.to_owned(),
@@ -1168,12 +1167,19 @@ mod via_npx {
             json!("PostToolUse")
         );
         assert!(served.len() < raw.len(), "{served:?}");
-        for (file, line) in &spots {
+        for places in spots.chunks(3) {
+            let file = &places[0].0;
+            let places: Vec<_> = places.iter().map(|(_, line)| format!("{line}:5")).collect();
+            let places = format!("{file}:{}", places.join(" "));
             assert!(
-                served.contains(&format!("{file}:{line}")),
-                "the view must keep {file}:{line}: {served:?}"
+                served.contains(&places),
+                "the view must keep {places}: {served:?}"
             );
         }
+        assert!(
+            served.contains("'value' is assigned a value but never used"),
+            "{served:?}"
+        );
     }
 
     /// TP-9: a run started with `--via-npx` is recorded under the tool name, as

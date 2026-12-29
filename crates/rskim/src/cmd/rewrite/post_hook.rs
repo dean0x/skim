@@ -34,10 +34,12 @@ use super::hook::{
 use super::types::RewriteResult;
 use crate::cmd::execution::{ExitSource, raw_unless_view_is_proven};
 use crate::cmd::hooks::claude::{PostToolUseInput, format_post_response};
-use crate::cmd::lint::{biome, eslint, golangci, mypy, oxlint, rubocop, ruff, swiftlint};
+use crate::cmd::lint::{
+    biome, eslint, golangci, mypy, oxlint, rubocop, ruff, swiftlint, text_unless_clearly_shorter,
+};
 use crate::cmd::session::AgentKind;
 use crate::cmd::test::{cargo, pytest};
-use crate::output::canonical::RunView;
+use crate::output::canonical::{LintResult, RunView};
 use crate::output::fidelity::{FidelityDecision, decide_with_notice};
 use crate::output::{
     POST_VIEW_MARKER_PREFIXES, ParseResult, REWRITE_ORIGIN_ENV, lossy_view_marker,
@@ -301,14 +303,14 @@ fn parsed_view(tool: PostTool, label: &str, raw: &str) -> Option<(String, String
         PostTool::CargoTest => kept(cargo::parse_impl(&output, false)),
         // The hook sees only runs that passed.
         PostTool::Pytest => kept(pytest::parse(&output.stdout, ExitSource::Process(Some(0)))),
-        PostTool::Eslint => kept(eslint::parse_impl(&output)),
-        PostTool::RuffCheck => kept(ruff::parse_check_impl(&output)),
+        PostTool::Eslint => kept_lint(eslint::parse_impl(&output), &output),
+        PostTool::RuffCheck => kept_lint(ruff::parse_check_impl(&output), &output),
         PostTool::Mypy => kept(mypy::parse_impl(&output)),
         PostTool::Golangci => kept(golangci::parse_impl(&output)),
         PostTool::Rubocop => kept(rubocop::parse_impl(&output)),
         PostTool::Oxlint => kept(oxlint::parse_impl(&output)),
         PostTool::BiomeCheck => kept(biome::parse_check_impl(&output)),
-        PostTool::Swiftlint => kept(swiftlint::parse_impl(&output)),
+        PostTool::Swiftlint => kept_lint(swiftlint::parse_impl(&output), &output),
         PostTool::Cat => None,
     }?;
     let marker = post_parsed_view_marker(label, raw.len(), served.len());
@@ -321,6 +323,11 @@ fn kept<T: AsRef<str> + RunView>(parsed: ParseResult<T>) -> Option<String> {
     let proven = raw_unless_view_is_proven(parsed, false, String::new);
     matches!(proven, ParseResult::Full(_) | ParseResult::Degraded(..))
         .then(|| proven.content().to_owned())
+}
+
+/// [`kept`] for a linter whose view must be clearly shorter than the text of the tool.
+fn kept_lint(parsed: ParseResult<LintResult>, output: &CommandOutput) -> Option<String> {
+    kept(text_unless_clearly_shorter(parsed, output))
 }
 
 #[cfg(test)]
