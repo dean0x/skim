@@ -19,7 +19,8 @@ use regex::Regex;
 
 use super::{BuildParser, run_parsed_command};
 use crate::output::ParseResult;
-use crate::output::canonical::BuildResult;
+use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -81,6 +82,45 @@ static GRADLE_TASK_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^> Task :.+ (?:UP-TO-DATE|FROM-CACHE|SKIPPED)$").expect("valid regex")
 });
 
+/// The lines of a passed run that tell only its progress.
+static GRADLE_PROGRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:> Task :\S+(?: (?:UP-TO-DATE|FROM-CACHE|SKIPPED|NO-SOURCE))?|> Configure project .*|",
+        r"Starting a Gradle Daemon\b.*|Download(?:ing)? https?://\S+(?:, took .*)?|",
+        r"\d+ actionable tasks?: [0-9a-z, -]+)$",
+    ))
+    .expect("valid regex")
+});
+
+/// The view of a run that passed: the result, and each line that is no progress, up
+/// to the bound of [`lines_of_view`]. A line of a failure gives `None`.
+fn passed_run(text: &str) -> Option<BuildResult> {
+    let mut duration = None;
+    let mut passed = false;
+    let other = lines_of_view(text.lines(), |line| {
+        if let Some(time) = line.strip_prefix("BUILD SUCCESSFUL in ") {
+            passed = true;
+            duration = parse_gradle_duration(time);
+        } else if !GRADLE_PROGRESS_RE.is_match(line) {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    let failed = |line: &String| {
+        line.contains("FAILED") || line.starts_with("e: ") || line.contains(": error: ")
+    };
+    if !passed || other.iter().any(failed) {
+        return None;
+    }
+    let warnings = other
+        .iter()
+        .filter(|line| line.starts_with("w: ") || line.contains(": warning: "))
+        .count();
+    let result = BuildResult::new(true, warnings, 0, duration, vec![]);
+    let result = result.with_warnings(WarningChannel::Detail(other));
+    Some(result.complete_if(true))
+}
+
 // ============================================================================
 // Three-tier parser
 // ============================================================================
@@ -101,6 +141,12 @@ fn parse_gradle(output: &CommandOutput) -> ParseResult<BuildResult> {
     //  for piped input that contains these patterns.)
     // NOTE: We don't check args here since we're parsing output; the verbose
     // bypass is handled at the run() call site by the rewrite rule.
+
+    if output.exit_code == Some(0)
+        && let Some(result) = passed_run(&combined)
+    {
+        return ParseResult::Full(result);
+    }
 
     // Tier 1: Diagnostics
     if let Some(result) = try_tier1_diagnostics(&combined, output.exit_code) {

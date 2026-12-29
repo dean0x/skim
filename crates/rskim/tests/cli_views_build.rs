@@ -845,6 +845,68 @@ fn a_passed_oxlint_and_biome_text_is_one_line() {
     }
 }
 
+const GRADLE_PASSED: &str = "Starting a Gradle Daemon (subsequent builds will be faster)\n\
+> Task :compileJava\n> Task :processResources NO-SOURCE\n> Task :classes UP-TO-DATE\n\
+> Task :jar\n> Task :assemble\n> Task :build\n\nBUILD SUCCESSFUL in 2s\n2 actionable tasks: 1 executed, 1 up-to-date\n";
+
+const MAVEN_PASSED: &str = "[INFO] Scanning for projects...\n[INFO] \n\
+[INFO] -----------------------< com.example:demo >------------------------\n\
+[INFO] Building demo 1.0-SNAPSHOT\n[INFO]   from pom.xml\n\
+[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] \n\
+[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ demo ---\n\
+[INFO] Changes detected - recompiling the module! :source\n\
+[INFO] Compiling 5 source files with javac [debug target 17] to target/classes\n[INFO] \n\
+[INFO] --- maven-surefire-plugin:3.1.2:test (default-test) @ demo ---\n\
+[INFO] -------------------------------------------------------\n[INFO]  T E S T S\n\
+[INFO] -------------------------------------------------------\n[INFO] Running com.example.AppTest\n\
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.05 s -- in com.example.AppTest\n\
+[INFO] \n[INFO] Results:\n[INFO] \n[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\n[INFO] \n\
+[INFO] ------------------------------------------------------------------------\n[INFO] BUILD SUCCESS\n\
+[INFO] ------------------------------------------------------------------------\n[INFO] Total time:  2.345 s\n\
+[INFO] Finished at: 2026-01-01T00:00:00Z\n\
+[INFO] ------------------------------------------------------------------------\n";
+
+#[test]
+fn a_passed_gradle_build_is_one_line() {
+    let run = skim_with_stub("gradle", GRADLE_PASSED, "", &["gradle", "build"]);
+
+    assert_view(&run, "OK warnings: 0 errors: 0\n");
+}
+
+#[test]
+fn a_passed_maven_build_is_short() {
+    let run = skim_with_stub("mvn", MAVEN_PASSED, "", &["mvn", "test"]);
+
+    assert_view(
+        &run,
+        "OK warnings: 0 errors: 0 2,345ms\n Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\n",
+    );
+}
+
+#[test]
+fn a_warning_of_a_passed_jvm_build_stays() {
+    for (tool, passed, warning) in [
+        ("gradle", GRADLE_PASSED, format!("w: {CAUSE}")),
+        ("mvn", MAVEN_PASSED, format!("[WARNING] {CAUSE}")),
+    ] {
+        let few = format!("{warning}\n{passed}");
+        let many = format!("{}{passed}", format!("{warning}\n").repeat(11));
+
+        let few_run = skim_with_stub(tool, &few, "", &[tool, "build"]);
+        let many_run = skim_with_stub(tool, &many, "", &[tool, "build"]);
+
+        let view = text(&few_run.stdout);
+        assert!(view.contains("OK warnings: 1"), "{}", both(&few_run));
+        assert!(view.contains(CAUSE), "{}", both(&few_run));
+        assert_eq!(
+            text(&many_run.stdout).matches(CAUSE).count(),
+            11,
+            "{}",
+            both(&many_run)
+        );
+    }
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================
@@ -855,21 +917,27 @@ fn a_passed_run_without_a_proof_gives_the_text_of_the_tool() {
         (
             "mvn",
             &["mvn", "dependency:tree"],
+            // More lines without a known form than a view keeps.
             format!(
-                "[INFO] --- dependency:3.6.0:tree (default-cli) @ demo ---\n[INFO] com.example:demo:jar:1.0\n[INFO] \\- {CAUSE}:jar:2.0:compile\n[INFO] BUILD SUCCESS\n"
+                "[INFO] --- dependency:3.6.0:tree (default-cli) @ demo ---\n[INFO] com.example:demo:jar:1.0\n{}[INFO] \\- {CAUSE}:jar:2.0:compile\n[INFO] BUILD SUCCESS\n",
+                "[INFO] +- org.example:part:jar:1.0:compile\n".repeat(10)
             ),
         ),
         (
             "gradle",
             &["gradle", "dependencies"],
             format!(
-                "> Task :dependencies\n\nruntimeClasspath\n\\--- {CAUSE}:2.0\n\nBUILD SUCCESSFUL in 1s\n"
+                "> Task :dependencies\n\nruntimeClasspath\n{}\\--- {CAUSE}:2.0\n\nBUILD SUCCESSFUL in 1s\n",
+                "+--- org.example:part:1.0\n".repeat(10)
             ),
         ),
         (
             "gradle",
             &["gradle", "run"],
-            format!("> Task :run\n{CAUSE}\n\nBUILD SUCCESSFUL in 1s\n"),
+            format!(
+                "> Task :run\n{}{CAUSE}\n\nBUILD SUCCESSFUL in 1s\n",
+                "a line of the program\n".repeat(10)
+            ),
         ),
         (
             "npm",
