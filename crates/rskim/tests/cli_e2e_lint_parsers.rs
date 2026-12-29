@@ -345,14 +345,16 @@ fn test_black_tier1_check_fail_keeps_its_text() {
 }
 
 #[test]
-fn test_black_tier1_check_pass_keeps_its_text() {
+fn test_black_tier1_check_pass() {
     let fixture = include_str!("fixtures/cmd/lint/black_check_pass.txt");
     skim_cmd()
         .args(["black"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::eq(fixture));
+        .stdout(predicate::str::contains(" OK"))
+        // The first line of the fixture has no known form, so it stays.
+        .stdout(predicate::str::contains("// Generated from black"));
 }
 
 #[test]

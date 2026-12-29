@@ -805,6 +805,27 @@ fn the_warnings_and_other_lines_of_a_passed_swiftlint_run_stay() {
     assert_eq!(text(&run.stderr), "");
 }
 
+const BLACK_UNCHANGED: &str = "All done! ✨ 🍰 ✨\n3 files would be left unchanged.\n";
+
+#[test]
+fn a_passed_black_check_is_one_line() {
+    let run = skim_with_stub("black", "", BLACK_UNCHANGED, &["black", "--check", "."]);
+
+    assert_view(&run, "black OK 0 issues\n");
+}
+
+#[test]
+fn a_warning_of_a_passed_black_check_stays() {
+    let few = format!("warning: {CAUSE}\n{BLACK_UNCHANGED}");
+    let many = format!("{}{BLACK_UNCHANGED}", format!("{CAUSE}\n").repeat(11));
+
+    let few_run = skim_with_stub("black", "", &few, &["black", "--check", "."]);
+    let many_run = skim_with_stub("black", "", &many, &["black", "--check", "."]);
+
+    assert!(both(&few_run).contains(CAUSE), "{}", both(&few_run));
+    assert_raw(&many_run, "", &many);
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================
