@@ -622,6 +622,42 @@ fn a_word_definition_pointer_quotes_the_path_and_escapes_the_name() {
 }
 
 #[test]
+fn the_added_definition_line_is_escaped_and_holds_no_body_text() {
+    let repo = SearchRepo::new();
+    let path = "src/bad\n\u{202e}.js";
+    let name = "Alpha_\u{202e}\u{7f}";
+    // The winner takes `gamma` from its comment. The other definition takes it
+    // from its body, on a line that the two listed lines leave out.
+    repo.write(
+        path,
+        format!(
+            "// alpha beta gamma\nfunction alpha_beta() {{}}\n\
+             function {name}() {{\n  const gamma = \"body-text-marker\";\n}}\n"
+        ),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["alpha beta gamma"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.lines()
+            .contains(&r#"def "src/bad\n\342\200\256.js":3-5: Alpha_\u{202e}\x7F"#),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains(['\u{202e}', '\u{7f}']));
+    assert!(!run.stdout.contains("body-text-marker"), "{}", run.stdout);
+
+    let json_run = repo.search(&["alpha beta gamma", "--json"]);
+    assert!(!json_run.stdout.contains("body-text-marker"));
+    let value = json_of(&json_run);
+    let files = value["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["path"], path);
+    assert_eq!(files[0]["added_definition"]["name"], name);
+}
+
+#[test]
 fn markdown_search_omits_section_names_for_shared_heading_rows() {
     let repo = SearchRepo::new();
     repo.write("valid.md", "# Control\n\nneedle\n");

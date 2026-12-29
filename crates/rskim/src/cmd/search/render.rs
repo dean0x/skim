@@ -11,7 +11,7 @@
 //!   one section per role in tier order, an `other:` line for the roles the
 //!   default view only counts, notes, and the `total:` line.
 //! - The **word view** (several plain words): a `files:` line, then per file
-//!   the word counts and the best matched lines, with the best declaration first.
+//!   the word counts, the pointers to its definitions and the best matched lines.
 //!
 //! # Escapes
 //!
@@ -49,7 +49,7 @@ use super::rank::{
     WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_counted_view, rank_labelled,
     rank_word_view,
 };
-use super::roles::{BestDeclaration, CalledName, Role, Unlabelled, WordDeclaration};
+use super::roles::{BestDeclaration, CalledName, Role, Unlabelled, WordDeclaration, shown_places};
 use super::scan::{
     CapsHit, DefBody, DefText, DefinitionSite, FileScan, Limits, Record, ScanOutput,
     best_word_lines,
@@ -972,6 +972,16 @@ fn word_definition_is_shown(best: &BestDeclaration, record: &Record) -> bool {
             == Some(name.as_str())
 }
 
+/// Text prints a pointer to a definition that no listed line shows, or that has
+/// comment evidence which a listed line does not carry.
+fn pointer_adds(definition: &BestDeclaration, listed: &[&Record]) -> bool {
+    definition.doc_limited
+        || !definition.doc_words.is_empty()
+        || !listed
+            .iter()
+            .any(|r| word_definition_is_shown(definition, r))
+}
+
 /// A name-only pointer from the first listed caller to an already parsed site.
 struct CalledDefinition<'a> {
     site: &'a WordDeclaration,
@@ -1005,9 +1015,8 @@ fn base_links(counted: bool, file: &FileScan) -> (&[CalledName], &[WordDeclarati
 
 /// The page shows `site` of `file`: as a pointer, or as a line with the name.
 fn page_shows(file: &FileScan, site: &WordDeclaration) -> bool {
-    [&file.best_name, &file.best_declaration]
-        .into_iter()
-        .flatten()
+    shown_places(file.best_declaration.as_ref(), file.best_name.as_ref())
+        .chain(&file.added_place)
         .any(|best| best.site == *site)
         || best_word_lines(file)
             .iter()
@@ -1930,11 +1939,8 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
                 ));
             }
         }
-        if let Some(definition) = &file.best_declaration
-            && (definition.doc_limited
-                || !definition.doc_words.is_empty()
-                || !best.iter().any(|r| word_definition_is_shown(definition, r)))
-        {
+        let definitions = file.best_declaration.iter().chain(&file.added_place);
+        for definition in definitions.filter(|d| pointer_adds(d, &best)) {
             out.push_line(&word_pointer(&path, definition));
         }
         shortfall.add(
@@ -2077,6 +2083,18 @@ fn word_site_json(site: &WordDeclaration) -> Value {
     json!({ "name": site.name, "line": site.line, "first_line": site.first_line, "end_line": site.end_line })
 }
 
+/// A site with the comment evidence of its definition.
+fn declaration_json(definition: &BestDeclaration) -> Value {
+    let mut site = word_site_json(&definition.site);
+    if !definition.doc_words.is_empty() {
+        site["doc_words"] = json!(definition.doc_words);
+    }
+    if definition.doc_limited {
+        site["doc_limited"] = json!(true);
+    }
+    site
+}
+
 fn file_json<'a>(
     report: &Report<'_>,
     file: &'a FileScan,
@@ -2104,14 +2122,10 @@ fn file_json<'a>(
     if view == View::Words {
         map.insert("word_counts".to_owned(), json!(file.word_lines));
         if let Some(best) = &file.best_declaration {
-            let mut definition = word_site_json(&best.site);
-            if !best.doc_words.is_empty() {
-                definition["doc_words"] = json!(best.doc_words);
-            }
-            if best.doc_limited {
-                definition["doc_limited"] = json!(true);
-            }
-            map.insert("definition".to_owned(), definition);
+            map.insert("definition".to_owned(), declaration_json(best));
+        }
+        if let Some(place) = &file.added_place {
+            map.insert("added_definition".to_owned(), declaration_json(place));
         }
     }
     if view == View::Words

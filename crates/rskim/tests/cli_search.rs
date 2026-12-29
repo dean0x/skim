@@ -3709,3 +3709,74 @@ fn a_stronger_new_rival_does_not_change_a_body_that_just_fits_its_budget() {
     );
     assert_eq!(run.stdout, wide.stdout);
 }
+
+#[test]
+fn a_word_query_adds_one_definition_whose_second_word_is_in_its_body() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "// fetch data lock\nfn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["fetch data lock"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains(
+            "\ndef a.rs:2-2: fetch_data, doc: lock\n\
+             def a.rs:3-5: fetch_all\n\
+             a.rs:2: [fetch_data] fn fetch_data() {}\n"
+        ),
+        "{}",
+        run.stdout
+    );
+    let value = json_of(&repo.search(&["fetch data lock", "--json"]));
+    assert_eq!(value["files"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        value["files"][0]["added_definition"],
+        serde_json::json!({"name":"fetch_all", "line":3, "first_line":3, "end_line":5})
+    );
+    // A body search has the word rule without an added place.
+    let body = repo.search(&["fetch data lock", "--def", "--tokens", "5000"]);
+    assert_eq!(body.code, 0, "{}", body.stderr);
+    assert!(
+        !body.lines().contains(&"def a.rs:3-5: fetch_all"),
+        "{}",
+        body.stdout
+    );
+}
+
+#[test]
+fn a_word_query_adds_no_third_definition_to_a_file_that_shows_two() {
+    let repo = SearchRepo::new();
+    let rival = "fn fetch_all() {\n    let data = 1;\n    let lock = 2;\n}\n";
+    // `fetch_data_lock` has the most words in its name. With its comment,
+    // `fetch` has the most words.
+    repo.write(
+        "two.rs",
+        format!("fn fetch_data_lock() {{}}\n// data lock cache\nfn fetch() {{}}\n{rival}"),
+    );
+    repo.write(
+        "one.rs",
+        format!("fn fetch_data_lock() {{}}\n{rival}// data cache\n"),
+    );
+    repo.track_all();
+    let query = "fetch data lock cache";
+
+    let value = json_of(&repo.search(&[query, "--json"]));
+    let files = value["files"].as_array().unwrap();
+    let file = |path: &str| files.iter().find(|file| file["path"] == path).unwrap();
+    let two = file("two.rs");
+    assert_eq!(two["definition"]["name"], "fetch");
+    assert_eq!(two["name_match"]["name"], "fetch_data_lock");
+    assert!(two.get("added_definition").is_none(), "{two}");
+    assert_eq!(file("one.rs")["added_definition"]["name"], "fetch_all");
+
+    let run = repo.search(&[query]);
+    assert!(
+        run.lines().contains(&"def one.rs:2-5: fetch_all"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("def two.rs:4-7"), "{}", run.stdout);
+}

@@ -3324,3 +3324,123 @@ fn a_called_pointer_goes_when_the_page_shows_that_definition_of_an_added_file() 
     );
     assert!(!output.contains("the_hook, called from"), "{output}");
 }
+
+// ============================================================================
+// The added place of the word view
+// ============================================================================
+
+/// One winner, with `lock` from its comment, and a rival whose second word is
+/// only in its body. No listed line shows the rival.
+const RIVAL_SOURCE: &str = "// fetch data lock\n\
+    fn fetch_data() {}\n\
+    fn fetch_all() {\n    let data = 1;\n}\n";
+
+#[test]
+fn the_added_place_is_one_more_line_and_one_more_json_field() {
+    let (query, mut scan) =
+        scan_fixture(RIVAL_SOURCE, &["fetch data lock"], DefinitionMode::Ordinary);
+    let with_text = text(&query, &scan);
+    let mut with_json = json_of(&query, &scan, Layout::default());
+    scan.files[0].added_place = None;
+    let without_text = text(&query, &scan);
+    let without_json = json_of(&query, &scan, Layout::default());
+
+    assert!(
+        with_text.contains(
+            "\ndef a.rs:2-2: fetch_data, doc: lock\n\
+             def a.rs:3-5: fetch_all\n\
+             a.rs:2: [fetch_data] fn fetch_data() {}\n\
+             a.rs:1: [top] // fetch data lock\n"
+        ),
+        "{with_text}"
+    );
+    assert_eq!(
+        with_text.replacen("def a.rs:3-5: fetch_all\n", "", 1),
+        without_text
+    );
+    let field = with_json["files"][0]
+        .as_object_mut()
+        .expect("a file object")
+        .remove("added_definition");
+    assert_eq!(
+        field,
+        Some(json!({"name":"fetch_all", "line":3, "first_line":3, "end_line":5}))
+    );
+    assert_eq!(with_json, without_json);
+}
+
+#[test]
+fn a_listed_line_that_shows_the_added_place_replaces_its_text_line_only() {
+    let (query, mut scan) = scan_fixture(
+        "fn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n",
+        &["fetch data"],
+        DefinitionMode::Ordinary,
+    );
+    let with_text = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+    scan.files[0].added_place = None;
+
+    assert_eq!(with_text, text(&query, &scan));
+    assert!(!with_text.contains("\ndef "), "{with_text}");
+    assert_eq!(value["files"][0]["added_definition"]["name"], "fetch_all");
+}
+
+#[test]
+fn an_added_place_with_comment_words_prints_them_beside_a_listed_name_line() {
+    let (query, scan) = scan_fixture(
+        "fn fetch_data_cache() {}\n// lock\nfn fetch_all() { let data = 1;\n}\n",
+        &["fetch data cache lock"],
+        DefinitionMode::Ordinary,
+    );
+
+    let output = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+
+    assert!(
+        output.contains("\ndef a.rs:3-4: fetch_all, doc: lock\na.rs:1: "),
+        "{output}"
+    );
+    assert!(output.contains("\na.rs:3: [fetch_all] "), "{output}");
+    assert_eq!(
+        value["files"][0]["added_definition"]["doc_words"],
+        json!(["lock"])
+    );
+}
+
+#[test]
+fn a_called_definition_that_is_the_added_place_shows_under_its_file_only() {
+    // The caller holds the typed case, so the rival's file is one that the
+    // counted word rule added.
+    let (query, scan) = scan_tree(
+        &[
+            (
+                "a.rs",
+                "// Fetch the Data\nfn run() {\n    fetch_all();\n}\n",
+            ),
+            (
+                "b.rs",
+                "// fetch data\nfn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n",
+            ),
+        ],
+        &["Fetch the Data"],
+        DefinitionMode::Ordinary,
+    );
+
+    let output = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("def b.rs:3-5: fetch_all"))
+            .collect::<Vec<_>>(),
+        ["def b.rs:3-5: fetch_all"],
+        "{output}"
+    );
+    assert!(!output.contains("called: "), "{output}");
+    assert!(
+        value
+            .get("called_definitions")
+            .is_none_or(|sites| sites == &json!([]))
+    );
+}
