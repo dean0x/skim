@@ -1295,6 +1295,9 @@ impl Labels {
                 && !node
                     .child_by_field_name("name")
                     .is_some_and(|child| passes_through(node, child))
+                // `is_callee` walks to the parents. The name test is much
+                // cheaper and rejects most names, so it goes first.
+                && source.get(node.byte_range()).is_some_and(&test)
                 && is_callee(node, *lang)
             {
                 record(node.byte_range(), node.start_position().row);
