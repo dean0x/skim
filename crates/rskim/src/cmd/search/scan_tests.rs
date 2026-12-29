@@ -3539,3 +3539,56 @@ fn files_of_the_first_pages_have_lines_past_the_stored_line_cap() {
             .contains("per-file parse cap")
     );
 }
+
+#[test]
+fn the_flag_i_gives_no_extra_place_and_no_new_order() {
+    use super::super::args::{SearchAction, parse_flags};
+
+    let tree = Tree::new();
+    tree.write(
+        "a.rs",
+        "// fetch data lock\nfn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n\
+         fn run() {\n    fetch(data);\n}\n",
+    );
+    tree.write("z.rs", "// fetch\n");
+    let scanned = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let SearchAction::Query(flags) = parse_flags(&args).unwrap() else {
+            panic!("expected a query");
+        };
+        let query = super::super::build_query(&flags).unwrap().0;
+        scan(&tree, &query, Limits::default(), 0)
+    };
+
+    let counted = scanned(&["fetch data lock"]);
+    assert!(!new_ten(&counted).is_empty());
+    assert!(file(&counted, "a.rs").extra_place.is_some());
+
+    let plain = scanned(&["-i", "fetch data lock"]);
+    assert!(new_ten(&plain).is_empty());
+    for found in &plain.files {
+        assert!(found.extra_place.is_none(), "{found:?}");
+        assert!(!found.reserved_parse, "{found:?}");
+    }
+}
+
+#[test]
+fn the_new_order_takes_no_file_of_today_from_a_short_list() {
+    let tree = Tree::new();
+    tree.write("full.rs", "// xfetch xdata\n");
+    tree.write("part.rs", "// fetch\n");
+    let rest: Vec<String> = (1..=14).map(|i| format!("w{i:02}")).collect();
+    let many = format!("Fetch fetch data {}", rest.join(" "));
+    for (phrase, marked) in [
+        (many.as_str(), &["part.rs"][..]),
+        ("the fetch", &["part.rs"][..]),
+        ("data zzz", &[][..]),
+    ] {
+        let query = default_query(phrase);
+        let today = scan(&tree, &query, without_new_order(Limits::default()), 0);
+        let out = scan(&tree, &query, Limits::default(), 0);
+        assert_eq!(new_ten(&out), marked, "{phrase}");
+        assert_eq!(today_order(&out), today_order(&today), "{phrase}");
+        assert!(!today_order(&out).is_empty(), "{phrase}");
+    }
+}

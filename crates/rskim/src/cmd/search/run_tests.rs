@@ -437,3 +437,86 @@ fn a_list_that_leaves_one_counted_word_ranks_more_than_five_files() {
         ["e.rs", "d.rs", "c.rs", "b.rs", "a.rs", "g.md", "f_test.rs"]
     );
 }
+
+// ============================================================================
+// The mixed list
+// ============================================================================
+
+/// The JSON answer of a search of `args` in a folder that holds `files`.
+fn json_answer(files: &[(&str, &str)], args: &[&str]) -> serde_json::Value {
+    let (_dir, root, _) = sandbox();
+    for (path, source) in files {
+        std::fs::write(root.join(path), source).unwrap();
+    }
+    let args: Vec<&str> = args.iter().copied().chain(["--json"]).collect();
+    let rendered = super::search(&flags(&args), &root, std::time::Instant::now())
+        .unwrap()
+        .rendered;
+    serde_json::from_str(&rendered.stdout).unwrap()
+}
+
+fn listed(answer: &serde_json::Value) -> Vec<&str> {
+    answer["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_list_with_the_flag_i_keeps_its_order_and_gets_no_extra_place_and_no_new_order() {
+    let files = [
+        (
+            "a.rs",
+            "// fetch data lock\nfn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n\
+             fn run() {\n    fetch(data);\n}\n",
+        ),
+        ("b.rs", "// xfetch xdata xlock\n"),
+        ("c.rs", "// xfetch xdata xlock\n"),
+        ("z.rs", "// fetch\n// fetch\n// fetch\n"),
+    ];
+    let counted = json_answer(&files, &["fetch data lock"]);
+    assert_eq!(listed(&counted), ["a.rs", "b.rs", "z.rs", "c.rs"]);
+    assert!(counted["files"][0].get("extra_definition").is_some());
+
+    let plain = json_answer(&files, &["-i", "fetch data lock"]);
+    assert_eq!(listed(&plain), ["a.rs", "b.rs", "c.rs"]);
+    assert!(plain["files"][0].get("extra_definition").is_none());
+}
+
+#[test]
+fn a_short_list_keeps_each_file_of_today_and_gets_scores_that_fall_by_one() {
+    let rest: Vec<String> = (1..=14).map(|i| format!("w{i:02}")).collect();
+    let many = format!("Fetch fetch data {}", rest.join(" "));
+    let files = [
+        ("full.rs", "// xfetch xdata\n"),
+        ("more.rs", "// xfetch xdata\n// xfetch\n"),
+        ("part.rs", "// fetch\n"),
+        ("inside.rs", "// xfetch\n"),
+    ];
+    let inside_only = [files[0], files[1], files[3]];
+    for (files, query) in [
+        // 17 typed words.
+        (&files[..], many.as_str()),
+        // One counted word: the other typed word is ignored.
+        (&files[..], "the fetch"),
+        // No hit at the start of a word part.
+        (&inside_only[..], "fetch data"),
+    ] {
+        let answer = json_answer(files, &[query]);
+        let mut paths = listed(&answer);
+        paths.sort_unstable();
+        let mut all: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+        all.sort_unstable();
+        assert_eq!(paths, all, "{query}");
+        let scores: Vec<f64> = answer["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["score"].as_f64().unwrap())
+            .collect();
+        let falling: Vec<f64> = (1..=files.len()).rev().map(|n| n as f64).collect();
+        assert_eq!(scores, falling, "{query}");
+    }
+}
