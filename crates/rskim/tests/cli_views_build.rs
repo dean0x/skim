@@ -727,6 +727,28 @@ fn another_line_of_a_passed_mypy_run_stays() {
     assert_eq!(text(&many_run.stdout), many);
 }
 
+const RUBOCOP_CLEAN: &str =
+    "Inspecting 5 files\n.....\n\n5 files inspected, no offenses detected\n";
+
+#[test]
+fn a_passed_rubocop_run_is_one_line() {
+    let run = skim_on_pipe(&["rubocop"], RUBOCOP_CLEAN);
+
+    assert_view(&run, "rubocop OK 0 issues\n");
+}
+
+#[test]
+fn another_line_of_a_passed_rubocop_run_stays() {
+    let few = format!("warning: {CAUSE}\n{RUBOCOP_CLEAN}");
+    let many = format!("{}{RUBOCOP_CLEAN}", format!("{CAUSE}\n").repeat(11));
+
+    let few_run = skim_on_pipe(&["rubocop"], &few);
+    let many_run = skim_on_pipe(&["rubocop"], &many);
+
+    assert!(text(&few_run.stdout).contains(CAUSE), "{}", both(&few_run));
+    assert_eq!(text(&many_run.stdout), many);
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================

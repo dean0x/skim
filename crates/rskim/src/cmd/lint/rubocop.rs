@@ -14,6 +14,7 @@ use regex::Regex;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
@@ -43,6 +44,34 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 static RE_RUBOCOP_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(.+):(\d+):\d+: ([CRWEFI]): (.+?): (.+)$").expect("valid regex")
 });
+
+/// The lines of the progress format that tell nothing: the start and the dots of
+/// clean files.
+static RE_RUBOCOP_PROGRESS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:Inspecting \d+ files?|\.+)$").expect("valid regex"));
+
+static RE_RUBOCOP_CLEAN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\d+ files? inspected, no offenses detected$").expect("valid regex")
+});
+
+/// The view of the plain text of a run without an offense: the line that says so,
+/// and each line without a known form, up to the bound of [`lines_of_view`].
+fn clean_text(stdout: &str) -> Option<LintResult> {
+    let mut clean = false;
+    let other = lines_of_view(stdout.lines(), |line| {
+        if RE_RUBOCOP_CLEAN.is_match(line) {
+            clean = true;
+        } else if !RE_RUBOCOP_PROGRESS.is_match(line) {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    let report = group_report("rubocop", vec![], true);
+    clean.then(|| match other.is_empty() {
+        true => report,
+        false => report.with_note(other.join("\n")),
+    })
+}
 
 /// Run `skim rubocop [args...]`.
 pub(crate) fn run(
@@ -74,6 +103,12 @@ fn prepare_args(cmd_args: &mut Vec<String>) {
 /// Three-tier parse function for rubocop output.
 pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     if let Some(result) = try_parse_json(&output.stdout) {
+        return ParseResult::Full(result);
+    }
+
+    if matches!(output.exit_code, None | Some(0))
+        && let Some(result) = clean_text(&output.stdout)
+    {
         return ParseResult::Full(result);
     }
 
