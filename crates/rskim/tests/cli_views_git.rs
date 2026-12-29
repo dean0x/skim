@@ -412,3 +412,60 @@ fn push_removes_url_user_info_from_the_text_of_a_server_on_a_good_run() {
     assert_has(&err, "mirror: https://example.com/x.git");
     assert!(!err.contains("FAKEPASS"), "{err}");
 }
+
+// ============================================================================
+// git log
+// ============================================================================
+
+/// A history with a merge commit and a note.
+fn merge_fixture() -> Repo {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit_all("base");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("s.txt", "side\n");
+    repo.commit_all("side");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("m.txt", "main\n");
+    repo.commit_all("on main");
+    repo.git(&["merge", "-q", "--no-ff", "side", "-m", "merge side"]);
+    repo.git(&["notes", "add", "-m", "do not release this one", "HEAD~1"]);
+    repo
+}
+
+#[test]
+fn log_counts_the_notes_and_the_merge_parents_that_it_hides() {
+    let repo = merge_fixture();
+    let skim = repo.skim(&["log"]);
+    let err = text(&skim.stderr);
+
+    assert_has(&text(&skim.stdout), "merge side");
+    assert_has(&err, "notes are hidden (1 of 4 commits have one)");
+    assert_has(&err, "merge parents are hidden (1 of 4 commits are merges)");
+    assert_has(&err, "SKIM_PASSTHROUGH=1");
+    assert!(!err.contains("commit bodies"), "{err}");
+}
+
+#[test]
+fn log_keeps_the_decorations_that_the_config_asks_for() {
+    let repo = merge_fixture();
+    repo.git(&["tag", "v1.0.0"]);
+    repo.git(&["config", "log.decorate", "short"]);
+
+    let out = text(&repo.skim(&["log", "-n", "3"]).stdout);
+    assert_has(&out, "tag: v1.0.0");
+    assert_has(&out, "HEAD -> main");
+}
+
+#[test]
+fn log_keeps_the_warning_of_git() {
+    let repo = merge_fixture();
+    repo.git(&["branch", "dup"]);
+    repo.git(&["tag", "dup"]);
+
+    let raw = repo.raw(&["log", "dup"]);
+    let skim = repo.skim(&["log", "dup"]);
+    assert_has(&text(&raw.stderr), "ambiguous");
+    assert_has(&text(&skim.stderr), &text(&raw.stderr));
+    assert_has(&text(&skim.stdout), "merge side");
+}

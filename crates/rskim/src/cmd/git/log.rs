@@ -1,5 +1,6 @@
 //! Git log compression — commit log formatting.
 
+use std::io::IsTerminal as _;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -32,9 +33,10 @@ use crate::runner::CommandRunner;
 /// Without `--json`, an option outside [`COMMIT_SELECTION_FLAGS`] serves git's
 /// own output: see [`only_selects_commits`].
 ///
-/// The short view has no commit bodies. If a listed commit has one, a class-1
-/// marker on stderr says so (#761). `--oneline` gets no marker, because the
-/// caller asked for subjects only. `--json` has its own marker.
+/// The short view has no commit bodies, no notes and no parent ids of merges.
+/// If a listed commit has one, a class-1 marker on stderr counts them (#761).
+/// `--oneline` gets no marker, because the caller asked for subjects only.
+/// `--json` has its own marker.
 ///
 /// Large-output degrade (ADR-002 / reliability-01 / #317): when `git log`
 /// output exceeds the 64 MiB pipe cap, this function emits the bytes read so
@@ -66,7 +68,11 @@ pub(super) fn run_log(
     let (filtered_args, output_format) = extract_output_format(&stripped_args);
 
     let mut full_args: Vec<String> = global_flags.to_vec();
-    full_args.extend(["log".to_string(), injected_log_format(args, output_format)]);
+    let decorate = shows_decorations(global_flags, args);
+    full_args.extend([
+        "log".to_string(),
+        injected_log_format(args, output_format, decorate),
+    ]);
     full_args.extend_from_slice(&filtered_args);
 
     let label = super::build_analytics_label("log", args, show_stats, rec.enabled);
@@ -112,18 +118,20 @@ pub(super) fn run_log(
         return Ok(ExitCode::from(exec::exit_code_from_status(exit_code)));
     }
 
-    if output.stdout.is_empty()
-        && !output.stderr.is_empty()
-        && exec::write_line_to_stderr(&super::shared::scrub_lines(&output.stderr))?
-            == exec::StdoutStatus::PipeClosed
-    {
+    // The warnings of git show next to the view, and before it.
+    if super::forward_stderr(&output.stderr)? == exec::StdoutStatus::PipeClosed {
         return Ok(exec::pipe_closed_exit());
     }
 
     let raw = output.stdout;
     let duration = output.duration;
 
-    let result = parse_log(&raw);
+    // The text view keeps each line that is not a commit, such as the check of a
+    // signature. `--json` counts them in its marker.
+    let result = match output_format {
+        OutputFormat::Json => parse_log(&raw),
+        OutputFormat::Text => parse_log_view(&raw),
+    };
     let parse_tier = result.parse_tier;
 
     // Loss-bearing elision marker: unconditional per ADR-011 (the caller has
@@ -202,8 +210,12 @@ pub(super) fn run_log(
         OutputFormat::Text => {
             // Before stdout: a harness can hide the end of a large output.
             // A closed stderr must not stop the log, so its status is not used.
-            if let Some(marker) = crate::output::hidden_bodies_marker(hidden.bodies, hidden.commits)
-            {
+            if let Some(marker) = crate::output::hidden_log_parts_marker(
+                hidden.bodies,
+                hidden.notes,
+                hidden.merges,
+                hidden.commits,
+            ) {
                 let _ = exec::write_line_to_stderr(&marker);
             }
             let s = result.to_string();
@@ -392,18 +404,50 @@ fn is_oneline_flag(arg: &str) -> bool {
 /// treatment `git status` gets): `git log` is unbounded by history, so a second
 /// invocation can be arbitrarily expensive.  The text view carries git's default
 /// text in hidden parts instead: see [`super::log_text`].
-fn injected_log_format(args: &[String], output_format: OutputFormat) -> String {
+fn injected_log_format(args: &[String], output_format: OutputFormat, decorate: bool) -> String {
     let has = |flag: &str| {
         args.iter()
             .take_while(|arg| *arg != "--")
             .any(|arg| arg == flag)
     };
-    if args.iter().any(|a| is_oneline_flag(a.as_str())) {
+    let oneline = args.iter().any(|a| is_oneline_flag(a.as_str()));
+    let mut view = if oneline {
         LOG_FORMAT_ONELINE.to_string()
-    } else if output_format == OutputFormat::Text {
-        with_hidden_parts(LOG_FORMAT_DEFAULT, has("--abbrev-commit"))
     } else {
         LOG_FORMAT_DEFAULT.to_string()
+    };
+    if decorate {
+        view = view.replace("%h", "%h%d");
+    }
+    if !oneline && output_format == OutputFormat::Text {
+        with_hidden_parts(&view, has("--abbrev-commit"), !has("--no-notes"))
+    } else {
+        view
+    }
+}
+
+/// Whether the typed `git log` shows the names that point at each commit.
+///
+/// The `--format` of skim drops them, so the view asks for them again. By
+/// default git shows them only on a terminal.
+fn shows_decorations(global_flags: &[String], args: &[String]) -> bool {
+    if args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--no-decorate")
+    {
+        return false;
+    }
+    let mut config: Vec<&str> = global_flags.iter().map(String::as_str).collect();
+    config.extend(["config", "--get", "log.decorate"]);
+    let value = CommandRunner::new()
+        .run("git", &config)
+        .ok()
+        .filter(|output| output.exit_code == Some(0))
+        .map(|output| output.stdout.trim().to_ascii_lowercase());
+    match value.as_deref() {
+        None | Some("auto") => std::io::stdout().is_terminal(),
+        Some(value) => matches!(value, "short" | "full" | "true" | "yes" | "on" | "1"),
     }
 }
 
@@ -529,7 +573,18 @@ fn parse_log(output: &str) -> GitResult {
         .map(str::to_string)
         .collect();
 
-    let summary = match lines.len() {
+    log_result(lines.len(), lines)
+}
+
+/// [`parse_log`] for the text view: it counts the commits and keeps each line.
+fn parse_log_view(output: &str) -> GitResult {
+    let lines: Vec<String> = output.lines().map(str::to_string).collect();
+    let commits = lines.iter().filter(|l| is_commit_line(l)).count();
+    log_result(commits, lines)
+}
+
+fn log_result(commits: usize, lines: Vec<String>) -> GitResult {
+    let summary = match commits {
         0 => "no commits".to_string(),
         1 => "1 commit".to_string(),
         n => format!("{n} commits"),
@@ -558,7 +613,10 @@ mod tests {
     fn injected_log_format_honours_oneline_density() {
         let args = vec!["--oneline".to_string(), "-6".to_string()];
         for output in [OutputFormat::Text, OutputFormat::Json] {
-            assert_eq!(injected_log_format(&args, output), LOG_FORMAT_ONELINE);
+            assert_eq!(
+                injected_log_format(&args, output, false),
+                LOG_FORMAT_ONELINE
+            );
         }
     }
 
@@ -566,12 +624,12 @@ mod tests {
     fn injected_log_format_defaults_when_oneline_absent() {
         let args = vec!["-6".to_string()];
         assert_eq!(
-            injected_log_format(&args, OutputFormat::Json),
+            injected_log_format(&args, OutputFormat::Json, false),
             LOG_FORMAT_DEFAULT
         );
         assert_eq!(
-            injected_log_format(&args, OutputFormat::Text),
-            with_hidden_parts(LOG_FORMAT_DEFAULT, false)
+            injected_log_format(&args, OutputFormat::Text, false),
+            with_hidden_parts(LOG_FORMAT_DEFAULT, false, true)
         );
     }
 
@@ -610,7 +668,7 @@ mod tests {
             .collect();
         assert_eq!(stripped, vec!["-6"], "--oneline is stripped from argv");
         assert_eq!(
-            injected_log_format(&args, OutputFormat::Text),
+            injected_log_format(&args, OutputFormat::Text, false),
             LOG_FORMAT_ONELINE,
             "and the format it asked for is what replaces it"
         );
