@@ -799,7 +799,9 @@ mod tests {
 
         let parsed = parse_macro_items(&mut parser, &source).unwrap();
 
-        assert_eq!(parser.stopped_parses, 2);
+        // One stop for each table. The clean outer body is long, so its parse
+        // stops one time too, and starts again with the log.
+        assert_eq!(parser.stopped_parses, 3);
         assert_eq!(parsed.calls.len(), 1);
         let unread: Vec<_> = parsed.not_read.iter().map(|r| &source[r.clone()]).collect();
         assert_eq!(unread, [flat, inner]);

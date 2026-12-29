@@ -1250,6 +1250,11 @@ pub(crate) fn grammar_extension(path: &Path) -> &str {
 /// tree-sitter version can change it; a test of the stop then fails.
 const ERROR_RECOVERY_LOG: &str = "resume version";
 
+/// Progress checks, one per 100 parse steps, that [`Parser::parse_clean`] gives
+/// a source before it watches the log. The log adds about half to the time of a
+/// parse, and most macro bodies end first. Up to here an error costs little.
+const UNWATCHED_CHECKS: usize = 32;
+
 /// Wrapper around tree-sitter Parser with language context
 ///
 /// ARCHITECTURE: Parser is injected, not global.
@@ -1257,8 +1262,8 @@ const ERROR_RECOVERY_LOG: &str = "resume version";
 pub struct Parser {
     language: Language,
     tree_sitter_parser: tree_sitter::Parser,
-    /// Parses that gave no tree. A stop and a full parse with an error give the
-    /// same result to a caller, so a test counts the stops.
+    /// Parses that stopped early. A stop and a full parse with an error give
+    /// the same result to a caller, so a test counts the stops.
     #[cfg(test)]
     pub(crate) stopped_parses: usize,
 }
@@ -1404,12 +1409,26 @@ impl Parser {
     /// Parse `source`, and stop at its first syntax error. A stop needs no
     /// clock, so the same source always gives the same answer. `None`: no full
     /// tree. A tree can still hold an error that is found near its end.
+    ///
+    /// A parse that is longer than [`UNWATCHED_CHECKS`] starts again, and then
+    /// the log watches it. A source with no error is never stopped.
     pub(crate) fn parse_clean(&mut self, source: &str) -> Option<tree_sitter::Tree> {
         self.check_limits(source).ok()?;
+        let mut checks = 0;
+        let mut proven = false;
+        let tree = self.parse_until(source, |state| {
+            checks += 1;
+            proven = state.has_error();
+            proven || checks > UNWATCHED_CHECKS
+        });
+        if tree.is_some() || proven {
+            return tree;
+        }
+
         let error = Rc::new(Cell::new(false));
         let seen = Rc::clone(&error);
         // `ParseState::has_error` stays false while one of several readings of
-        // the text has no error, and that can be most of a long parse. The log
+        // the text has no error, and that can be all of a long parse. The log
         // line comes when no reading is left without one.
         self.tree_sitter_parser
             .set_logger(Some(Box::new(move |_, message| {
