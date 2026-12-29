@@ -941,7 +941,7 @@ Progress: resolved 2, reused 2, downloaded 0, added 2, done\n\ndependencies:\n+ 
 
 const YARN_PASSED: &str = "yarn install v1.22.19\n[1/4] Resolving packages...\n\
 [2/4] Fetching packages...\n[3/4] Linking dependencies...\n[4/4] Building fresh packages...\n\
-success Saved lockfile.\nDone in 2.34s.\n";
+success Saved lockfile.\n✨  Done in 2.34s.\n";
 
 #[test]
 fn a_passed_install_is_short() {

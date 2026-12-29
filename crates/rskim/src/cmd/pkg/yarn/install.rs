@@ -24,7 +24,7 @@ const INSTALL_TEXT: super::super::InstallText = super::super::InstallText {
 static RE_YARN_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(?:yarn install v\S+|\[\d/\d\] .*\.\.\.|success Saved lockfile\.|",
-        r"success Already up-to-date\.|Done in [\d.]+m?s\.)$",
+        r"success Already up-to-date\.|(?:✨ +)?Done in [\d.]+m?s\.)$",
     ))
     .expect("valid regex")
 });
