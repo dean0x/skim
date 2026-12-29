@@ -273,6 +273,7 @@ Uses `runner.run_stdout_degrade_through()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ce
 
 ### git diff: Raw Budget, Line Numbers and `~` Lines
 
+- **Coverage check.** `diff_coverage` (`diff/parse.rs`) checks each line of the diff, and each hunk against the counts of its header. `Unknown` (a combined diff of a conflict, a `--summary` or `--submodule=log` line, a colored line) gives raw output, also inside the `--json` envelope. `Partial` (mode change, symlink or program as a new file, copy, binary file added or deleted) gives raw text and a `Lossy` envelope. `git show` adds `header_is_known`: a signature check, ref names or a second commit give raw output. Its header line has the commit date. The stderr of git shows byte for byte in `status`, `log`, `diff` and `show`.
 - **Raw budget.** The text view is served only if it is smaller than the raw diff in bytes and tokens. Each added byte in the view uses this budget. If the view is too large, the reader gets raw and loses the context lines.
 - **One number column, two files.** A `-` number is a line of the old file. A `+` or space number is a line of the new file. The column can repeat or go backward at a `-`/`+` boundary. This is correct.
 - **Do not add a second number column.** It does not fit the raw budget. `tests/cli_git_diff_budget.rs` checks this with `TWO_COLUMN_BYTES`. Do not change that constant to make the test pass.

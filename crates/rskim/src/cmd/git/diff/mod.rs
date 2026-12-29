@@ -13,7 +13,7 @@ pub(super) mod types;
 // Re-export for show.rs (sibling of diff/ within cmd/git/).
 // AD-GIT-6: Raising visibility to pub(in crate::cmd::git) enables show.rs to
 // reuse the diff pipeline without duplicating parsing or rendering logic.
-pub(in crate::cmd::git) use parse::parse_unified_diff;
+pub(in crate::cmd::git) use parse::{Coverage, diff_coverage, parse_unified_diff};
 pub(in crate::cmd::git) use render::render_diff_file;
 
 use std::process::ExitCode;
@@ -208,6 +208,7 @@ fn render_and_format<'a>(
     git_args: &[String],
     diff_mode: DiffMode,
     output_format: OutputFormat,
+    coverage: Coverage,
 ) -> anyhow::Result<(String, exec::StdoutStatus)> {
     let render_one = |i: usize, file_diff: &types::FileDiff<'_>| {
         let skip_ast = i >= MAX_AST_FILE_COUNT;
@@ -287,7 +288,9 @@ fn render_and_format<'a>(
             // information drop (git's "Binary files … differ" or the mode lines
             // are silently absent from the JSON) and requires an ADR-011 class-1
             // disclosure (`Lossy`).
-            let completeness = if result.files.iter().all(|f| f.patch.is_some()) {
+            let whole =
+                coverage == Coverage::Full && result.files.iter().all(|f| f.patch.is_some());
+            let completeness = if whole {
                 Completeness::Reencoded
             } else {
                 Completeness::Lossy
@@ -366,17 +369,9 @@ pub(super) fn run_diff(
         );
     }
 
-    // Surface git diff stderr warnings (e.g., "warning: LF will be replaced by CRLF")
-    // on successful runs. These are informational notices from git, not failures,
-    // so they should be visible even when diff output is otherwise compressed.
-    if !output.stderr.is_empty() {
-        // Forwarded tool stderr (one `warning: LF will be replaced by CRLF` per
-        // file on a large checkout), so it takes the panic-free sink even though
-        // it carries a skim prefix.
-        let notice = format!("[skim] git diff notice: {}", output.stderr.trim());
-        if exec::write_to_stderr(&notice)? == exec::StdoutStatus::PipeClosed {
-            return Ok(exec::pipe_closed_exit());
-        }
+    // The warnings of git show next to the view, and before it.
+    if super::forward_stderr(&output.stderr)? == exec::StdoutStatus::PipeClosed {
+        return Ok(exec::pipe_closed_exit());
     }
 
     let duration = output.duration;
@@ -431,11 +426,16 @@ pub(super) fn run_diff(
     // analytics below.
     let (result_str, render_status) = {
         let file_diffs = parse_unified_diff(&raw_diff);
+        let coverage = diff_coverage(&raw_diff);
+        // The view must not stand for a line that it does not know, such as the
+        // conflict of a merge, and the text view not for a mode change.
+        let serve_raw = file_diffs.is_empty()
+            || coverage == Coverage::Unknown
+            || (coverage == Coverage::Partial && output_format == OutputFormat::Text);
 
-        if file_diffs.is_empty() {
-            // The unified diff parser produced no files despite non-empty raw output.
-            // This happens when git is invoked with a flag that produces non-unified
-            // output (e.g., `--raw`, `--dirstat`, `--word-diff`).
+        if serve_raw {
+            // This also covers a flag that gives output with no diff in it, such
+            // as `--dirstat`.
             //
             // Drop file_diffs first so the borrow on raw_diff ends, then move it
             // into the output path and analytics (PF-018 resolution).
@@ -494,6 +494,7 @@ pub(super) fn run_diff(
             &git_args,
             diff_mode,
             output_format,
+            coverage,
         )?
     }; // file_diffs dropped here, raw_diff is free to move
 
@@ -658,34 +659,6 @@ mod tests {
         assert!(
             files_whitespace.is_empty(),
             "whitespace-only diff should parse to zero files"
-        );
-    }
-
-    // ========================================================================
-    // Stderr notice documentation
-    // ========================================================================
-
-    /// Documents the stderr notice behaviour for git diff warnings.
-    ///
-    /// When `git diff` exits 0 but has non-empty stderr (e.g., "warning: LF will
-    /// be replaced by CRLF"), `run_diff` emits `[skim] git diff notice: <text>` to
-    /// stderr so agents can see the warning even though the diff itself succeeded.
-    ///
-    /// This test validates that the notice prefix format matches what `run_diff`
-    /// emits, ensuring any future refactor doesn't silently change the prefix.
-    #[test]
-    fn test_diff_stderr_notice_format_is_documented() {
-        // The notice format used in run_diff — validated here to catch future
-        // regressions in the prefix string without requiring a full integration test.
-        let warning = "warning: LF will be replaced by CRLF in file.txt";
-        let notice = format!("[skim] git diff notice: {}", warning.trim());
-        assert!(
-            notice.starts_with("[skim] git diff notice: "),
-            "Notice prefix must be '[skim] git diff notice: ': {notice}"
-        );
-        assert!(
-            notice.contains("LF will be replaced"),
-            "Notice must include the original warning text: {notice}"
         );
     }
 }

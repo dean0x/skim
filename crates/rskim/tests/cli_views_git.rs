@@ -469,3 +469,140 @@ fn log_keeps_the_warning_of_git() {
     assert_has(&text(&skim.stderr), &text(&raw.stderr));
     assert_has(&text(&skim.stdout), "merge side");
 }
+
+// ============================================================================
+// git diff
+// ============================================================================
+
+const SOURCE: &str = "fn alpha() {\n    let x = 1;\n}\n\nfn beta() {\n    let y = 2;\n}\n";
+
+fn source_fixture() -> Repo {
+    let repo = Repo::new();
+    repo.write("a.rs", SOURCE);
+    repo.write("run.sh", "#!/bin/sh\n");
+    repo.commit_all("base");
+    repo.write("a.rs", &SOURCE.replace("x = 1", "x = 100"));
+    repo
+}
+
+#[test]
+fn a_normal_diff_stays_short() {
+    let repo = source_fixture();
+    let out = text(&repo.skim(&["diff"]).stdout);
+    assert_has(&out, "a.rs (modified)");
+    assert_has(&out, "let x = 100;");
+}
+
+#[cfg(unix)]
+#[test]
+fn diff_keeps_a_mode_change() {
+    let repo = source_fixture();
+    repo.git(&["config", "core.filemode", "true"]);
+    common::write_executable(&repo.dir.join("run.sh"), b"#!/bin/sh\n");
+
+    assert_serves_raw(&repo, &["diff"], "new mode 100755");
+}
+
+#[test]
+fn diff_keeps_a_summary_before_the_patch() {
+    let repo = source_fixture();
+    repo.write("extra.rs", "fn extra() {}\n");
+    repo.git(&["add", "-A"]);
+
+    let args = ["diff", "--cached", "-p", "--summary"];
+    assert_serves_raw(&repo, &args, "create mode 100644 extra.rs");
+}
+
+#[test]
+fn diff_keeps_a_conflict_next_to_a_normal_file() {
+    let repo = Repo::new();
+    repo.write("a.rs", SOURCE);
+    repo.write("z.txt", "base\n");
+    repo.commit_all("base");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("z.txt", "side\n");
+    repo.commit_all("side");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("z.txt", "main\n");
+    repo.commit_all("main");
+    assert!(!repo.raw(&["merge", "side"]).status.success());
+    repo.write("a.rs", &SOURCE.replace("x = 1", "x = 100"));
+
+    assert_serves_raw(&repo, &["diff"], "diff --cc z.txt");
+}
+
+#[test]
+fn diff_shows_the_warning_of_git_byte_for_byte() {
+    let repo = source_fixture();
+    repo.git(&["config", "core.autocrlf", "true"]);
+
+    let raw = repo.raw(&["diff"]);
+    let skim = repo.skim(&["diff"]);
+    assert_has(&text(&raw.stderr), "warning:");
+    assert_eq!(text(&skim.stderr), text(&raw.stderr));
+    assert_has(&text(&skim.stdout), "a.rs (modified)");
+}
+
+// ============================================================================
+// git show
+// ============================================================================
+
+#[test]
+fn a_normal_show_stays_short_and_keeps_the_date() {
+    let repo = source_fixture();
+    repo.commit_all("change x");
+
+    let raw = repo.raw(&["show"]);
+    let skim = repo.skim(&["show"]);
+    let out = text(&skim.stdout);
+    assert!(skim.stdout.len() < raw.stdout.len(), "{out}");
+    assert_has(&out, "a.rs (modified)");
+    assert_has(&out, "Thu Jan 2 03:04:05 2020");
+}
+
+#[test]
+fn show_of_a_merge_with_a_fixed_conflict_is_gits_own_text() {
+    let repo = Repo::new();
+    repo.write("f.txt", "base\n");
+    repo.commit_all("base");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("f.txt", "side\n");
+    repo.commit_all("side");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("f.txt", "main\n");
+    repo.commit_all("main");
+    assert!(!repo.raw(&["merge", "side"]).status.success());
+    repo.write("f.txt", "both\n");
+    repo.commit_all("merge side");
+
+    assert_serves_raw(&repo, &["show"], "diff --cc f.txt");
+}
+
+#[test]
+fn show_of_two_commits_keeps_both_headers() {
+    let repo = source_fixture();
+    repo.commit_all("change x");
+
+    assert_serves_raw(&repo, &["show", "HEAD", "HEAD~1"], "    base");
+}
+
+#[test]
+fn show_keeps_the_names_that_point_at_the_commit() {
+    let repo = source_fixture();
+    repo.commit_all("change x");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.git(&["config", "log.decorate", "short"]);
+
+    assert_serves_raw(&repo, &["show"], "tag: v1.0.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn show_keeps_a_mode_change() {
+    let repo = source_fixture();
+    repo.git(&["config", "core.filemode", "true"]);
+    common::write_executable(&repo.dir.join("run.sh"), b"#!/bin/sh\n");
+    repo.commit_all("make it run");
+
+    assert_serves_raw(&repo, &["show"], "new mode 100755");
+}
