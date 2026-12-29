@@ -17,6 +17,7 @@ use regex::Regex;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::kept_lines::{Line, lines_of_view};
 
 use super::shared::{
     ArgPreparation, TestKind, TestRunnerConfig, has_each_failure, run_test_runner,
@@ -275,11 +276,20 @@ fn parse(raw: &str, trx: &[String]) -> ParseResult<TestResult> {
         try_parse_regex(&cleaned, projects.saturating_sub(without_test)).filter(has_a_test);
     let proven = |files: TestResult| {
         // `TreatNoTestsAsError` fails a run for a project without a test.
-        let complete = without_test == 0
-            && has_each_failure(&files.summary, &files.entries)
-            && text_adds_no_cause(&cleaned)
-            && (files.summary.fail > 0 || !RE_DOTNET_NEEDS_A_READER.is_match(&cleaned));
-        files.complete_if(complete)
+        let base = without_test == 0 && has_each_failure(&files.summary, &files.entries);
+        if files.summary.fail > 0 {
+            return files.complete_if(base && text_adds_no_cause(&cleaned));
+        }
+        let other = lines_of_view(cleaned.lines(), |line| {
+            match RE_DOTNET_NO_CAUSE.is_match(line) {
+                true => Line::Known,
+                false => Line::Unknown,
+            }
+        });
+        let complete = base && other.is_some() && !RE_DOTNET_NEEDS_A_READER.is_match(&cleaned);
+        files
+            .with_lines(&other.unwrap_or_default().join("\n"))
+            .complete_if(complete)
     };
     match (files, console) {
         // Tier 1: TRX XML. The console lines, when present, must agree.

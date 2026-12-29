@@ -207,6 +207,25 @@ fn a_passed_run_with_a_project_without_a_test_shows_its_own_text() {
 }
 
 #[test]
+fn another_line_of_a_passed_run_stays_in_the_view() {
+    let files = [
+        ("P1/TestResults/_host.trx", trx(2, 1, &[])),
+        ("P2/TestResults/_host.trx", trx(3, 0, &[])),
+    ];
+    let line = "cause-of-the-state-4711";
+
+    let few = run(&format!("{TWO_PROJECTS_PASS}{line}\n"), &files, 0);
+    let many = run(
+        &format!("{TWO_PROJECTS_PASS}{}", format!("{line}\n").repeat(11)),
+        &files,
+        0,
+    );
+
+    assert_eq!(few.stdout, format!("pass: 5 fail: 0 skip: 1\n{line}\n"));
+    assert!(many.is_own_text(), "{}", many.stdout);
+}
+
+#[test]
 fn a_run_without_any_test_never_reads_as_a_pass() {
     let text = "\
 Test run for /path/to/All/P1/bin/Debug/net7.0/P1.dll (.NETCoreApp,Version=v7.0)
