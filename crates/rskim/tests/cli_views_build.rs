@@ -932,6 +932,63 @@ fn a_printed_line_of_a_passed_playwright_run_stays() {
     assert_eq!(text(&many_run.stdout), many, "{}", both(&many_run));
 }
 
+const PIP_PASSED: &str = "Collecting demo\n  Downloading demo-1.0-py3-none-any.whl (12 kB)\n\
+Collecting part\n  Using cached part-2.0-py3-none-any.whl (5 kB)\n\
+Installing collected packages: part, demo\nSuccessfully installed demo-1.0 part-2.0\n";
+
+const PNPM_PASSED: &str = "Lockfile is up to date, resolution step is skipped\nPackages: +2\n++\n\
+Progress: resolved 2, reused 2, downloaded 0, added 2, done\n\ndependencies:\n+ react 18.2.0\n\nDone in 2.3s\n";
+
+const YARN_PASSED: &str = "yarn install v1.22.19\n[1/4] Resolving packages...\n\
+[2/4] Fetching packages...\n[3/4] Linking dependencies...\n[4/4] Building fresh packages...\n\
+success Saved lockfile.\nDone in 2.34s.\n";
+
+#[test]
+fn a_passed_install_is_short() {
+    for (tool, stdout, view) in [
+        (
+            "pip",
+            PIP_PASSED,
+            "pip install added: 2 removed: 0 changed: 0 warnings: 0\n Successfully installed demo-1.0 part-2.0\n",
+        ),
+        (
+            "pnpm",
+            PNPM_PASSED,
+            "pnpm install added: 2 removed: 0 changed: 0 warnings: 0\n dependencies:\n + react 18.2.0\n",
+        ),
+        (
+            "yarn",
+            YARN_PASSED,
+            "yarn install added: 0 removed: 0 changed: 0 warnings: 0\n",
+        ),
+    ] {
+        let run = skim_with_stub(tool, stdout, "", &[tool, "install"]);
+
+        assert_view(&run, view);
+    }
+}
+
+#[test]
+fn a_warning_of_a_passed_install_stays() {
+    for (tool, passed) in [
+        ("pip", PIP_PASSED),
+        ("pnpm", PNPM_PASSED),
+        ("yarn", YARN_PASSED),
+    ] {
+        let warning = format!("WARN {CAUSE}\n");
+        let few = format!("{warning}{passed}");
+        let stderr = format!("warning {CAUSE}\n");
+
+        let few_run = skim_with_stub(tool, &few, "", &[tool, "install"]);
+        let stderr_run = skim_with_stub(tool, passed, &stderr, &[tool, "install"]);
+
+        let view = text(&few_run.stdout);
+        assert!(view.contains("warnings: 1"), "{}", both(&few_run));
+        assert!(view.contains(CAUSE), "{}", both(&few_run));
+        assert_eq!(text(&stderr_run.stderr), stderr, "{}", both(&stderr_run));
+    }
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================

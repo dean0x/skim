@@ -1348,12 +1348,12 @@ fn a_failed_package_tool_never_looks_like_a_success() {
         )
         .failing(File("pkg/npm_ls.json"), "invalid: debug@4.3.4")
         .json(JsonFlag::Tool),
-        row(&["pip", "install", "x"], File("pkg/pip_install.txt")).raw_when_passed(),
+        row(&["pip", "install", "x"], File("pkg/pip_install.txt")),
         row(&["pip", "check"], File("pkg/pip_check_clean.txt"))
             .failing(File("pkg/pip_check_issues.txt"), "urllib3")
             .summary_never_shows(),
         row(&["pip", "list"], Inline("[]")).failing(File("pkg/pip_outdated.json"), "requests"),
-        row(&["pnpm", "install"], File("pkg/pnpm_install.txt")).raw_when_passed(),
+        row(&["pnpm", "install"], File("pkg/pnpm_install.txt")),
         row(
             &["pnpm", "audit"],
             Inline(
@@ -1365,7 +1365,7 @@ fn a_failed_package_tool_never_looks_like_a_success() {
         row(&["pnpm", "outdated"], Inline("{}"))
             .failing(File("pkg/pnpm_outdated.json"), "express")
             .json(JsonFlag::Tool),
-        row(&["yarn", "install"], File("pkg/yarn_install.txt")).raw_when_passed(),
+        row(&["yarn", "install"], File("pkg/yarn_install.txt")),
         row(
             &["yarn", "audit"],
             Inline("yarn audit v1.22.19\n0 vulnerabilities found - Packages audited: 10\nDone in 0.50s.\n"),

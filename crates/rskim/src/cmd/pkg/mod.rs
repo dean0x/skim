@@ -10,10 +10,14 @@ mod pnpm;
 mod yarn;
 
 use std::process::ExitCode;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::cmd::execution::{parser_input, raw_unless_view_is_proven};
 use crate::output::ParseResult;
-use crate::output::canonical::ReportsFailure;
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 /// Known package manager tools that the pkg handler can dispatch to.
@@ -163,6 +167,64 @@ where
 ///
 /// A package with the name `error` has no `summary`. `npm ls` adds the same key
 /// to its package list, and its parser reads that list.
+/// The forms of the lines on stdout of one install command.
+pub(super) struct InstallText {
+    pub(super) tool: &'static str,
+    /// A line that tells only the progress of the run, or a count that the view has.
+    pub(super) progress: &'static LazyLock<Regex>,
+    /// A line that tells what the run changed. It stays.
+    pub(super) change: &'static LazyLock<Regex>,
+    /// A line that tells that the run ended.
+    pub(super) end: &'static LazyLock<Regex>,
+}
+
+/// The view of an install that passed: `counts` of added and removed packages from
+/// stdout, and each line that is no progress, up to the bound of [`lines_of_view`].
+/// A line of an error gives `None`. The view does not stand for stderr, so each line
+/// of stderr shows next to it.
+pub(super) fn passed_install(
+    text: &InstallText,
+    output: &CommandOutput,
+    counts: impl FnOnce(&str) -> (usize, usize),
+) -> Option<PkgResult> {
+    if !matches!(output.exit_code, None | Some(0)) {
+        return None;
+    }
+    let mut ended = false;
+    let kept = lines_of_view(output.stdout.lines(), |line| {
+        ended |= text.end.is_match(line);
+        if text.change.is_match(line) {
+            Line::Shown(line.to_string())
+        } else if text.progress.is_match(line) {
+            Line::Known
+        } else {
+            Line::Unknown
+        }
+    })?;
+    let fails = |line: &String| {
+        let line = line.trim_start();
+        ["ERR", "Error", "error"]
+            .iter()
+            .any(|sign| line.starts_with(sign))
+    };
+    if !ended || kept.iter().any(fails) {
+        return None;
+    }
+    let (added, removed) = counts(&output.stdout);
+    let warnings = kept
+        .iter()
+        .filter(|line| line.to_ascii_lowercase().contains("warn"))
+        .count();
+    let operation = PkgOperation::Install {
+        added,
+        removed,
+        changed: 0,
+        warnings,
+    };
+    let result = PkgResult::new(text.tool.to_string(), operation, true, kept);
+    Some(result.complete_if(true))
+}
+
 fn is_error_report(stdout: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout) else {
         return false;

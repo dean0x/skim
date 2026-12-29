@@ -21,6 +21,33 @@ use crate::runner::CommandOutput;
 
 static RE_PIP_INSTALLED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Successfully installed\s+(.+)").unwrap());
+/// The lines of `pip install`. The names of the installed packages stay.
+const INSTALL_TEXT: super::InstallText = super::InstallText {
+    tool: "pip",
+    progress: &RE_PIP_PROGRESS,
+    change: &RE_PIP_CHANGE,
+    end: &RE_PIP_END,
+};
+
+static RE_PIP_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:Collecting |Downloading |Using cached |Obtaining |Requirement already satisfied: |",
+        r"Installing collected packages: |Preparing metadata |Installing build dependencies|",
+        r"Getting requirements to build |Building wheels? for |Created wheel for |",
+        r"Stored in directory: |Successfully built |Attempting uninstall: |",
+        r"Found existing installation: |Uninstalling .+:$|Successfully uninstalled |━)",
+    ))
+    .expect("valid regex")
+});
+
+static RE_PIP_CHANGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Successfully installed ").expect("valid regex"));
+
+static RE_PIP_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:Successfully installed |Requirement already satisfied: )")
+        .expect("valid regex")
+});
+
 static RE_PIP_WARNING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^WARNING:").unwrap());
 
 // ============================================================================
@@ -106,6 +133,17 @@ fn run_install(
 
 fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
     let combined = super::combine_output(output);
+
+    let added = |stdout: &str| {
+        let names = RE_PIP_INSTALLED.captures(stdout);
+        (
+            names.map_or(0, |found| found[1].split_whitespace().count()),
+            0,
+        )
+    };
+    if let Some(result) = super::passed_install(&INSTALL_TEXT, output, added) {
+        return ParseResult::Full(result);
+    }
 
     // Tier 1: Regex (pip install has no JSON mode)
     if let Some(result) = try_parse_install_regex(&combined) {

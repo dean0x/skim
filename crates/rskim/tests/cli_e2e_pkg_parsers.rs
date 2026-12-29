@@ -151,14 +151,17 @@ fn test_npm_no_subcmd_shows_help() {
 // ============================================================================
 
 #[test]
-fn test_pip_install_tier1_without_a_proof_keeps_its_text() {
+fn test_pip_install_tier1() {
     let fixture = include_str!("fixtures/cmd/pkg/pip_install.txt");
     skim_cmd()
         .args(["pip", "install"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::eq(fixture));
+        .stdout(predicate::str::contains("pip install added: 3"))
+        .stdout(predicate::str::contains(
+            "Successfully installed flask-3.0.0",
+        ));
 }
 
 // ============================================================================
@@ -224,14 +227,17 @@ fn test_pip_list_json() {
 // ============================================================================
 
 #[test]
-fn test_pnpm_install_without_a_proof_keeps_its_text() {
+fn test_pnpm_install_tier1() {
     let fixture = include_str!("fixtures/cmd/pkg/pnpm_install.txt");
     skim_cmd()
         .args(["pnpm", "install"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::eq(fixture));
+        .stdout(predicate::str::contains(
+            "pnpm install added: 127 removed: 3",
+        ))
+        .stdout(predicate::str::contains("+ express 4.18.2"));
 }
 
 // ============================================================================
