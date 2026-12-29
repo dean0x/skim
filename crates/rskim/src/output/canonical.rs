@@ -297,8 +297,7 @@ impl fmt::Display for TestResult {
 /// # Call sites (files that call `.with_tier(...)`)
 ///
 /// - `crates/rskim/src/cmd/git/log.rs`
-/// - `crates/rskim/src/cmd/git/status.rs` (if present)
-/// - `crates/rskim/src/cmd/git/fetch.rs`
+/// - `crates/rskim/src/cmd/git/status.rs`
 /// - `crates/rskim/src/cmd/git/diff/mod.rs`
 /// - `crates/rskim/src/cmd/git/show.rs`
 #[derive(Debug, Clone, Serialize, Deserialize)]

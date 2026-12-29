@@ -192,52 +192,53 @@ fn parse_tracking<'a>(
     line: &str,
     rest: &mut impl Iterator<Item = &'a str>,
 ) -> Option<(String, String)> {
-    let (upstream, tail) = |prefix: &str| -> Option<(&str, &str)> {
-        line.strip_prefix(prefix)?.split_once('\'')
-    }("Your branch is up to date with '")
-    .map(|(upstream, tail)| (upstream, (tail == ".").then(String::new)))
-    .or_else(|| {
-        let (upstream, tail) = line
-            .strip_prefix("Your branch is ahead of '")?
-            .split_once('\'')?;
-        let count = commit_count(tail.strip_prefix(" by ")?.strip_suffix('.')?)?;
-        Some((upstream, Some(format!(" [ahead {count}]"))))
-    })
-    .or_else(|| {
-        let (upstream, tail) = line
-            .strip_prefix("Your branch is behind '")?
-            .split_once('\'')?;
-        let count = tail
-            .strip_prefix(" by ")?
-            .strip_suffix(", and can be fast-forwarded.")?;
-        let count = commit_count(count)?;
-        Some((upstream, Some(format!(" [behind {count}]"))))
-    })
-    .or_else(|| {
-        let (upstream, tail) = line
-            .strip_prefix("Your branch is based on '")?
-            .split_once('\'')?;
-        let gone = tail == ", but the upstream is gone.";
-        Some((upstream, gone.then(|| " [gone]".to_string())))
-    })
-    .or_else(|| {
-        let upstream = line
-            .strip_prefix("Your branch and '")?
-            .strip_suffix("' have diverged,")?;
-        let counts = rest.next()?.strip_prefix("and have ")?;
-        let (ahead, counts) = counts.split_once(" and ")?;
-        let (behind, tail) = counts.split_once(' ')?;
-        let known = matches!(
-            tail,
-            "different commits each, respectively." | "different commit each, respectively."
-        );
-        let ahead: u64 = ahead.parse().ok()?;
-        let behind: u64 = behind.parse().ok()?;
-        Some((
-            upstream,
-            known.then(|| format!(" [ahead {ahead}, behind {behind}]")),
-        ))
-    })?;
+    let (upstream, tail) =
+        |prefix: &str| -> Option<(&str, &str)> { line.strip_prefix(prefix)?.split_once('\'') }(
+            "Your branch is up to date with '",
+        )
+        .map(|(upstream, tail)| (upstream, (tail == ".").then(String::new)))
+        .or_else(|| {
+            let (upstream, tail) = line
+                .strip_prefix("Your branch is ahead of '")?
+                .split_once('\'')?;
+            let count = commit_count(tail.strip_prefix(" by ")?.strip_suffix('.')?)?;
+            Some((upstream, Some(format!(" [ahead {count}]"))))
+        })
+        .or_else(|| {
+            let (upstream, tail) = line
+                .strip_prefix("Your branch is behind '")?
+                .split_once('\'')?;
+            let count = tail
+                .strip_prefix(" by ")?
+                .strip_suffix(", and can be fast-forwarded.")?;
+            let count = commit_count(count)?;
+            Some((upstream, Some(format!(" [behind {count}]"))))
+        })
+        .or_else(|| {
+            let (upstream, tail) = line
+                .strip_prefix("Your branch is based on '")?
+                .split_once('\'')?;
+            let gone = tail == ", but the upstream is gone.";
+            Some((upstream, gone.then(|| " [gone]".to_string())))
+        })
+        .or_else(|| {
+            let upstream = line
+                .strip_prefix("Your branch and '")?
+                .strip_suffix("' have diverged,")?;
+            let counts = rest.next()?.strip_prefix("and have ")?;
+            let (ahead, counts) = counts.split_once(" and ")?;
+            let (behind, tail) = counts.split_once(' ')?;
+            let known = matches!(
+                tail,
+                "different commits each, respectively." | "different commit each, respectively."
+            );
+            let ahead: u64 = ahead.parse().ok()?;
+            let behind: u64 = behind.parse().ok()?;
+            Some((
+                upstream,
+                known.then(|| format!(" [ahead {ahead}, behind {behind}]")),
+            ))
+        })?;
     Some((upstream.to_string(), tail?))
 }
 
@@ -387,7 +388,10 @@ mod tests {
             ),
         ] {
             let text = format!("On branch main\n{lines}\n");
-            assert_eq!(view(&text), format!("status clean\n branch: main...{words}"));
+            assert_eq!(
+                view(&text),
+                format!("status clean\n branch: main...{words}")
+            );
         }
     }
 

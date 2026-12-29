@@ -266,3 +266,149 @@ fn status_shows_the_warning_of_git_next_to_its_view() {
     assert_has(&text(&skim.stdout), "modified: M a.txt");
     assert_eq!(text(&skim.stderr), text(&raw.stderr));
 }
+
+// ============================================================================
+// git commit, fetch and push
+// ============================================================================
+
+/// A work repo with a staged file and a hook that speaks.
+#[cfg(unix)]
+fn commit_fixture() -> Repo {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit_all("base");
+    common::write_executable(
+        &repo.dir.join(".git/hooks/pre-commit"),
+        b"#!/bin/sh\necho 'HOOK: lint was skipped, tool not found'\n",
+    );
+    repo.write("new.txt", "new\n");
+    repo.git(&["add", "new.txt"]);
+    repo
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_keeps_the_commit_id_and_the_hook_text() {
+    let raw = commit_fixture().raw(&["commit", "-m", "add new"]);
+    let skim = commit_fixture().skim(&["commit", "-m", "add new"]);
+
+    assert_has(&text(&raw.stderr), "HOOK: lint was skipped");
+    assert_has(&text(&raw.stdout), "[main ");
+    assert_raw(&skim, &raw);
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_json_holds_each_line() {
+    let skim = commit_fixture().skim(&["commit", "-m", "add new", "--json"]);
+
+    let value: serde_json::Value = serde_json::from_slice(&skim.stdout).expect("json");
+    let all = value.to_string();
+    for needle in [
+        "HOOK: lint was skipped",
+        "[main ",
+        "create mode 100644 new.txt",
+    ] {
+        assert_has(&all, needle);
+    }
+}
+
+/// `origin.git` next to the work repo, with one commit on `main`.
+fn with_origin(repo: &Repo) {
+    repo.git_at(
+        repo.root.path(),
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
+    repo.write("a.txt", "one\n");
+    repo.commit_all("base");
+    repo.git(&["remote", "add", "origin", "../origin.git"]);
+    repo.git(&["push", "-q", "-u", "origin", "main"]);
+}
+
+/// The remote got a rewritten branch and a new tag after the last fetch.
+fn fetch_fixture() -> Repo {
+    let repo = Repo::new();
+    with_origin(&repo);
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    repo.write("t.txt", "one\n");
+    repo.commit_all("topic one");
+    repo.git(&["push", "-q", "origin", "topic"]);
+    repo.git_at(repo.root.path(), &["clone", "-q", "origin.git", "other"]);
+    let other = repo.root.path().join("other");
+    repo.git_at(&other, &["checkout", "-q", "topic"]);
+    repo.git_at(&other, &["commit", "-q", "--amend", "-m", "topic two"]);
+    repo.git_at(&other, &["push", "-q", "--force", "origin", "topic"]);
+    repo.git_at(&other, &["tag", "v9.9.9"]);
+    repo.git_at(&other, &["push", "-q", "origin", "v9.9.9"]);
+    repo
+}
+
+#[test]
+fn fetch_keeps_the_ranges_the_forced_update_and_the_new_tag() {
+    let raw = fetch_fixture().raw(&["fetch"]);
+    let skim = fetch_fixture().skim(&["fetch"]);
+
+    for needle in ["(forced update)", "...", "[new tag]"] {
+        assert_has(&text(&raw.stderr), needle);
+    }
+    assert_raw(&skim, &raw);
+}
+
+/// A new branch to push, and a server that speaks.
+#[cfg(unix)]
+fn push_fixture() -> Repo {
+    let repo = Repo::new();
+    with_origin(&repo);
+    common::write_executable(
+        &repo.root.path().join("origin.git/hooks/post-receive"),
+        b"#!/bin/sh\necho 'WARNING: this repository moves next week' >&2\n",
+    );
+    repo.git(&["checkout", "-q", "-b", "feat"]);
+    repo.write("f.txt", "one\n");
+    repo.commit_all("feat");
+    repo
+}
+
+#[cfg(unix)]
+#[test]
+fn push_keeps_the_upstream_line_and_the_text_of_the_server() {
+    let args = ["push", "-u", "origin", "feat"];
+    let raw = push_fixture().raw(&args);
+    let skim = push_fixture().skim(&args);
+
+    assert_has(&text(&raw.stdout), "set up to track");
+    assert_has(&text(&raw.stderr), "this repository moves next week");
+    assert_raw(&skim, &raw);
+}
+
+#[cfg(unix)]
+#[test]
+fn push_json_holds_each_line() {
+    let skim = push_fixture().skim(&["push", "-u", "origin", "feat", "--json"]);
+
+    let value: serde_json::Value = serde_json::from_slice(&skim.stdout).expect("json");
+    let all = value.to_string();
+    for needle in [
+        "set up to track",
+        "this repository moves next week",
+        "feat -> feat",
+    ] {
+        assert_has(&all, needle);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn push_removes_url_user_info_from_the_text_of_a_server_on_a_good_run() {
+    let repo = push_fixture();
+    common::write_executable(
+        &repo.root.path().join("origin.git/hooks/post-receive"),
+        b"#!/bin/sh\necho 'mirror: https://user:FAKEPASS@example.com/x.git' >&2\n",
+    );
+
+    let skim = repo.skim(&["push", "origin", "feat"]);
+    let err = text(&skim.stderr);
+    assert!(skim.status.success(), "{err}");
+    assert_has(&err, "mirror: https://example.com/x.git");
+    assert!(!err.contains("FAKEPASS"), "{err}");
+}
