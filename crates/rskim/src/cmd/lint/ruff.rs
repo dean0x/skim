@@ -60,7 +60,15 @@ static RE_RUFF_PLACE: LazyLock<Regex> =
 /// The lines of the format `full` that a view leaves out: `1 | import os`, `  | ^^` and
 /// `help: Remove unused import`.
 static RE_RUFF_SOURCE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?: *\d* \|(?: .*)?|help: .*)$").unwrap());
+    LazyLock::new(|| Regex::new(r"^(?: *(\d*) \|(?: .*)?|help: .*)$").unwrap());
+
+/// ` ::: a.py:1:5`: a second place of a finding. Its source lines follow.
+static RE_RUFF_SECOND_PLACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ *::: (.+):(\d+):\d+$").unwrap());
+
+/// `  |     ^^ label`: the marks below the line of a finding.
+static RE_RUFF_MARKS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ *\| +\^+(?: .*)?$").unwrap());
 
 static RE_RUFF_TOTAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Found (\d+) errors?\.$").unwrap());
@@ -393,14 +401,19 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
 /// ```
 ///
 /// The format `concise` has one line: `a.py:1:8: F401 [*] ...`. The report is complete if
-/// each line has a known form and ruff counts the same findings. A file that ruff can not
-/// parse gives a finding without a code. That line is not a known form, because the source
-/// line below it shows the error.
+/// each line has a known form at its place and ruff counts the same findings. A message can
+/// have more lines, and each of them can look like another part of the report. So source
+/// lines and `help:` are known only below the place of a finding, and the notes about `--fix`
+/// only below the total.
+///
+/// A file that ruff can not parse gives a finding without a code. That line is not a known
+/// form, because the source line below it shows the error.
 fn try_parse_text(text: &str) -> Option<LintResult> {
     let mut findings: Vec<Finding> = Vec::new();
     let mut notes = Vec::new();
     let mut total = None;
     let mut title: Option<(&str, &str)> = None;
+    let mut source: Option<SourceLines> = None;
     let mut knows_each_line = true;
     let mut hides_a_line = false;
 
@@ -422,12 +435,21 @@ fn try_parse_text(text: &str) -> Option<LintResult> {
         if let (Some((code, message)), Some(place)) = (title, place) {
             findings.push(finding(code, message, place));
             title = None;
+            source = Some(SourceLines::default());
             continue;
         }
         // The place comes in the next line after a title.
         knows_each_line &= title.is_none();
         title = None;
-        if let Some(caps) = RE_RUFF_TITLE.captures(line) {
+        if line.is_empty() {
+            knows_each_line &= source.take().is_none_or(|source| source.has_the_place());
+        } else if let (Some(source), Some(finding)) = (&mut source, findings.last_mut()) {
+            knows_each_line &= source.read(line, finding);
+            hides_a_line = true;
+        } else if total.is_some() {
+            knows_each_line &= RE_RUFF_FIXES.is_match(line);
+            notes.push(line.to_string());
+        } else if let Some(caps) = RE_RUFF_TITLE.captures(line) {
             let (_, [code, message]) = caps.extract();
             title = Some((code, message));
         } else if let Some(caps) = RE_RUFF_CONCISE.captures(line) {
@@ -435,21 +457,89 @@ fn try_parse_text(text: &str) -> Option<LintResult> {
             findings.push(finding(code, message, [file, row, column]));
         } else if let Some(caps) = RE_RUFF_TOTAL.captures(line) {
             total = caps[1].parse::<usize>().ok();
-        } else if RE_RUFF_FIXES.is_match(line) {
-            notes.push(line.to_string());
-        } else if RE_RUFF_SOURCE.is_match(line) {
-            hides_a_line = true;
         } else {
-            knows_each_line &= line.is_empty();
+            knows_each_line = false;
         }
     }
     if findings.is_empty() {
         return None;
     }
 
-    let reads_all = knows_each_line && title.is_none() && total == Some(findings.len());
+    // The total comes after the last title and the last source line.
+    let reads_all = knows_each_line && total == Some(findings.len());
     let report = report_of_findings("ruff", findings, reads_all).whole_list_if(!hides_a_line);
     Some(notes.into_iter().fold(report, LintResult::with_note))
+}
+
+/// The source lines below the place of a finding, up to the next blank line.
+///
+/// ```text
+///  --> a.py:1:5
+///   |
+/// 1 | def g():
+///   |     - previous definition of `g` here
+/// 2 |     pass
+/// 3 | def g():
+///   |     ^ `g` redefined here
+/// ```
+///
+/// Ruff gives the place of the first mark, also if that mark is only for a second place.
+/// Then the finding is in the line with the marks `^`.
+#[derive(Default)]
+struct SourceLines {
+    /// The number of the last source line.
+    row: Option<u32>,
+    marks: Marks,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Marks {
+    #[default]
+    None,
+    /// Only the mark of a second place.
+    SecondPlace,
+    Finding,
+}
+
+impl SourceLines {
+    /// Read a line, and correct the place of `finding`. Returns whether the line is known.
+    fn read(&mut self, line: &str, finding: &mut Finding) -> bool {
+        if let Some(caps) = RE_RUFF_SECOND_PLACE.captures(line) {
+            // The view has this place only if the message has it.
+            let issue = &finding.issue;
+            return caps[1] == *issue.file && names_the_line(&issue.message, &caps[2]);
+        }
+        let Some(caps) = RE_RUFF_SOURCE.captures(line) else {
+            return false;
+        };
+        let number = caps.get(1).map(|number| number.as_str());
+        if number != Some("") || line.ends_with('|') {
+            self.row = number.and_then(|number| number.parse().ok()).or(self.row);
+            return true;
+        }
+        match (self.marks, self.row) {
+            (Marks::None, _) if !line.contains('^') => self.marks = Marks::SecondPlace,
+            (Marks::SecondPlace, Some(row)) if RE_RUFF_MARKS.is_match(line) => {
+                finding.issue.line = row;
+                finding.column = 0;
+                self.marks = Marks::Finding;
+            }
+            (Marks::SecondPlace, _) => {}
+            (Marks::None | Marks::Finding, _) => self.marks = Marks::Finding,
+        }
+        true
+    }
+
+    /// Whether the marks prove the place of the finding.
+    fn has_the_place(&self) -> bool {
+        self.marks != Marks::SecondPlace
+    }
+}
+
+/// Whether a message has the words `line <row>`.
+fn names_the_line(message: &str, row: &str) -> bool {
+    let mut numbers = message.split("line ").skip(1);
+    numbers.any(|rest| rest.split(|c: char| !c.is_ascii_digit()).next() == Some(row))
 }
 
 // ============================================================================
@@ -673,6 +763,84 @@ mod tests {
         let mut cmd_args: Vec<String> = vec!["check".to_string()];
         prepare_check_args(&mut cmd_args);
         assert_eq!(cmd_args.iter().filter(|a| *a == "check").count(), 1);
+    }
+
+    fn is_proven(text: &str) -> bool {
+        try_parse_text(text).is_some_and(|report| report.is_complete())
+    }
+
+    /// Recorded from ruff 0.15.6 with a text of the project for the rule TID251. Each second
+    /// line looks like another part of the report.
+    #[test]
+    fn a_message_with_more_lines_is_not_proven() {
+        let end = "Found 2 errors.\n[*] 1 fixable with the `--fix` option.\n";
+        for second in [
+            "second line",
+            "help: see the docs",
+            "  | see",
+            "[*] 1 fixable with the `--fix` option.",
+            "Found 2 errors.",
+            "m.py:9:9: F401 no",
+            "F401 no",
+        ] {
+            let concise = |message: &str| {
+                format!(
+                    "m.py:1:8: TID251 `json` is banned: {message}\n\
+                     m.py:2:8: F401 [*] `os` imported but unused\n{end}"
+                )
+            };
+            let full = |message: &str| {
+                format!(
+                    "TID251 `json` is banned: {message}\n --> m.py:1:8\n  |\n1 | import json\n  \
+                     |        ^^^^\n  |\n\nF401 [*] `os` imported but unused\n --> m.py:2:8\n  |\n\
+                     2 | import os\n  |        ^^\n  |\nhelp: Remove unused import: `os`\n\n{end}"
+                )
+            };
+            for text in [&concise, &full] as [&dyn Fn(&str) -> String; 2] {
+                assert!(is_proven(&text("no")), "{}", text("no"));
+                let message = format!("First\n{second}");
+                assert!(!is_proven(&text(&message)), "{}", text(&message));
+            }
+        }
+    }
+
+    /// Recorded from ruff 0.15.6.
+    const SECOND_PLACE: &str = "F811 Redefinition of unused `f` from line 12\n  --> m.py:20:9\n   \
+        |\n19 |         return s\n20 |     def f(self):\n   |         ^ `f` redefined here\n   |\n  \
+        ::: m.py:12:9\n   |\n12 |     def f(self, x=[]):\n   \
+        |         - previous definition of `f` here\n   |\nhelp: Remove definition: `f`\n\n\
+        Found 1 error.\n";
+
+    #[test]
+    fn a_second_place_is_known_only_if_the_message_names_it() {
+        assert!(is_proven(SECOND_PLACE));
+        for (part, other) in [
+            ("from line 12", "from line 1"),
+            ("from line 12", "from line 120"),
+            ("from line 12", "from another line"),
+            ("::: m.py", "::: other.py"),
+        ] {
+            assert!(!is_proven(&SECOND_PLACE.replace(part, other)), "{other}");
+        }
+    }
+
+    /// Recorded from ruff 0.15.6, which gives the place of the first definition here. With
+    /// `--output-format concise` it gives `m.py:7:5`.
+    #[test]
+    fn a_finding_has_the_line_of_its_own_mark() {
+        let text = "F811 Redefinition of unused `g` from line 5\n --> m.py:5:5\n  |\n\
+                    4 | import os\n5 | def g():\n  |     - previous definition of `g` here\n\
+                    6 |     pass\n7 | def g():\n  |     ^ `g` redefined here\n8 |     return os\n  \
+                    |\nhelp: Remove definition: `g`\n\nFound 1 error.\n";
+        let report = try_parse_text(text).unwrap();
+        assert!(report.is_complete());
+        assert_eq!(report.groups[0].locations, ["m.py:7"]);
+        assert!(report.as_ref().contains("\n 7 Redefinition"), "{report}");
+
+        // Without a simple mark, the line of the finding is not known.
+        for mark in ["|_____^", "- other"] {
+            assert!(!is_proven(&text.replace("^ `g`", mark)), "{mark}");
+        }
     }
 
     #[test]
