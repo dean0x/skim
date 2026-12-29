@@ -208,10 +208,9 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ["dotnet", "test", ..] => &[&["--logger", "trx"]],
         ["dprint", ..] => &[&["--list-different"]],
         ["git", "diff" | "show", ..] => &[&["--no-color"]],
-        ["git", "log", ..] => {
-            &[&["--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00%H%n%p%n%aN <%aE>%n%ad%n%B%x00"]]
-        }
-        ["git", "push", ..] => &[&["--porcelain"]],
+        ["git", "log", ..] => &[&[
+            "--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00%<(2,trunc)%N%x00%H%n%p%n%aN <%aE>%n%ad%n%B%x00",
+        ]],
         ["go", "test", ..] => &[&["-json"]],
         ["golangci-lint", ..] => &[&["--out-format", "json"]],
         ["jest", ..] => &[&["--json"]],
@@ -220,7 +219,6 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ["pytest", ..] => &[&["--tb=short"]],
         ["ruff", ..] => &[&["--output-format", "json"]],
         ["sqlite3", ..] => &[&["-header"], &["-separator", "|"]],
-        ["tree", ..] => &[&["--charset=ascii"]],
         _ => &[],
     }
 }
@@ -250,20 +248,17 @@ fn matches_with_flags(typed: &[&str], actual: &[&str]) -> bool {
 fn exact_call(typed: &[&str], calls: &[Vec<String>]) -> bool {
     let mut typed = typed.to_vec();
     typed[0] = typed[0].strip_prefix("./").unwrap_or(typed[0]);
-    let args = |index: usize| calls[index].iter().map(String::as_str).collect::<Vec<_>>();
-    if typed.starts_with(&["git", "status"]) && calls.len() == 2 {
-        let mut query = vec!["git", "status", "--porcelain=v2", "--branch"];
-        query.extend(&typed[2..]);
-        return args(0) == typed && args(1) == query;
-    }
-    // A `gh` body that is not a view comes from one run of the typed command.
-    if typed.starts_with(&["gh"]) && calls.len() == 2 {
-        return matches_with_flags(&typed, &args(0)) && args(1) == typed;
-    }
-    if calls.len() != 1 {
+    // `git log` asks the config whether the typed command shows ref names.
+    let query = ["git", "config", "--get", "log.decorate"];
+    let runs: Vec<Vec<&str>> = calls
+        .iter()
+        .map(|call| call.iter().map(String::as_str).collect())
+        .filter(|call: &Vec<&str>| !(typed.starts_with(&["git", "log"]) && call[..] == query))
+        .collect();
+    let [actual] = runs.as_slice() else {
         return false;
-    }
-    let actual = args(0);
+    };
+    let actual = actual.clone();
     if let (["npx", tool, tail @ ..], ["npx", "--no-install", actual_tool, actual_tail @ ..]) =
         (typed.as_slice(), actual.as_slice())
     {

@@ -27,6 +27,114 @@ pub(super) fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usiz
     Some((old_start, old_count, new_start, new_count, section))
 }
 
+/// How much of a unified diff the views of skim carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::cmd::git) enum Coverage {
+    /// Each line has a known form, and the text view holds what it says.
+    Full,
+    /// Each line has a known form, but the text view leaves out a fact, such as
+    /// a mode change. The text view must not stand for this diff.
+    Partial,
+    /// A line has no known form, such as a combined diff of a conflict. No view
+    /// of the parsed diff can stand for it.
+    Unknown,
+}
+
+/// The modes of a plain file and of a submodule. Each other mode (a program, a
+/// symlink) says something that the view does not show.
+const PLAIN_MODES: &[&str] = &["100644", "100755", "160000"];
+
+/// Check each line of `diff` against the forms that the parser and the views
+/// know. A hunk is known only if it has the line counts of its header.
+pub(in crate::cmd::git) fn diff_coverage(diff: &str) -> Coverage {
+    let mut lines = diff.lines().peekable();
+    let mut coverage = Coverage::Full;
+    let mut in_file = false;
+    let mut appears_or_goes = false;
+
+    while let Some(line) = lines.next() {
+        if line.starts_with("diff --git ") {
+            in_file = true;
+            appears_or_goes = false;
+            continue;
+        }
+        if !in_file {
+            return Coverage::Unknown;
+        }
+        if line.starts_with("@@ ") {
+            if !consume_hunk(line, &mut lines) {
+                return Coverage::Unknown;
+            }
+        } else if let Some(mode) = line.strip_prefix("new file mode ") {
+            appears_or_goes = true;
+            if mode != "100644" {
+                coverage = Coverage::Partial;
+            }
+        } else if line.starts_with("deleted file mode ") {
+            appears_or_goes = true;
+        } else if let Some(ids) = line.strip_prefix("index ") {
+            let mode = ids.split_once(' ').map(|(_, mode)| mode);
+            if mode.is_some_and(|mode| !PLAIN_MODES.contains(&mode)) {
+                coverage = Coverage::Partial;
+            }
+        } else if ["old mode ", "new mode ", "copy from ", "copy to "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        {
+            coverage = Coverage::Partial;
+        } else if line.starts_with("Binary files ") && line.ends_with(" differ") {
+            // The view shows "binary" in place of "added" or "deleted".
+            if appears_or_goes {
+                coverage = Coverage::Partial;
+            }
+        } else if ![
+            "--- ",
+            "+++ ",
+            "similarity index ",
+            "dissimilarity index ",
+            "rename from ",
+            "rename to ",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+        {
+            return Coverage::Unknown;
+        }
+    }
+    coverage
+}
+
+/// Read the lines of the hunk that `header` starts. Returns `false` if a line has
+/// no known form or the hunk does not have the counts of its header.
+fn consume_hunk<'a>(
+    header: &str,
+    lines: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+) -> bool {
+    let Some((_, mut old, _, mut new, _)) = parse_hunk_header(header) else {
+        return false;
+    };
+    while old > 0 || new > 0 {
+        let Some(line) = lines.next() else {
+            return false;
+        };
+        let (from_old, from_new) = match line.bytes().next() {
+            Some(b' ') => (1, 1),
+            Some(b'-') => (1, 0),
+            Some(b'+') => (0, 1),
+            Some(b'\\') => (0, 0),
+            _ => return false,
+        };
+        if from_old > old || from_new > new {
+            return false;
+        }
+        old -= from_old;
+        new -= from_new;
+    }
+    // The mark of a missing newline comes after the last line.
+    lines.next_if(|line| line.starts_with('\\'));
+    true
+}
+
 /// Scan extended headers from a `diff --git` block.
 ///
 /// Starting at `start`, reads lines until a hunk header (`@@`) or the next
@@ -293,6 +401,55 @@ mod tests {
     fn test_parse_hunk_header_large_line_numbers() {
         let result = parse_hunk_header("@@ -1000,50 +1050,60 @@");
         assert_eq!(result, Some((1000, 50, 1050, 60, "")));
+    }
+
+    // ========================================================================
+    // diff_coverage tests
+    // ========================================================================
+
+    const HEADER: &str = "diff --git a/f b/f\nindex 1a..2b 100644\n--- a/f\n+++ b/f\n";
+
+    fn coverage(body: &str) -> Coverage {
+        diff_coverage(&format!("{HEADER}{body}"))
+    }
+
+    #[test]
+    fn a_hunk_with_its_counts_is_full() {
+        let body = "@@ -1,2 +1,2 @@ fn a()\n one\n-two\n\\ No newline at end of file\n+2\n\\ No newline at end of file\n";
+        assert_eq!(coverage(body), Coverage::Full);
+        assert_eq!(diff_coverage(""), Coverage::Full);
+    }
+
+    #[test]
+    fn a_line_of_no_known_form_is_unknown() {
+        for diff in [
+            "diff --cc f\nindex 1a,2b..3c\n",
+            "* Unmerged path f\n",
+            " create mode 100644 g\ndiff --git a/f b/f\n",
+            "Submodule lib 1a..2b:\n",
+        ] {
+            assert_eq!(diff_coverage(diff), Coverage::Unknown, "{diff:?}");
+        }
+        for body in [
+            "@@ -1,2 +1,2 @@\n one\n",
+            "@@ -1 +1 @@\nword [-a-]{+b+}\n",
+            "@@ -1 +1 @@\n-a\n+b\n+c\n",
+            "commit 1a2b\n",
+        ] {
+            assert_eq!(coverage(body), Coverage::Unknown, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_fact_that_the_view_leaves_out_is_partial() {
+        for diff in [
+            "diff --git a/f b/f\nold mode 100644\nnew mode 100755\n",
+            "diff --git a/f b/f\nnew file mode 120000\nindex 0..1a\n",
+            "diff --git a/f b/g\nsimilarity index 100%\ncopy from f\ncopy to g\n",
+            "diff --git a/f b/f\nnew file mode 100644\nindex 0..1a\nBinary files /dev/null and b/f differ\n",
+        ] {
+            assert_eq!(diff_coverage(diff), Coverage::Partial, "{diff:?}");
+        }
     }
 
     // ========================================================================

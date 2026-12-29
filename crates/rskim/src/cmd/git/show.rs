@@ -84,7 +84,8 @@ use crate::runner::{CommandOutput, CommandRunner, MAX_OUTPUT_BYTES};
 use rayon::prelude::*;
 
 use super::diff::{
-    DiffMode, MAX_AST_FILE_COUNT, PARALLEL_THRESHOLD, parse_unified_diff, render_diff_file,
+    Coverage, DiffMode, MAX_AST_FILE_COUNT, PARALLEL_THRESHOLD, diff_coverage, parse_unified_diff,
+    render_diff_file,
 };
 use super::{build_analytics_label, finalize_git_output_owned, run_passthrough};
 
@@ -493,6 +494,56 @@ fn trim_body_blanks(body_lines: &[&str]) -> String {
     }
 }
 
+/// Split `git show` output before its first `diff --git` line.
+///
+/// The leading `\n` anchors the match to the start of a line, so a message that
+/// names `diff --git` does not split there.
+fn split_at_diff(raw: &str) -> (&str, &str) {
+    let split_pos = raw
+        .find("\ndiff --git ")
+        .map(|p| p + 1)
+        .unwrap_or(raw.len());
+    raw.split_at(split_pos)
+}
+
+/// Whether each line above the diff has a form that the view carries: one
+/// `commit <id>` line, `Merge`, `Author`, `Date`, the message and the notes.
+///
+/// The check of a signature, the names that point at the commit, a second commit
+/// and a combined diff have other forms.
+fn header_is_known(header_region: &str) -> bool {
+    let mut lines = header_region.lines();
+    let has_id = lines.next().is_some_and(|line| {
+        line.strip_prefix("commit ")
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    });
+    let fields_known = lines
+        .by_ref()
+        .take_while(|line| !line.is_empty())
+        .all(|line| {
+            ["Merge: ", "Author: ", "Date: "]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        });
+    has_id
+        && fields_known
+        && lines.all(|line| {
+            line.is_empty()
+                || line.starts_with("    ")
+                || (line.starts_with("Notes") && line.ends_with(':'))
+        })
+}
+
+/// How much of the output of `git show` for one commit the view carries.
+fn commit_coverage(raw: &str) -> Coverage {
+    let (header_region, diff_body) = split_at_diff(raw);
+    if header_is_known(header_region) {
+        diff_coverage(diff_body)
+    } else {
+        Coverage::Unknown
+    }
+}
+
 /// Parse the commit header and split off the diff body from `git show` output.
 ///
 /// Returns `(header, diff_body)` where `diff_body` starts at the first
@@ -521,15 +572,7 @@ fn parse_commit_header(raw: &str) -> Option<(CommitHeader, &str)> {
         return None;
     }
 
-    // Locate the split position between the commit header and the diff body.
-    // The leading `\n` anchors the match to the start of a line to avoid
-    // false positives inside commit message bodies that might mention
-    // `diff --git` textually.
-    let split_pos = raw
-        .find("\ndiff --git ")
-        .map(|p| p + 1)
-        .unwrap_or(raw.len());
-    let (header_region, diff_body) = raw.split_at(split_pos);
+    let (header_region, diff_body) = split_at_diff(raw);
 
     let mut header = CommitHeader::default();
     let body_lines = parse_header_lines(header_region, &mut header);
@@ -548,7 +591,7 @@ fn parse_commit_header(raw: &str) -> Option<(CommitHeader, &str)> {
 /// Split into `Success` and `Failure` so callers can record failure analytics
 /// at the call site without losing the stdout that git produced on the error
 /// path (e.g. partial output from `git show INVALID`). Mirrors the
-/// non-zero-exit recording pattern established in `run_parsed_command`
+/// non-zero-exit recording pattern established in `forward_failure`
 /// (cmd/git/mod.rs) and `diff/mod.rs`.
 enum ShowRawOutcome {
     Success {
@@ -600,11 +643,8 @@ fn run_git_show_raw(
         });
     }
 
-    if output.stdout.is_empty()
-        && !output.stderr.is_empty()
-        && exec::write_to_stderr(&super::shared::scrub_lines(&output.stderr))?
-            == exec::StdoutStatus::PipeClosed
-    {
+    // The warnings of git show next to the view, and before it.
+    if super::forward_stderr(&output.stderr)? == exec::StdoutStatus::PipeClosed {
         return Ok(ShowRawOutcome::PipeClosed);
     }
     Ok(ShowRawOutcome::Success {
@@ -713,6 +753,14 @@ fn render_show_diff(
     ))
 }
 
+/// What [`emit_show_commit`] needs to know about the run.
+#[derive(Clone, Copy)]
+struct EmitShow {
+    coverage: Coverage,
+    output_format: OutputFormat,
+    show_stats: bool,
+}
+
 /// Dispatch `ShowCommitResult` to the requested output format and record stats.
 ///
 /// Accepts ownership of `raw` to avoid cloning for the common text+analytics
@@ -727,11 +775,15 @@ fn emit_show_commit(
     result: ShowCommitResult,
     raw: String,
     label: String,
-    output_format: OutputFormat,
-    show_stats: bool,
+    shown: EmitShow,
     rec: crate::analytics::RecordingContext<'_>,
     duration: std::time::Duration,
 ) -> anyhow::Result<exec::StdoutStatus> {
+    let EmitShow {
+        coverage,
+        output_format,
+        show_stats,
+    } = shown;
     let rec_full = rec.with_tier("full");
     match output_format {
         OutputFormat::Json => {
@@ -759,7 +811,9 @@ fn emit_show_commit(
             // Binary files, 100%-similarity renames, and `old mode`/`new mode`-only
             // changes produce no hunk content, so `patch` is `None` — a real
             // information drop that requires `Lossy` and an ADR-011 class-1 marker.
-            let completeness = if result.files.iter().all(|f| f.patch.is_some()) {
+            let whole =
+                coverage == Coverage::Full && result.files.iter().all(|f| f.patch.is_some());
+            let completeness = if whole {
                 Completeness::Reencoded
             } else {
                 Completeness::Lossy
@@ -833,7 +887,7 @@ fn run_show_commit(
         } => {
             // Record analytics on the failure path so the DB reflects failed
             // `git show` invocations (Commit 9). raw == compressed
-            // (passthrough semantics) — mirrors run_parsed_command and
+            // (passthrough semantics) — mirrors forward_failure and
             // run_diff non-zero-exit recording. Move stdout: 1 allocation
             // (clone) on the analytics path, 0 when disabled (PF-018).
             super::finalize_git_output_passthrough(
@@ -852,8 +906,41 @@ fn run_show_commit(
     // args (before `--json` extraction) so the DB records the full invocation.
     let label = build_analytics_label("show", original_args, show_stats, rec.enabled);
 
-    let Some(result) = render_show_diff(&raw, global_flags, git_args) else {
-        // Not a regular commit (annotated tag, blob, tree, etc.) — passthrough.
+    let coverage = commit_coverage(&raw);
+    let stands = match output_format {
+        OutputFormat::Text => coverage == Coverage::Full,
+        OutputFormat::Json => coverage != Coverage::Unknown,
+    };
+    let result = stands
+        .then(|| render_show_diff(&raw, global_flags, git_args))
+        .flatten();
+    let Some(result) = result else {
+        // `--json` keeps its form: the text of git goes into the envelope.
+        if output_format == OutputFormat::Json && raw.starts_with("commit ") {
+            let json = serde_json::to_string_pretty(&serde_json::json!({"files": [], "raw": &raw}))
+                .map_err(|e| anyhow::anyhow!("failed to serialize show result: {e}"))?;
+            if exec::emit_json_envelope(
+                &json,
+                Completeness::Reencoded,
+                "git",
+                None,
+                exec::LineTermination::Newline,
+            )? == exec::StdoutStatus::PipeClosed
+            {
+                return Ok(exec::pipe_closed_exit());
+            }
+            finalize_git_output_owned(
+                raw,
+                json,
+                label,
+                show_stats,
+                rec.with_tier("passthrough"),
+                duration,
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        // Not a commit that the view can carry: an annotated tag, a blob, a
+        // tree, a second commit or a line of no known form.
         // Route through finalize so the analytics DB records a zero-compression
         // entry instead of silently dropping the invocation (HIGH-3).
         // raw == output; move raw into the passthrough variant: 1 allocation
@@ -871,8 +958,12 @@ fn run_show_commit(
         return Ok(ExitCode::SUCCESS);
     };
 
-    if emit_show_commit(result, raw, label, output_format, show_stats, rec, duration)?
-        == exec::StdoutStatus::PipeClosed
+    let shown = EmitShow {
+        coverage,
+        output_format,
+        show_stats,
+    };
+    if emit_show_commit(result, raw, label, shown, rec, duration)? == exec::StdoutStatus::PipeClosed
     {
         return Ok(exec::pipe_closed_exit());
     }

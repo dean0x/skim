@@ -15,12 +15,9 @@
 //! `+`/`-` markers.
 
 // Private: only accessed via run() dispatch in this module
-mod commit;
 mod diff;
-mod fetch;
 mod log;
 mod log_text;
-mod push;
 pub(super) mod shared;
 mod show;
 mod status;
@@ -31,7 +28,7 @@ use crate::cmd::execution as exec;
 use crate::cmd::{OutputFormat, user_has_flag};
 use crate::output::canonical::GitResult;
 use crate::output::fidelity::Completeness;
-use crate::runner::CommandRunner;
+use crate::runner::{CommandOutput, CommandRunner};
 
 // ============================================================================
 // Public entry point
@@ -101,11 +98,11 @@ pub(crate) fn run(
         }
         "status" => status::run_status(&global_flags, subcmd_args, show_stats, rec),
         "diff" => diff::run_diff(&global_flags, subcmd_args, show_stats, rec),
-        "fetch" => fetch::run_fetch(&global_flags, subcmd_args, show_stats, rec),
         "log" => log::run_log(&global_flags, subcmd_args, show_stats, rec),
         "show" => show::run_show(&global_flags, subcmd_args, show_stats, rec),
-        "commit" => commit::run_commit(&global_flags, subcmd_args, show_stats, rec),
-        "push" => push::run_push(&global_flags, subcmd_args, show_stats, rec),
+        "commit" | "fetch" | "push" => {
+            run_own_text(&global_flags, subcmd.as_str(), subcmd_args, show_stats, rec)
+        }
         other => {
             // D2: unknown git subcommands (branch, checkout, rev-parse, stash, …) are
             // forwarded to the real git binary unchanged. skim only compresses the
@@ -184,7 +181,7 @@ const MACHINE_CONTRACT_FLAGS: &[&str] = &[
     // Record formats git documents as stable for scripts.  `user_has_flag`'s
     // `=` rule makes `--porcelain` cover `--porcelain=v1` and `=v2` too.
     "--porcelain",
-    // Long form of `-z`; `cmd/git/status.rs` already classes it with `-z`.
+    // Long form of `-z`.
     "--null",
     // Fixed-column and tab-framed summaries.  A renderer that reflows these
     // columns changes the field boundaries a caller splits on.
@@ -235,19 +232,15 @@ const MACHINE_CONTRACT_FLAGS: &[&str] = &[
 /// appear **anywhere inside** a single-dash cluster.
 ///
 /// Cluster-aware on purpose.  `git status -sz` is a real invocation (measured:
-/// raw 13 B) whose `-z` an exact-token match would miss, and
-/// `cmd/git/status.rs`'s `CONFLICTING_SHORT_OPTS` scan is already cluster-aware
-/// — so an exact-token gate here would be *weaker* than what already ships,
-/// i.e. a regression introduced by the fix rather than a pre-existing gap.
+/// raw 13 B) whose `-z` an exact-token match would miss.
 ///
 /// `z` is the only member.  The set's other single-dash flag, `-q`, is matched
 /// as an exact token in [`MACHINE_CONTRACT_FLAGS`] instead, because git users
 /// bundle `-z` (`git status -sz`) and do not bundle `-q`; listing `q` here as
 /// well would only widen the false-positive surface with no case to serve.
 ///
-/// `-s` (`--short`) is deliberately **absent** — short format is a human-facing
-/// rendering that `cmd/git/status.rs` translates faithfully, and adding it here
-/// would turn `skim git status -sb` into raw passthrough.
+/// `-s` (`--short`) is deliberately **absent**: it is a human-facing format, so
+/// each handler decides what to do with it.
 const CONTRACT_SHORT_OPTS: &[char] = &['z'];
 
 /// Whether `args` carry a flag that makes this invocation's output a machine
@@ -444,8 +437,8 @@ fn json_envelope_would_misreport(subcmd: &str, args: &[String]) -> bool {
 /// `parse_diff` to find.
 ///
 /// `--json` reaches here only from the per-command gates this module does not
-/// own — `show.rs`'s `PASSTHROUGH_FLAGS` and `ShowMode::MultiRef`, and
-/// `fetch.rs`'s `--dry-run`/`--quiet` — where it was already a hard error
+/// own — `show.rs`'s `PASSTHROUGH_FLAGS` and `ShowMode::MultiRef`, and the
+/// `--help` of `commit`, `fetch` and `push` — where it was already a hard error
 /// before the shared gate existed (measured at `c2b4378`:
 /// `skim git show --raw --json HEAD` → `fatal: unrecognized argument: --json`,
 /// exit 1).  Stripping upgrades those to a lossless raw serve.  The complete
@@ -535,15 +528,16 @@ fn print_help() {
     println!("skim git <status|diff|fetch|log|show|commit|push> [args...]");
     println!();
     println!("  Compress git command output for LLM context windows.");
+    println!("  A view never leaves out a line that it does not know.");
     println!();
     println!("Subcommands:");
     println!("  status    Show compressed working tree status");
     println!("  diff      AST-aware diff with full function boundaries");
-    println!("  fetch     Show compressed fetch summary (new branches, tags, pruned)");
+    println!("  fetch     git's own output (--json holds each line)");
     println!("  log       Show compressed commit log");
     println!("  show      Show compressed commit or file content at a ref");
-    println!("  commit    Show compressed commit result (hash, subject, file stats)");
-    println!("  push      Show compressed push result (refs pushed, up-to-date, rejected)");
+    println!("  commit    git's own output (--json holds each line)");
+    println!("  push      git's own output (--json holds each line)");
     println!();
     println!("Global git flags (before subcommand):");
     println!("  -C <path>    Run as if git was started in <path>");
@@ -666,7 +660,7 @@ pub(super) fn build_analytics_label(
 /// Record token stats and fire-and-forget analytics for any git handler.
 ///
 /// Centralises the analytics + stats tail that previously appeared inline in
-/// `run_passthrough`, `run_parsed_command`, and the deleted `record_show_result`.
+/// `run_passthrough` and `forward_failure`.
 ///
 /// Two production variants:
 ///   - [`finalize_git_output_owned`] — callers that own both strings (raw ≠ output).
@@ -712,7 +706,7 @@ pub(super) fn finalize_git_output_owned(
 /// allocation on the analytics-enabled path, 0 on the disabled path.
 /// This is the PF-018 resolution: one clone + one move, not two clones.
 ///
-/// Call sites: `run_passthrough`, `run_parsed_command` non-zero exit,
+/// Call sites: `run_passthrough`, `forward_failure`,
 /// `run_diff` non-zero exit / empty diff / empty-after-parse, and the
 /// equivalent failure paths in `show.rs`.
 pub(super) fn finalize_git_output_passthrough(
@@ -748,9 +742,8 @@ fn scrubbed_if_changed(stream: &str) -> Option<String> {
 
 /// Run a git command with passthrough (no parsing).
 ///
-/// On success git's streams are written byte-for-byte.  On a non-zero exit
-/// the URL user-info in both streams is removed first, as `run_parsed_command`
-/// does for a failed run.  Git's own exit code is forwarded (fail-closed), so
+/// Git's streams are written byte-for-byte.  On a non-zero exit, and for `fetch`
+/// and `push`, the URL user-info in both streams is removed first.  Git's own exit code is forwarded (fail-closed), so
 /// `--quiet` / `--exit-code` callers can tell "differences found" (1) from an
 /// error (128).
 pub(super) fn run_passthrough(
@@ -763,9 +756,8 @@ pub(super) fn run_passthrough(
     let mut full_args: Vec<String> = global_flags.to_vec();
     full_args.push(subcmd.to_string());
     // skim's own view flags are not git flags, and this function is the shared
-    // sink every raw-serve path funnels through — the ADR-022 gate above plus
-    // the five per-command gates in `show.rs`, `fetch.rs`, `commit.rs` and
-    // `push.rs`.  Filtering here rather than at each gate means a call site
+    // sink every raw-serve path funnels through — the ADR-022 gate above, the
+    // gates in `show.rs`, and `commit`, `fetch` and `push`.  Filtering here rather than at each gate means a call site
     // cannot reintroduce the defect by forgetting to filter, and a future
     // narrowing of `MACHINE_CONTRACT_FLAGS` cannot bring it back.
     match strip_git_view_flags(args) {
@@ -792,8 +784,10 @@ pub(super) fn run_passthrough(
     let output = runner.run("git", &arg_refs)?;
 
     let exit_code = output.exit_code;
-    let failed = exit_code != Some(0);
-    let (scrubbed_stdout, scrubbed_stderr) = if failed {
+    // A remote or its hooks write the text of `fetch` and `push`, so it loses
+    // URL user-info also when the run passed.
+    let scrub = exit_code != Some(0) || matches!(subcmd, "fetch" | "push");
+    let (scrubbed_stdout, scrubbed_stderr) = if scrub {
         (
             scrubbed_if_changed(&output.stdout),
             scrubbed_if_changed(&output.stderr),
@@ -831,244 +825,122 @@ pub(super) fn run_passthrough(
     ))
 }
 
-/// Options for [`run_parsed_command`] that bundle infrequently-varied flags.
+/// Forward both streams of a git run that failed, and give git's exit code.
 ///
-/// Grouping these reduces the argument count to stay within Clippy's
-/// `too_many_arguments` limit while keeping all parameters documented together.
-///
-/// # No `Default` — intentional (ADR-011 / D1)
-///
-/// `completeness` has no sensible default: a `--json` handler that does not
-/// state whether its envelope carries everything git produced is exactly the
-/// silent-loss defect the disclosure split closes.  Deriving `Default` here
-/// would reintroduce a way to skip that decision, so it is deliberately absent
-/// — every construction site must spell the value out.
-pub(super) struct ParsedCommandOptions {
-    /// When `true`, the parser receives `stderr + stdout` combined.  Git fetch
-    /// writes its output to stderr; set to `true` for fetch, `false` otherwise.
-    pub combine_stderr: bool,
-    /// When `Some`, the net-savings guard compares the compressed result against
-    /// this string instead of the internal command's stdout.  Satisfies C-7: the
-    /// baseline must reflect the **user's literal command** output, not skim's
-    /// internally substituted command.  Pass `None` for standard behaviour.
-    pub raw_override: Option<String>,
-    /// Whether the `--json` envelope this run emits contains everything the raw
-    /// git command produced.  Consumed only on the JSON path; the text path is
-    /// governed by the net-savings guard instead.
-    pub completeness: Completeness,
-}
-
-impl ParsedCommandOptions {
-    /// Combined-stderr options: parser receives `stderr + stdout`, no baseline override.
-    ///
-    /// Used by commit, fetch, and push — all write their primary output to stderr.
-    /// Each states its own `completeness`; the constructor does not choose one.
-    pub fn combined(completeness: Completeness) -> Self {
-        Self {
-            combine_stderr: true,
-            raw_override: None,
-            completeness,
-        }
-    }
-}
-
-/// Run a git command and parse its output with the given parser function.
-///
-/// Callers are responsible for baking global flags into `subcmd_args` before
-/// calling this function.
-///
-/// `label` is the analytics label string built by the caller from the user's
-/// **original** (pre-rewrite) args via [`build_analytics_label`].
-///
-/// See [`ParsedCommandOptions`] for `combine_stderr`, `raw_override`, and
-/// `completeness` docs.
-///
-/// # AD-GIT-14 (2026-04-11) — analytics recording on non-zero exit
-///
-/// Previously, a non-zero exit code caused an early return with no analytics
-/// recording, so every failed git invocation was silently absent from the DB.
-/// The fix calls `finalize_git_output_passthrough` on the failure path using
-/// the empty stdout buffer, keeping analytics consistent with the passing path.
-/// `raw == compressed` on failure, so the single-clone passthrough variant is
-/// used (PF-018).  The same pattern applies to `run_diff` non-zero exits.
-pub(super) fn run_parsed_command<F>(
-    subcmd_args: &[String],
+/// URL user-info comes out first: git can put an auth token in a remote URL in
+/// an error message (PF-024). The run is recorded, so the DB shows failed runs.
+pub(super) fn forward_failure(
+    output: CommandOutput,
+    label: String,
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
-    output_format: OutputFormat,
-    label: String,
-    opts: ParsedCommandOptions,
-    parser: F,
-) -> anyhow::Result<ExitCode>
-where
-    F: FnOnce(&str) -> GitResult,
-{
-    let ParsedCommandOptions {
-        combine_stderr,
-        raw_override,
-        completeness,
-    } = opts;
-    let runner = CommandRunner::new();
-    let arg_refs: Vec<&str> = subcmd_args.iter().map(String::as_str).collect();
-    let output = runner.run("git", &arg_refs)?;
-
-    if output.exit_code != Some(0) {
-        // On failure, scrub credential URLs line-by-line before forwarding to
-        // stderr/stdout (PF-024).  Git push (and fetch/clone) embeds auth tokens
-        // in remote URLs on auth failures, e.g.:
-        //   fatal: unable to access 'https://ghp_xxx@github.com/org/repo.git'
-        // Without scrubbing these appear verbatim in the terminal.  This guard
-        // applies to all git subcommands going through run_parsed_command, not
-        // just push — generic protection is safer than a subcmd-specific gate.
-        let scrubbed_stderr = shared::scrub_lines(&output.stderr);
-        if !scrubbed_stderr.is_empty()
-            && exec::write_line_to_stderr(&scrubbed_stderr)? == exec::StdoutStatus::PipeClosed
-        {
-            return Ok(exec::pipe_closed_exit());
-        }
-        // Scrub stdout once; reuse for both terminal output and analytics (PF-024).
-        let scrubbed_stdout = shared::scrub_lines(&output.stdout);
-        if !scrubbed_stdout.is_empty()
-            && exec::write_line_to_stdout(&scrubbed_stdout)? == exec::StdoutStatus::PipeClosed
-        {
-            return Ok(exec::pipe_closed_exit());
-        }
-        let exit_code = output.exit_code;
-        // Record analytics even on non-zero exit so the DB reflects failed
-        // invocations (PF-018).
-        finalize_git_output_passthrough(
-            scrubbed_stdout,
-            label,
-            show_stats,
-            rec.with_tier("passthrough"),
-            output.duration,
-        );
-        return Ok(ExitCode::from(exec::exit_code_from_status(exit_code)));
+) -> anyhow::Result<ExitCode> {
+    let scrubbed_stderr = shared::scrub_lines(&output.stderr);
+    if !scrubbed_stderr.is_empty()
+        && exec::write_line_to_stderr(&scrubbed_stderr)? == exec::StdoutStatus::PipeClosed
+    {
+        return Ok(exec::pipe_closed_exit());
     }
-
-    let stderr_only = (output.stdout.is_empty()
-        && !output.stderr.is_empty()
-        && raw_override.as_ref().is_none_or(String::is_empty))
-    .then(|| shared::scrub_lines(&output.stderr));
-
-    // Git fetch writes to stderr; other subcommands write to stdout.
-    let raw: String = if combine_stderr {
-        format!("{}\n{}", output.stderr, output.stdout)
-    } else {
-        output.stdout
-    };
-
-    let result = parser(&raw);
-    // Capture parse_tier before result is consumed by rendering.
-    let parse_tier = result.parse_tier;
-
-    // Serialize first without printing so the net-savings guard can decide.
-    //
-    // Exemptions:
-    // - JSON output: must never be rewritten to non-JSON.
-    // - Already-passthrough tier: `raw` IS the body; guard is a no-op.
-    //
-    // "raw" baseline = raw_override when supplied (C-7: guard against the user's
-    // literal command output), otherwise post-ANSI-strip `raw` (stdout or combined
-    // stderr+stdout).
-    let guard_raw: &str = stderr_only
-        .as_deref()
-        .unwrap_or_else(|| raw_override.as_deref().unwrap_or(&raw));
-    let (result_str, effective_tier) = match output_format {
-        OutputFormat::Json => {
-            let json = serde_json::to_string_pretty(&result)
-                .map_err(|e| anyhow::anyhow!("failed to serialize result: {e}"))?;
-            // ADR-011 / D1 — the declaration comes from the caller
-            // (`ParsedCommandOptions::completeness`), because only the caller
-            // knows what its parser modelled.  `elided` is `None`: these
-            // parsers summarise into `operation`/`summary`/`details` with no
-            // 1:1 unit to count against the raw output.
-            if exec::emit_json_envelope(
-                &json,
-                completeness,
-                "git",
-                None,
-                exec::LineTermination::Newline,
-            )? == exec::StdoutStatus::PipeClosed
-            {
-                return Ok(exec::pipe_closed_exit());
-            }
-            (json, parse_tier)
-        }
-        OutputFormat::Text => {
-            let s = result.to_string();
-            let decision = exec::savings_decision(guard_raw, &s);
-            let tier_str: Option<&'static str> = if let Some(stderr) = stderr_only.as_deref()
-                && (!combine_stderr
-                    || parse_tier == Some("passthrough")
-                    || matches!(decision, exec::SavingsDecision::Passthrough))
-            {
-                if exec::write_line_to_stderr(stderr)? == exec::StdoutStatus::PipeClosed {
-                    return Ok(exec::pipe_closed_exit());
-                }
-                Some("passthrough")
-            } else if parse_tier.is_some_and(|t| t == "passthrough") {
-                // Already passthrough — skip guard, print as-is.
-                if exec::write_line_to_stdout(&s)? == exec::StdoutStatus::PipeClosed {
-                    return Ok(exec::pipe_closed_exit());
-                }
-                parse_tier
-            } else {
-                // Apply net-savings guard.
-                match decision {
-                    exec::SavingsDecision::Keep => {
-                        if exec::write_line_to_stdout(&s)? == exec::StdoutStatus::PipeClosed {
-                            return Ok(exec::pipe_closed_exit());
-                        }
-                        parse_tier
-                    }
-                    exec::SavingsDecision::Passthrough => {
-                        // Emit the user's raw output if available (C-7), otherwise
-                        // emit the internal command raw; record under "passthrough" tier.
-                        let emit_raw = raw_override.as_deref().unwrap_or(&raw);
-                        // Byte-exact: `emit_raw` is git's own stdout, and a
-                        // newline git never wrote is a divergence from raw that
-                        // no ADR-011 marker discloses.  Unreachable today —
-                        // every non-newline-terminated git format (`-z`,
-                        // `--null`, `--pretty=format:`, `--format=`) is in
-                        // `MACHINE_CONTRACT_FLAGS`, so the ADR-022 gate serves
-                        // it raw ahead of dispatch and it never reaches this
-                        // verdict.  Kept and routed here for the same reason
-                        // `status.rs` keeps its now-unreachable flag-stripping
-                        // arms: a future narrowing of the gate would return the
-                        // leak.  See `exec::emit_raw_passthrough_exact` for the
-                        // measurements on both arms.
-                        let (tier, status) = exec::emit_raw_passthrough_exact(emit_raw)?;
-                        if status == exec::StdoutStatus::PipeClosed {
-                            return Ok(exec::pipe_closed_exit());
-                        }
-                        Some(tier)
-                    }
-                }
-            };
-            (s, tier_str)
-        }
-    };
-
-    // Scrub credentials before analytics recording (PF-024).  The parser used
-    // the un-scrubbed `raw` to extract ref data; only the analytics copy needs
-    // scrubbing.
-    let analytics_raw = shared::scrub_lines(&raw);
-
-    // `analytics_raw` and `result_str` are owned here; move them directly.
-    // `label` is supplied by the caller from the user's original (pre-rewrite) args
-    // so the analytics DB records the invocation as the user typed it.
-    // `parse_tier` propagates the parser's tier annotation to the analytics DB (AD-GIT-12).
-    // When savings_decision flips to Passthrough, effective_tier overrides parse_tier.
-    finalize_git_output_owned(
-        analytics_raw,
-        result_str,
+    let scrubbed_stdout = shared::scrub_lines(&output.stdout);
+    if !scrubbed_stdout.is_empty()
+        && exec::write_line_to_stdout(&scrubbed_stdout)? == exec::StdoutStatus::PipeClosed
+    {
+        return Ok(exec::pipe_closed_exit());
+    }
+    finalize_git_output_passthrough(
+        scrubbed_stdout,
         label,
         show_stats,
-        rec.with_tier_opt(effective_tier),
+        rec.with_tier("passthrough"),
         output.duration,
     );
+    Ok(ExitCode::from(exec::exit_code_from_status(
+        output.exit_code,
+    )))
+}
 
+/// Write the stderr of a git run that passed, next to the view of its stdout.
+///
+/// The bytes are git's own; only URL user-info comes out.
+pub(super) fn forward_stderr(stderr: &str) -> anyhow::Result<exec::StdoutStatus> {
+    if stderr.is_empty() {
+        return Ok(exec::StdoutStatus::Written);
+    }
+    let scrubbed = scrubbed_if_changed(stderr);
+    exec::write_to_stderr(scrubbed.as_deref().unwrap_or(stderr))
+}
+
+/// A result that holds each line of `text`, for a `--json` envelope of a run
+/// that has no short view.
+pub(super) fn every_line(operation: &str, text: &str) -> GitResult {
+    let clean = crate::output::strip_ansi(text);
+    let lines: Vec<String> = clean
+        .lines()
+        .map(|line| shared::scrub_credential_url(line).into_owned())
+        .collect();
+    let summary = format!("{} lines, as git printed them", lines.len());
+    GitResult::new(operation.to_string(), summary, lines).with_tier("full")
+}
+
+/// Write the `--json` envelope of `result`, and return its text.
+pub(super) fn emit_git_json(
+    result: &GitResult,
+    completeness: Completeness,
+) -> anyhow::Result<(String, exec::StdoutStatus)> {
+    let json = serde_json::to_string_pretty(result)
+        .map_err(|e| anyhow::anyhow!("failed to serialize result: {e}"))?;
+    let status = exec::emit_json_envelope(
+        &json,
+        completeness,
+        "git",
+        None,
+        exec::LineTermination::Newline,
+    )?;
+    Ok((json, status))
+}
+
+/// Run `git commit`, `git fetch` or `git push`.
+///
+/// Each line that these print can be the one that the reader needs: the commit
+/// id, the text of a hook or of the server, a range, a forced update. So there
+/// is no short view. The reader gets git's own output, and git runs the typed
+/// command: skim adds no flag to a command that changes a repo. `--json` holds
+/// each line of both streams.
+fn run_own_text(
+    global_flags: &[String],
+    subcmd: &str,
+    args: &[String],
+    show_stats: bool,
+    rec: crate::analytics::RecordingContext<'_>,
+) -> anyhow::Result<ExitCode> {
+    let (git_args, output_format) = crate::cmd::extract_output_format(args);
+    if output_format == OutputFormat::Text || user_has_flag(args, &["--help"]) {
+        return run_passthrough(global_flags, subcmd, args, show_stats, rec);
+    }
+
+    let mut full_args: Vec<String> = global_flags.to_vec();
+    full_args.push(subcmd.to_string());
+    full_args.extend(git_args);
+    let label = build_analytics_label(subcmd, args, show_stats, rec.enabled);
+    let arg_refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
+    let output = CommandRunner::new().run("git", &arg_refs)?;
+    if output.exit_code != Some(0) {
+        return forward_failure(output, label, show_stats, rec);
+    }
+
+    let text = format!("{}{}", output.stderr, output.stdout);
+    let (json, status) = emit_git_json(&every_line(subcmd, &text), Completeness::Reencoded)?;
+    if status == exec::StdoutStatus::PipeClosed {
+        return Ok(exec::pipe_closed_exit());
+    }
+    finalize_git_output_owned(
+        shared::scrub_lines(&text),
+        json,
+        label,
+        show_stats,
+        rec.with_tier("full"),
+        output.duration,
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1299,7 +1171,7 @@ mod tests {
         );
     }
 
-    /// Documents that `run_parsed_command` records analytics on non-zero exit.
+    /// Documents that a failed run records analytics.
     ///
     /// Previously, a non-zero exit returned early without recording, causing
     /// failed invocations (e.g., `git log` on a bare repo) to be invisible in
@@ -1367,14 +1239,14 @@ mod tests {
     /// before being written to the terminal AND before being recorded in
     /// analytics.db on the non-zero exit path.
     ///
-    /// We cannot drive `run_parsed_command` end-to-end in a unit test (it
-    /// shells out to a real `git` binary).  Instead we test the scrubbing
+    /// We cannot drive `forward_failure` end-to-end in a unit test (it
+    /// writes to the terminal).  Instead we test the scrubbing
     /// helper directly on the kind of line that git emits on auth failures:
     ///
     ///   fatal: unable to access 'https://ghp_xxx@github.com/org/repo.git':
     ///     The requested URL returned error: 403
     ///
-    /// The scrubbing logic in `run_parsed_command` calls `shared::scrub_credential_url`
+    /// The scrubbing logic in `forward_failure` calls `shared::scrub_credential_url`
     /// line-by-line on both stderr and stdout before forwarding to the terminal
     /// and before passing to `finalize_git_output_passthrough`.
     #[test]
@@ -1485,10 +1357,7 @@ mod tests {
 
     /// `-z` is matched inside a bundled short cluster, not only as a lone token.
     ///
-    /// `git status -sz` is a real invocation.  `status.rs`'s own
-    /// `CONFLICTING_SHORT_OPTS` scan is already cluster-aware, so an
-    /// exact-token gate here would be *weaker* than the shipped behaviour — a
-    /// regression introduced by this fix rather than a pre-existing gap.
+    /// `git status -sz` is a real invocation that an exact-token gate misses.
     #[test]
     fn contract_shorts_are_matched_inside_a_cluster() {
         for cluster in ["-z", "-sz", "-zs", "-uz", "-bz"] {
@@ -1501,10 +1370,9 @@ mod tests {
 
     /// `-s` / `--short` / `--long` are NOT contracts and must not be gated.
     ///
-    /// Short format is a human-facing rendering that `status.rs` translates
-    /// faithfully; gating it would turn `skim git status -sb` — which has its
-    /// own pinned test — into raw passthrough.  `--oneline` is excluded for the
-    /// same reason: `log.rs` answers it by injecting an equivalent `--format`.
+    /// Short format is a human-facing format, so the status handler decides.
+    /// `--oneline` is excluded too: `log.rs` answers it by injecting an
+    /// equivalent `--format`.
     #[test]
     fn non_contract_flags_are_not_gated() {
         for args in [

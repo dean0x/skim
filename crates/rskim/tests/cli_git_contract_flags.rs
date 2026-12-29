@@ -400,10 +400,8 @@ fn status_porcelain_nul_stream_gains_no_trailing_newline() {
 
 /// The gate matches `-z` inside a **bundled short cluster**.
 ///
-/// `git status -sz` is a real invocation, and `status.rs`'s own
-/// conflicting-flag scan has always been cluster-aware — so an exact-token gate
-/// would have been *weaker* than the shipped behaviour rather than a
-/// pre-existing limitation.  Pinning `-sz` stops the cluster-awareness from
+/// `git status -sz` is a real invocation that an exact-token gate would miss.
+/// Pinning `-sz` stops the cluster-awareness from
 /// silently regressing into an exact-token match.
 ///
 /// Measured on this fixture against the unfixed binary: 33 B raw against 34 B
@@ -422,8 +420,8 @@ fn status_short_nul_cluster_is_byte_identical_to_git() {
 
 /// `-s` alone is NOT a contract and must keep reaching the status handler.
 ///
-/// Short format is a human-facing rendering that `status.rs` translates
-/// faithfully.  Adding `s` to `CONTRACT_SHORT_OPTS` would turn `skim git status
+/// Short format is a human-facing format that the status handler answers, with
+/// git's own text.  Adding `s` to `CONTRACT_SHORT_OPTS` would turn `skim git status
 /// -sb` — which has its own pinned test in `cli_git.rs` — into raw passthrough,
 /// so the exclusion is pinned here from the other side.
 #[test]

@@ -34,6 +34,8 @@ SKIM_PASSTHROUGH=1 skim cargo test
 
 `env` and `printenv` keep their credential redaction with this setting.
 
+`skim tree` leaves out names below the fourth level and names past the first 100. A marker gives their exact count. `ls`, `find`, `grep` and `rg` print the output of the tool.
+
 ## Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`
 - Extracts failures, assertions, pass/fail counts while stripping noise
@@ -54,6 +56,9 @@ SKIM_PASSTHROUGH=1 skim cargo test
 - Extracts vulnerabilities, version conflicts, and dependency issues
 
 ## Git Output Compression (`skim git`)
+A short view never leaves out a line that skim does not know. A warning of git on stderr always shows.
+- **`skim git status`** -- a short view of a normal status. A repo with a rebase, merge, cherry-pick, revert, bisect or `am` that is not finished, a conflict, a detached HEAD or a submodule with changes gets git's own output
+- **`skim git commit`, `skim git fetch`, `skim git push`** -- git's own output: the commit id, the text of hooks and of the server, ranges and forced updates all matter. `--json` holds each line
 - **`skim git diff`** -- makes a view of the changed lines and prints it only if it is smaller than git's own diff. Otherwise skim prints git's diff unchanged. This occurs often: for 14 commits of this repository, the view was smaller 6 times and saved 4% to 9% of the bytes
   - The view shows the changed lines of each hunk. A line with the prefix `~` is a declaration header from outside the hunk, which git did not print
   - `--mode structure` adds unchanged functions as signatures, and `--mode full` adds the rest of each file. The same size rule applies, and these views are larger. For the same 14 commits, skim printed git's diff each time

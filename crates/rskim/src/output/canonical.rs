@@ -297,8 +297,7 @@ impl fmt::Display for TestResult {
 /// # Call sites (files that call `.with_tier(...)`)
 ///
 /// - `crates/rskim/src/cmd/git/log.rs`
-/// - `crates/rskim/src/cmd/git/status.rs` (if present)
-/// - `crates/rskim/src/cmd/git/fetch.rs`
+/// - `crates/rskim/src/cmd/git/status.rs`
 /// - `crates/rskim/src/cmd/git/diff/mod.rs`
 /// - `crates/rskim/src/cmd/git/show.rs`
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3164,8 +3163,7 @@ mod tests {
     }
 
     #[test]
-    fn test_show_commit_result_date_is_json_only() {
-        // date must appear in JSON but not in the text render.
+    fn test_show_commit_result_date_is_in_text_and_json() {
         let result = ShowCommitResult::new(
             "fedcba9".to_string(),
             "Grace".to_string(),
@@ -3178,8 +3176,8 @@ mod tests {
         );
         let text = result.to_string();
         assert!(
-            !text.contains("2024-05-15"),
-            "date must NOT appear in text render (JSON-only): {text}"
+            text.contains("2024-05-15"),
+            "date must appear in the text render: {text}"
         );
         let json = serde_json::to_string(&result).unwrap();
         assert!(
@@ -3281,11 +3279,9 @@ mod tests {
 /// represented as [`DiffFileEntry`] — the same type used by `DiffResult` — to
 /// keep the JSON shape consistent across all diff-bearing results.
 ///
-/// # Field visibility
+/// # Text render
 ///
-/// The `date` field is serialized to JSON but intentionally omitted from the
-/// text render: the single-line summary (`<hash> <author> — <subject>`) is
-/// already compact; callers that need the full date should use `--json`.
+/// The summary line is `<hash> <author>, <date> — <subject>`.
 ///
 /// # AD-GIT-8 (2026-04-11) — body and parents
 ///
@@ -3300,7 +3296,7 @@ pub(crate) struct ShowCommitResult {
     pub(crate) hash: String,
     /// Author string (name + email).
     pub(crate) author: String,
-    /// Commit date (JSON-only; omitted from text render for terseness).
+    /// Commit date.
     pub(crate) date: String,
     /// Commit subject (first line of commit message).
     pub(crate) subject: String,
@@ -3349,6 +3345,7 @@ impl ShowCommitResult {
         let rendered = Self::render(
             &hash,
             &author,
+            &date,
             &subject,
             &body,
             parents.as_deref(),
@@ -3376,6 +3373,7 @@ impl ShowCommitResult {
     fn render(
         hash: &str,
         author: &str,
+        date: &str,
         subject: &str,
         body: &str,
         parents: Option<&str>,
@@ -3387,7 +3385,7 @@ impl ShowCommitResult {
         if let Some(p) = parents {
             let _ = writeln!(output, "Merge: {p}");
         }
-        let _ = write!(output, "{short} {author} \u{2014} {subject}");
+        let _ = write!(output, "{short} {author}, {date} \u{2014} {subject}");
         if !body.is_empty() {
             let _ = write!(output, "\n{body}");
         }
