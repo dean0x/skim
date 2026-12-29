@@ -1519,6 +1519,14 @@ fn merge_counted_file(
 }
 
 impl FileScan {
+    /// Whether the second pass writes the role counts, so the first pass needs
+    /// none. That is the first pass of an exact file. A file with no counted
+    /// line has no second pass: it is `link_only`, and no output reads its role
+    /// counts.
+    fn roles_replaced(&self) -> bool {
+        self.exact.is_some() && !self.counted_view
+    }
+
     pub(super) fn word_input(&self) -> WordInput<'_> {
         WordInput {
             path: &self.path,
@@ -1720,7 +1728,7 @@ fn phase_b_file(
         &mut file,
     );
     file.added_place = added.and_then(AddedSearch::choose);
-    let counted = if exact.is_some()
+    let counted = if file.roles_replaced()
         && let Some(words) = prefilter
         && m.lines > 0
     {
@@ -2281,10 +2289,9 @@ fn collect_lines(
     };
     let prefilter = counted_pass.as_ref().map(|pass| pass.words);
     let pattern = prefilter.and_then(|words| words.prefilter.as_ref());
-    // The second pass of an exact file writes its role counts, and no output
-    // reads those of a `link_only` file, which has no second pass. So the first
-    // pass needs a role only for a definition line or a stored line.
-    let roles_replaced = file.exact.is_some() && !file.counted_view;
+    // With replaced role counts, a role is necessary only for a definition line
+    // or a stored line.
+    let roles_replaced = file.roles_replaced();
     // In an identifier query a declared name can be `partial`. A word list is
     // never such a query.
     debug_assert!(!(roles_replaced && identifier));
