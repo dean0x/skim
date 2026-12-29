@@ -10,9 +10,9 @@
 //! # AD-LINT-20 (2026-04-15) — check/format split for prettier
 //!
 //! `prettier --check` detects files that need formatting (existing behaviour).
-//! `prettier --write` (or `-w`) rewrites files and emits one file path per line
-//! on stdout. These are handled by separate `run_check` and `run_format` paths
-//! dispatched via `is_format_mode`.
+//! `prettier --write` (or `-w`) rewrites files and prints one line for each file on
+//! stdout. These are handled by separate `run_check` and `run_format` paths dispatched
+//! via `is_format_mode`.
 
 use std::sync::LazyLock;
 
@@ -57,7 +57,7 @@ static RE_PRETTIER_SUMMARY: LazyLock<Regex> =
 static RE_PRETTIER_FILE_PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^(.+\.[a-zA-Z]{1,6})\s+needs? formatting").unwrap());
 
-/// AD-LINT-20 (2026-04-15) — format mode: match a file path written by `prettier --write`.
+/// AD-LINT-20 (2026-04-15) — format mode: match a line that holds only a file path.
 ///
 /// A written path is a line containing at least one `.` and a short extension,
 /// with no surrounding structure. We use a simple `^(.+\.[a-zA-Z]{1,6})$` anchored
@@ -158,14 +158,14 @@ fn prepare_format_args(cmd_args: &mut Vec<String>) {
 ///
 /// # AD-LINT-20 (2026-04-15) — prettier --write output parsing
 ///
-/// `prettier --write` prints one reformatted file path per line to stdout:
+/// Prettier 3 prints one line for each file to stdout, with the time:
 /// ```text
-/// src/App.tsx
-/// src/components/Header.tsx
-/// src/utils/format.ts
+/// src/App.tsx 16ms
+/// src/utils/format.ts 3ms (unchanged)
 /// ```
 ///
-/// Exit 0 with empty stdout = all files already formatted → `{tool} OK (N files formatted)`.
+/// This text shows as it is. Only a list with nothing but file paths gets the line
+/// `prettier OK (N files formatted)`. Exit 0 with an empty stdout gives `N` = 0.
 fn parse_format_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     // Tier 1: parse written file paths from stdout
     if let Some(result) = try_parse_format_structured(&output.stdout) {
@@ -190,7 +190,7 @@ fn parse_format_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     ParseResult::Passthrough(combined.into_owned())
 }
 
-/// Tier 1: structured parse of `prettier --write` output (one path per line).
+/// Tier 1: a list with one file path in each line and no other text.
 fn try_parse_format_structured(stdout: &str) -> Option<LintResult> {
     if stdout.trim().is_empty() {
         return None;
