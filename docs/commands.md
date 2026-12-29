@@ -67,7 +67,7 @@ Some views of cloud, network and database tools:
 - `skim eslint`, `skim ruff check` and `skim swiftlint` run the command without an added report format. Their view keeps the message, the place and the rule of each finding. A message that repeats in a file, or in many files, can show one time with all its places
 - The view of these three linters shows only if it is clearly shorter: at most 3/4 of the characters of the tool text, where a run of blanks counts as one. Else the text of the tool shows. `npm run` with `eslint` follows the same rule
 - If `ruff check` cannot parse a file, the text of `ruff` shows
-- If a message has more than one line, the text of the tool shows, because no line then proves its file and its rule
+- If a message in the text of the tool has more than one line, that text shows, because no line then proves its file and its rule
 - If the view of `ruff check` hides source lines, a line on stderr says so, also for a run that passed
 - A clean run of `eslint` or `golangci-lint` 1 prints nothing, as the tool itself does. Use the exit code in scripts
 - A warning that a linter writes on stderr shows as it is, next to the view
