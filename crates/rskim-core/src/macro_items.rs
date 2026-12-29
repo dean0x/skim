@@ -176,9 +176,13 @@ fn read_blocks(parser: &mut Parser, parsed: &mut MacroItemParse, source: &str) {
             if !charge(&mut parsed.extra_bytes, slice.len(), level_limit) {
                 return;
             }
-            let scan = parser.parse(slice).map_or(SliceScan::NotItems, |tree| {
-                scan_slice(tree.root_node(), source, body.start)
-            });
+            // `charge` limits bytes, not time: error recovery costs the square
+            // of a body's length. A body with an error is not read in any case.
+            let scan = parser
+                .parse_clean(slice)
+                .map_or(SliceScan::NotItems, |tree| {
+                    scan_slice(tree.root_node(), source, body.start)
+                });
             match scan {
                 SliceScan::Items(nested) => {
                     pending.extend(nested);
@@ -725,5 +729,77 @@ mod tests {
         let first = parser.parse(source).unwrap();
 
         assert!(parse_from_first(&mut parser, &first, source, copy).is_none());
+    }
+
+    /// Bodies that are not items. Each one costs time with the square of its
+    /// length when its parse runs to the end.
+    fn bodies_with_an_error() -> [(&'static str, String); 8] {
+        let numbers: String = (0..20_000).map(|i| format!("0x{i:02x}, ")).collect();
+        let names: String = (0..20_000).map(|i| format!("Name{i}, ")).collect();
+        let rows: String = (0..10_000)
+            .map(|i| format!("0x{i:02x} => Op{i},\n"))
+            .collect();
+        let quotes = "'a 'b ".repeat(20_000);
+        [
+            ("numbers", numbers.clone()),
+            ("names", names),
+            ("rows", rows),
+            ("quotes", quotes.clone()),
+            ("dollars", "$ a ".repeat(80_000)),
+            ("item, then numbers", format!("fn a() {{}} {numbers}")),
+            ("quotes in a function", format!("fn a() {{ {quotes} }}")),
+            (
+                "clean items, then numbers",
+                format!("{}{numbers}", "struct A;\n".repeat(2_000)),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_body_with_an_error_stops_its_parse() {
+        let mut parser = Parser::new(Language::Rust).unwrap();
+        for (name, body) in bodies_with_an_error() {
+            assert!(parser.parse_clean(&body).is_none(), "{name}");
+        }
+    }
+
+    /// Short tokens give the most parse steps for each byte, and some of these
+    /// have two readings, of which one stops at an error.
+    #[test]
+    fn a_clean_dense_body_is_never_stopped() {
+        let mut parser = Parser::new(Language::Rust).unwrap();
+        for body in [
+            "struct A;".repeat(3_000),
+            "a!();".repeat(4_000),
+            ";".repeat(20_000),
+            format!("fn f() {{ {} }}", "a<b;".repeat(4_000)),
+            format!("fn f() {{ {} }}", "a::<b>();".repeat(2_000)),
+            format!("fn f() {{ {} }}", "(a) - b; {} *c; || d;".repeat(1_000)),
+            format!("fn f() {{ let _ = {}x; }}", "&".repeat(10_000)),
+            format!("fn f() {{ let _ = 1{}; }}", "+1".repeat(10_000)),
+            format!("type T = {}u8{};", "A<".repeat(3_000), ">".repeat(3_000)),
+            format!("const A: [u8; 9] = [{}];", "0,".repeat(20_000)),
+            format!("/*{}*/ fn f() {{}}", "x ".repeat(100_000)),
+        ] {
+            let tree = parser.parse_clean(&body);
+            let head = &body[..40.min(body.len())];
+            assert!(tree.is_some_and(|t| !t.root_node().has_error()), "{head}");
+        }
+    }
+
+    #[test]
+    fn each_block_with_an_error_stops_only_its_own_parse() {
+        let numbers: String = (0..2_000).map(|i| format!("{i}, ")).collect();
+        let flat = format!("table! {{ {numbers} }}");
+        let inner = format!("inner! {{ {numbers} }}");
+        let source = format!("{flat}\nouter! {{ fn kept() {{}} {inner} }}\n");
+        let mut parser = Parser::new(Language::Rust).unwrap();
+
+        let parsed = parse_macro_items(&mut parser, &source).unwrap();
+
+        assert_eq!(parser.stopped_parses, 2);
+        assert_eq!(parsed.calls.len(), 1);
+        let unread: Vec<_> = parsed.not_read.iter().map(|r| &source[r.clone()]).collect();
+        assert_eq!(unread, [flat, inner]);
     }
 }

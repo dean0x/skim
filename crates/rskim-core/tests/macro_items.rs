@@ -265,3 +265,45 @@ fn a_cut_walk_of_the_copy_keeps_the_first_tree() {
     );
     assert_eq!(unread(&parsed, &source), [block]);
 }
+
+#[test]
+fn a_stopped_body_is_reported_and_the_next_block_is_read() {
+    let numbers: String = (0..20_000).map(|i| format!("0x{i:02x}, ")).collect();
+    let table = format!("table! {{ {numbers} }}");
+    let source = format!("{table}\ngood! {{ fn kept() {{}} }}\n");
+    let parsed = parse(&source);
+
+    assert_eq!(unread(&parsed, &source), [table]);
+    assert_eq!(scan(&parsed, &source).decls[0].name, "kept");
+}
+
+#[test]
+fn a_parser_gives_a_full_parse_after_a_stop() {
+    let numbers: String = (0..2_000).map(|i| format!("{i}, ")).collect();
+    let table = format!("table! {{ {numbers} }}");
+    let next = "struct Next;\ngood! { fn after() {} }\n";
+    let mut parser = Parser::new(Language::Rust).unwrap();
+    parse_macro_items(&mut parser, &table).unwrap();
+
+    let parsed = parse_macro_items(&mut parser, next).unwrap();
+
+    assert_eq!(
+        parsed.tree.root_node().to_sexp(),
+        parse(next).tree.root_node().to_sexp()
+    );
+    assert_eq!(scan(&parsed, next).decls.len(), 2);
+}
+
+#[test]
+fn a_large_clean_body_is_read() {
+    let note = "x".repeat(220);
+    let items: String = (0..2_000)
+        .map(|i| format!("/// {note}\npub fn item{i}(a: u8) -> u8 {{ a.wrapping_add(1) }}\n"))
+        .collect();
+    let source = format!("wrap! {{\n{items}}}\n");
+    assert!(source.len() > 500 * 1024);
+    let parsed = parse(&source);
+
+    assert!(parsed.not_read.is_empty());
+    assert_eq!(scan(&parsed, &source).decls.len(), 2_000);
+}
