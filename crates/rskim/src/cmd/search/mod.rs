@@ -114,7 +114,7 @@ fn print_help() -> ExitCode {
 
 /// End a command with exit 2: the message on stderr with the program prefix,
 /// and with `json` the error object on stdout.
-fn fail(message: &str, json: bool) -> ExitCode {
+pub(crate) fn fail(message: &str, json: bool) -> ExitCode {
     if json {
         match write_line_to_stdout(&render::json_error(message)) {
             Ok(StdoutStatus::Written) => {}

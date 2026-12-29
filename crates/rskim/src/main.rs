@@ -213,8 +213,112 @@ fn wrapper_flag_zone(pre_sep: &[String]) -> &[String] {
     &pre_sep[..0]
 }
 
-/// Pre-parse `std::env::args()` to decide whether to route to a subcommand
-/// or fall through to the existing file operation path.
+/// Exit code for CLI usage errors (including invalid UTF-8 arguments).
+const USAGE_EXIT_CODE: u8 = 2;
+
+/// Usage error text when a command-line argument is not valid UTF-8.
+const NON_UTF8_ARG_ERROR: &str = "argument is not valid UTF-8";
+
+/// Which usage-error formatter applies when `argv[1..]` contains invalid UTF-8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NonUtf8Target {
+    /// `skim search` — prints `skim search: …` on stderr and, when `json`,
+    /// `{"error": …}` on stdout.
+    Search { json: bool },
+    /// `skim graph` — prints `skim graph: …` on stderr and, when `json`,
+    /// `{"error": …}` on stdout.
+    Graph { json: bool },
+    /// Any other `skim` command or PATH wrapper — prints `skim: …` on stderr.
+    Generic,
+}
+
+/// Convert `args` (`argv[1..]`) to UTF-8 strings, returning `None` if any
+/// argument contains invalid UTF-8.
+fn decode_utf8_args(args: &[std::ffi::OsString]) -> Option<Vec<String>> {
+    args.iter()
+        .map(|arg| arg.to_str().map(str::to_owned))
+        .collect()
+}
+
+/// Whether raw subcommand arguments ask for `--json` before a POSIX `--`.
+///
+/// Mirrors `cmd::search::args::wants_json` on `&[OsString]` so non-UTF-8
+/// arguments never block detecting `--json`.
+fn wants_json_os(args: &[std::ffi::OsString]) -> bool {
+    args.iter()
+        .take_while(|a| a.as_os_str() != "--")
+        .any(|a| a.as_os_str() == "--json")
+}
+
+/// Classify a non-UTF-8 invocation so commands that support `--json` error
+/// objects (`search` and `graph`) still emit their documented error shape.
+///
+/// Follows the same leading-flag skip rule as [`first_positional`]. If a
+/// non-UTF-8 token appears before any subcommand name (either as a standalone
+/// token or as the value of a leading value-taking flag), the error belongs to
+/// top-level `skim` rather than a subcommand after it.
+fn classify_non_utf8_target(
+    wrapper_tool: Option<&str>,
+    cli_args: &[std::ffi::OsString],
+) -> NonUtf8Target {
+    if wrapper_tool.is_some() {
+        return NonUtf8Target::Generic;
+    }
+
+    let mut i = 0;
+    let subcommand = loop {
+        let Some(arg) = cli_args.get(i) else {
+            break None;
+        };
+        let Some(text) = arg.to_str() else {
+            break None;
+        };
+        if text == "--" {
+            break None;
+        }
+        if text.starts_with('-') {
+            if text.contains('=') {
+                i += 1;
+            } else if is_flag_with_value(text) {
+                if cli_args.get(i + 1).and_then(|v| v.to_str()).is_none() {
+                    break None;
+                }
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        break Some((text, &cli_args[i + 1..]));
+    };
+
+    match subcommand {
+        Some(("search", rest)) => NonUtf8Target::Search {
+            json: wants_json_os(rest),
+        },
+        Some(("graph", rest)) => NonUtf8Target::Graph {
+            json: wants_json_os(rest),
+        },
+        _ => NonUtf8Target::Generic,
+    }
+}
+
+/// Report a non-UTF-8 argument usage error and return exit code 2 (or 141 if a
+/// JSON error write hits a closed stdout pipe).
+fn fail_non_utf8_args(wrapper_tool: Option<&str>, cli_args: &[std::ffi::OsString]) -> ExitCode {
+    match classify_non_utf8_target(wrapper_tool, cli_args) {
+        NonUtf8Target::Search { json } => cmd::fail_search_usage(NON_UTF8_ARG_ERROR, json),
+        NonUtf8Target::Graph { json } => cmd::fail_graph_usage(NON_UTF8_ARG_ERROR, json),
+        NonUtf8Target::Generic => {
+            let _ = cmd::execution::write_line_to_stderr(&format!("skim: {NON_UTF8_ARG_ERROR}"));
+            ExitCode::from(USAGE_EXIT_CODE)
+        }
+    }
+}
+
+/// Pre-parse `args` (`argv[1..]`, already validated as UTF-8) to decide
+/// whether to route to a subcommand or fall through to the existing file
+/// operation path.
 ///
 /// Disambiguation rules (priority-ordered, first match wins):
 ///
@@ -228,11 +332,7 @@ fn wrapper_flag_zone(pre_sep: &[String]) -> &[String] {
 /// | Contains `*`, `?`, `[`, or `{`                  | FileOperation |
 /// | Is known subcommand                           | Subcommand    |
 /// | Everything else                               | FileOperation |
-fn resolve_invocation() -> anyhow::Result<Invocation> {
-    let raw_args: Vec<String> = std::env::args().collect();
-    // Skip argv[0] (the binary name)
-    let args = &raw_args[1..];
-
+fn resolve_invocation(args: &[String]) -> anyhow::Result<Invocation> {
     // Shared with the skim-flag zone in `main()` so the two cannot drift.
     let Some(pos_idx) = first_positional(args) else {
         return Ok(Invocation::FileOperation);
@@ -759,7 +859,7 @@ fn validate_symbol_args(args: &Args, mode_given: bool) -> anyhow::Result<()> {
 /// - stem is a meta subcommand (`init`, `stats`, etc.) — those should not be symlinked
 ///
 /// This function is `pub(crate)` only for testability. `main()` calls it via
-/// the `detect_argv0_dispatch()` wrapper that reads real `std::env::args()`.
+/// `wrapper_tool_from_argv0()`, which reads `argv[0]` from `std::env::args_os()`.
 ///
 /// DESIGN: passthrough mode (`SKIM_PASSTHROUGH=1`) is intentionally NOT checked
 /// here. The handler dispatched from `cmd::dispatch()` already checks it
@@ -780,11 +880,12 @@ pub(crate) fn detect_argv0_for(name: &str) -> bool {
     true
 }
 
-/// Extract the file stem from an `argv[0]` string.
+/// Extract the file stem from an `argv[0]` OS string.
 ///
 /// Returns the last path component (without extension) of `argv0` as a
-/// `String`, or `None` if the path has no file name component or contains
-/// non-UTF-8 bytes.
+/// `String`, or `None` if the path has no file name component or its stem
+/// contains non-UTF-8 bytes. Non-UTF-8 bytes in parent directory components do
+/// not prevent extracting a valid UTF-8 stem.
 ///
 /// Examples:
 /// - `"/Users/x/.skim/bin/git"` → `Some("git")`
@@ -792,9 +893,9 @@ pub(crate) fn detect_argv0_for(name: &str) -> bool {
 /// - `"rskim"` → `Some("rskim")`
 ///
 /// Extracted as a pure function so it can be unit-tested independently of
-/// `std::env::args()`.
-fn extract_argv0_stem(argv0: &str) -> Option<String> {
-    std::path::Path::new(argv0)
+/// `std::env::args_os()`.
+fn extract_argv0_stem(argv0: impl AsRef<std::ffi::OsStr>) -> Option<String> {
+    std::path::Path::new(argv0.as_ref())
         .file_stem()?
         .to_str()
         .map(str::to_string)
@@ -804,20 +905,11 @@ fn extract_argv0_stem(argv0: &str) -> Option<String> {
 ///
 /// `Some("git")` when invoked as `~/.skim/bin/git`; `None` for a `skim`-typed
 /// invocation.  Sole composition of [`extract_argv0_stem`] + [`detect_argv0_for`]
-/// — both [`detect_argv0_dispatch`] and the skim-flag zone in `main()` go through
-/// it, so the two cannot disagree about which surface is live.
-fn wrapper_tool_from_argv0() -> Option<String> {
-    let stem = extract_argv0_stem(&std::env::args().next()?)?;
+/// — both wrapper dispatch and the skim-flag zone in `main()` go through it,
+/// so the two cannot disagree about which surface is live.
+fn wrapper_tool_from_argv0(argv0: Option<&std::ffi::OsStr>) -> Option<String> {
+    let stem = extract_argv0_stem(argv0?)?;
     detect_argv0_for(&stem).then_some(stem)
-}
-
-/// Detect argv[0]-based dispatch for symlink invocations.
-///
-/// When the binary is invoked as `~/.skim/bin/git`, this returns
-/// `Some(("git", remaining_args))`. Returns `None` for normal invocations.
-fn detect_argv0_dispatch() -> Option<(String, Vec<String>)> {
-    let tool = wrapper_tool_from_argv0()?;
-    Some((tool, std::env::args().skip(1).collect()))
 }
 
 /// Extract and validate `--session-id=VALUE` from a command-line argument iterator.
@@ -1230,7 +1322,7 @@ fn set_env_before_threads(key: &str, value: &std::ffi::OsStr) {
 ///
 /// Reading the environment and the file system only: `PATH` is left as it is
 /// when the running binary or a folder cannot be examined.
-fn strip_skim_wrappers_from_path() -> Result<(), LoopRefusal> {
+fn strip_skim_wrappers_from_path(tool: Option<&str>) -> Result<(), LoopRefusal> {
     assert!(
         !THREADS_SPAWNED.load(std::sync::atomic::Ordering::SeqCst),
         "strip_skim_wrappers_from_path() called after threads were spawned"
@@ -1240,10 +1332,7 @@ fn strip_skim_wrappers_from_path() -> Result<(), LoopRefusal> {
     };
     let self_id = std::cell::OnceCell::new();
     let lookup = || *self_id.get_or_init(running_binary_id);
-    let tool = wrapper_tool_from_argv0();
-    if let Some(new_path) =
-        plan_wrapper_path(&path, cmd::skim_wrappers_dir(), tool.as_deref(), lookup)?
-    {
+    if let Some(new_path) = plan_wrapper_path(&path, cmd::skim_wrappers_dir(), tool, lookup)? {
         set_env_before_threads("PATH", &new_path);
     }
     Ok(())
@@ -1252,9 +1341,7 @@ fn strip_skim_wrappers_from_path() -> Result<(), LoopRefusal> {
 /// Count this process in the chain of skim starts, and mark a wrapper process
 /// for its children.  Refuses when the chain is too long or a wrapper for the
 /// same tool started this one.  Runs once in `main()`, before any thread.
-fn enter_skim_level() -> Result<(), LoopRefusal> {
-    let tool = wrapper_tool_from_argv0();
-    let tool = tool.as_deref();
+fn enter_skim_level(tool: Option<&str>) -> Result<(), LoopRefusal> {
     let depth = next_level(
         std::env::var_os(SKIM_DEPTH_ENV).as_deref(),
         std::env::var_os(SKIM_WRAPPER_PARENT_ENV).as_deref(),
@@ -1400,23 +1487,38 @@ fn force_raw_requested(tool: &str) -> bool {
 }
 
 fn main() -> ExitCode {
+    // Collect raw OS arguments once so no non-UTF-8 byte in argv can panic
+    // inside `std::env::args()`.
+    let raw_args_os: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let argv0 = raw_args_os.first().map(std::ffi::OsString::as_os_str);
+    let wrapper_tool = wrapper_tool_from_argv0(argv0);
+
     // Prepare PATH FIRST — before any thread is spawned.  This prevents
     // infinite recursion when invoked as a link or copy named for a wrapped
     // tool.  A start that would only start itself again stops here with exit
     // 126, before it starts any other process.
-    if let Err(refusal) = strip_skim_wrappers_from_path().and_then(|()| enter_skim_level()) {
-        let line = match wrapper_tool_from_argv0() {
-            Some(tool) => refusal.line(&tool),
+    if let Err(refusal) = strip_skim_wrappers_from_path(wrapper_tool.as_deref())
+        .and_then(|()| enter_skim_level(wrapper_tool.as_deref()))
+    {
+        let line = match wrapper_tool.as_deref() {
+            Some(tool) => refusal.line(tool),
             None => refusal.plain_line(
-                &std::env::args()
-                    .next()
-                    .and_then(|argv0| extract_argv0_stem(&argv0))
+                &argv0
+                    .and_then(extract_argv0_stem)
                     .unwrap_or_else(|| "skim".to_string()),
             ),
         };
         eprintln!("{line}");
         return ExitCode::from(RESTART_REFUSED_EXIT);
     }
+
+    // Validate argv[1..] as UTF-8 before any flag scanning or dispatch.
+    // A non-UTF-8 argument ends with a usage error (exit 2) rather than a
+    // panic (exit 101), preserving the `--json` error object where supported.
+    let cli_args_os = raw_args_os.get(1..).unwrap_or_default();
+    let Some(cli_args) = decode_utf8_args(cli_args_os) else {
+        return fail_non_utf8_args(wrapper_tool.as_deref(), cli_args_os);
+    };
 
     // Initialise debug flag from SKIM_DEBUG env var once, before any threads
     // are spawned. After this call, is_debug_enabled() is a pure atomic load.
@@ -1448,14 +1550,13 @@ fn main() -> ExitCode {
     // skim's, while under a `~/.skim/bin/<tool>` symlink every arg is the tool's
     // and the zone is empty.  See `wrapper_flag_zone` for the measured shapes
     // that keep them apart.
-    let argv_for_flags: Vec<String> = std::env::args().skip(1).collect();
-    let sep_pos = argv_for_flags
+    let sep_pos = cli_args
         .iter()
         .position(|a| a == "--")
-        .unwrap_or(argv_for_flags.len());
-    let pre_sep = &argv_for_flags[..sep_pos];
+        .unwrap_or(cli_args.len());
+    let pre_sep = &cli_args[..sep_pos];
     // Borrow the slice for each flag check without allocation.
-    let flag_zone = if wrapper_tool_from_argv0().is_some() {
+    let flag_zone = if wrapper_tool.is_some() {
         wrapper_flag_zone(pre_sep)
     } else {
         skim_flag_zone(pre_sep)
@@ -1502,7 +1603,7 @@ fn main() -> ExitCode {
     // `current_exe()` and `id()` are never evaluated when debug is disabled —
     // they are inside the `if` branch, not eagerly computed before it.
     if debug::is_debug_enabled() {
-        let in_hook_mode = std::env::args().any(|a| a == "--hook");
+        let in_hook_mode = cli_args.iter().any(|a| a == "--hook");
         let pid = std::process::id();
         let exe = std::env::current_exe()
             .ok()
@@ -1519,7 +1620,7 @@ fn main() -> ExitCode {
 
     // Read analytics config from env + CLI flag once at the system boundary.
     // Thread the struct down to all callers — no per-call env reads.
-    let cli_disable_analytics = std::env::args().any(|a| a == "--disable-analytics");
+    let cli_disable_analytics = cli_args.iter().any(|a| a == "--disable-analytics");
     // Resolution priority (skew-proof, #1.1):
     //   1. Sidecar (out-of-band, written by the hook) — preferred path.
     //      Resolves via ancestry walk so even a child two levels deep finds it.
@@ -1539,7 +1640,7 @@ fn main() -> ExitCode {
             .ok()
             .filter(|s| analytics::is_safe_session_id(s))
     })
-    .or_else(|| parse_session_id(std::env::args()));
+    .or_else(|| parse_session_id(&cli_args));
     let analytics = analytics::AnalyticsConfig::from_process(cli_disable_analytics, session_id);
 
     // Mark the thread-spawn boundary.  Any code below this line may spawn
@@ -1550,7 +1651,8 @@ fn main() -> ExitCode {
     // argv[0] dispatch: when invoked as ~/.skim/bin/git, bypass normal clap
     // parsing and route directly to the appropriate handler. PATH stripping
     // above ensures the handler won't find the symlink again (no recursion).
-    let result: anyhow::Result<ExitCode> = if let Some((name, args)) = detect_argv0_dispatch() {
+    let result: anyhow::Result<ExitCode> = if let Some(name) = wrapper_tool {
+        let args = cli_args;
         // D2b (#370): when stdout is going somewhere that needs an exact
         // capture, the shell has already wired fd 1 up before exec-ing us. Run
         // the real tool with inherited stdio so its raw bytes reach that
@@ -1567,7 +1669,7 @@ fn main() -> ExitCode {
         // and FileOperation branches below are intentionally NOT guarded:
         // `skim file.ts > out.txt` and `skim grep … > out.txt` are explicit skim
         // invocations where the user wants skim's output saved — hoisting this
-        // guard above detect_argv0_dispatch() would break that workflow. See the
+        // guard above wrapper dispatch would break that workflow. See the
         // case-8 rationale on `stdout_redirected_to_file` in cmd/rewrite/compound.rs.
         if stdout_should_serve_raw() || force_raw_requested(&name) {
             if cmd::redaction_is_mandatory(&name) {
@@ -1602,7 +1704,7 @@ fn main() -> ExitCode {
             cmd::dispatch_for_wrapper(&name, &args, &analytics)
         }
     } else {
-        match resolve_invocation() {
+        match resolve_invocation(&cli_args) {
             Ok(Invocation::FileOperation) => {
                 run_file_operation(&analytics).map(|()| ExitCode::SUCCESS)
             }
@@ -3817,6 +3919,171 @@ mod tests {
             plan_wrapper_path(&join_dirs(&[&l]), None, Some("git"), || None),
             Ok(None)
         );
+    }
+
+    // ========================================================================
+    // Non-UTF-8 argument validation and routing (#720)
+    // ========================================================================
+
+    #[cfg(unix)]
+    fn os_args(parts: &[&[u8]]) -> Vec<std::ffi::OsString> {
+        use std::os::unix::ffi::OsStrExt;
+        parts
+            .iter()
+            .map(|bytes| std::ffi::OsStr::from_bytes(bytes).to_os_string())
+            .collect()
+    }
+
+    #[test]
+    fn test_decode_utf8_args_accepts_valid_and_empty() {
+        let empty: Vec<std::ffi::OsString> = Vec::new();
+        assert_eq!(decode_utf8_args(&empty), Some(Vec::new()));
+
+        let valid: Vec<std::ffi::OsString> = ["search", "--json", "foo"]
+            .into_iter()
+            .map(std::ffi::OsString::from)
+            .collect();
+        assert_eq!(
+            decode_utf8_args(&valid),
+            Some(vec![
+                "search".to_string(),
+                "--json".to_string(),
+                "foo".to_string(),
+            ])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_decode_utf8_args_rejects_invalid_utf8_at_any_position() {
+        for case in [
+            &[&b"\xff"[..]][..],
+            &[b"search", b"bad\xff"],
+            &[b"search", b"bad\x80", b"--json"],
+        ] {
+            assert_eq!(decode_utf8_args(&os_args(case)), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_extract_argv0_stem_handles_non_utf8_os_paths() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(
+            extract_argv0_stem(std::ffi::OsStr::from_bytes(b"/tmp/\xff/git")).as_deref(),
+            Some("git"),
+            "non-UTF-8 parent directory must not hide a valid UTF-8 stem"
+        );
+        assert_eq!(
+            extract_argv0_stem(std::ffi::OsStr::from_bytes(b"/tmp/\xff/skim")).as_deref(),
+            Some("skim")
+        );
+        assert_eq!(
+            extract_argv0_stem(std::ffi::OsStr::from_bytes(b"/tmp/bad\xff")),
+            None,
+            "non-UTF-8 stem must yield None without panicking"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_classify_non_utf8_target() {
+        type Case<'a> = (Option<&'a str>, &'a [&'a [u8]], NonUtf8Target);
+        let bad = &b"bad\xff"[..];
+        let cases: &[Case<'_>] = &[
+            (None, &[bad], NonUtf8Target::Generic),
+            (None, &[b"--json", bad], NonUtf8Target::Generic),
+            (None, &[b"--", bad], NonUtf8Target::Generic),
+            (
+                None,
+                &[b"--", b"search", b"--json", bad],
+                NonUtf8Target::Generic,
+            ),
+            (None, &[bad, b"search", b"--json"], NonUtf8Target::Generic),
+            (
+                None,
+                &[b"--mode", bad, b"search", b"--json"],
+                NonUtf8Target::Generic,
+            ),
+            (
+                None,
+                &[b"git", b"status", b"--json", bad],
+                NonUtf8Target::Generic,
+            ),
+            (
+                Some("git"),
+                &[b"search", b"--json", bad],
+                NonUtf8Target::Generic,
+            ),
+            (
+                None,
+                &[b"search", bad],
+                NonUtf8Target::Search { json: false },
+            ),
+            (
+                None,
+                &[b"search", b"--json", bad],
+                NonUtf8Target::Search { json: true },
+            ),
+            (
+                None,
+                &[b"search", bad, b"--json"],
+                NonUtf8Target::Search { json: true },
+            ),
+            (
+                None,
+                &[b"search", b"--json", b"--", bad],
+                NonUtf8Target::Search { json: true },
+            ),
+            (
+                None,
+                &[b"search", b"--", b"--json", bad],
+                NonUtf8Target::Search { json: false },
+            ),
+            (
+                None,
+                &[b"--debug", b"search", b"--json", bad],
+                NonUtf8Target::Search { json: true },
+            ),
+            (
+                None,
+                &[b"graph", b"callers", bad],
+                NonUtf8Target::Graph { json: false },
+            ),
+            (
+                None,
+                &[b"graph", b"callers", bad, b"--json"],
+                NonUtf8Target::Graph { json: true },
+            ),
+            (
+                None,
+                &[b"graph", b"--json", b"callers", bad],
+                NonUtf8Target::Graph { json: true },
+            ),
+            (
+                None,
+                &[b"graph", bad, b"--json"],
+                NonUtf8Target::Graph { json: true },
+            ),
+            (
+                None,
+                &[b"graph", b"callers", b"--", b"--json", bad],
+                NonUtf8Target::Graph { json: false },
+            ),
+            (
+                None,
+                &[b"--debug", b"graph", b"--json", bad],
+                NonUtf8Target::Graph { json: true },
+            ),
+        ];
+
+        for &(wrapper, raw, expected) in cases {
+            assert_eq!(
+                classify_non_utf8_target(wrapper, &os_args(raw)),
+                expected,
+                "wrapper={wrapper:?}, raw={raw:?}"
+            );
+        }
     }
 
     // ========================================================================

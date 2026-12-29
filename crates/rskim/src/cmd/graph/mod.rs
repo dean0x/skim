@@ -385,7 +385,7 @@ fn print_help() -> ExitCode {
 }
 
 /// Report a graph error. Only a closed stdout pipe changes the usage exit code.
-fn fail(message: &str, json: bool) -> ExitCode {
+pub(crate) fn fail(message: &str, json: bool) -> ExitCode {
     let message = escape_text(message);
     let _ = write_line_to_stderr(&format!("skim graph: {message}"));
     if json {
