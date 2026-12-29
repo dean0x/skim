@@ -765,7 +765,6 @@ impl PassthroughTruncator {
 /// | table / query result rows  | `"rows"`          |
 /// | file body / release notes  | `"body lines"`    |
 /// | release / workflow assets  | `"assets"`        |
-/// | object keys (JSON/curl)    | `"object keys"`   |
 /// | generic line output        | `"lines"`         |
 /// | diff file counts           | `"files"`         |
 ///

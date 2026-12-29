@@ -301,7 +301,7 @@ Uses `runner.run_stdout_degrade_through()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ce
 These handlers build a view as text (`ParseResult<String>`), so each line that stays is byte for byte. They do not add a flag to the typed command.
 - **`terraform plan` / `apply`** (`cmd/infra/terraform.rs`): the view leaves out whole progress lines (`Refreshing state...`, `Reading...`, `Still ... elapsed]`) and the legend of the action symbols, behind a line that counts them. From `Outputs:` or `Changes to Outputs:` on, no line goes: an output value can have lines that are not indented. Each other line stays, `-json` output too. Never add `-json`: it skips the approval prompt.
 - **`aws`** (`cmd/infra/aws.rs`): skim adds no flag. The view is the same JSON without the whitespace between its tokens (`compact_json` in `cmd/infra/mod.rs`), so no key or `NextToken` goes and no number changes. Raw for `aws s3` (it can print the bytes of an object), for a typed `--output` other than `json`, and for each text that is not one object or array.
-
+- **`curl`** (`cmd/infra/curl.rs`): a body is raw, or the same JSON without whitespace. Before all other work, `mask_output` (an `OutputFilter` of `run_tool_filtered`) writes `***` for the value of `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie`: in the `> ` and `< ` lines of `-v`, in `* [HTTP/n]` and cookie-store lines, and in the header blocks of `-i`/`-I`. It covers each path that captures the output, a failed run too, and writes the count on stderr before the body. Not covered: `SKIM_PASSTHROUGH=1` (it streams curl) and the dumps of `--trace`/`--trace-ascii`. Keep the masking: it is why the hook rewrites `curl` in auto mode.
 
 ## Error Handling
 

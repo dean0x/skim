@@ -41,14 +41,12 @@
 //!
 //! # Non-vacuity
 //!
-//! Three independent guards, because byte-identity alone can pass for the wrong
+//! Two independent guards, because byte-identity alone can pass for the wrong
 //! reason. (1) Each fixture's raw body is asserted **not** to end in `\n`, or
-//! the sink's guard is inert and nothing is being measured. (2) The ADR-001
-//! verdict is asserted to be `Passthrough` rather than `Keep` — a `Keep` render
-//! routes through `write_line_to_stdout`, a different sink with a different
-//! newline contract. (3) [`the_guard_can_still_elect_keep`] proves the
-//! discriminator used in (2) is real on this build, so (2) cannot be a string
-//! that simply never appears.
+//! the sink's guard is inert and nothing is being measured. (2)
+//! [`the_view_of_a_json_body_is_the_compact_form`] proves that this build does
+//! serve a view, and [`compact_json_body_is_byte_identical_to_raw_curl`] reaches
+//! the `Passthrough` verdict of the size guard with a view that is not smaller.
 
 mod common;
 
@@ -74,15 +72,6 @@ const BODY_SINGLE_BYTE: &[u8] = b"x";
 /// already ends in `\n`, so a regression that started stripping newlines would
 /// fail here while passing every other test in this file.
 const BODY_WITH_NEWLINE: &[u8] = b"alpha\nbeta\nomega-with-newline\n";
-
-/// First-line prefix of skim's own `curl` render — the `Keep` verdict's
-/// signature.
-///
-/// Measured on the pinned baseline: a compressible JSON body serves
-/// `curl response object with 1 key` as line 1. Only the program-name prefix is
-/// matched, not the whole sentence, so the discriminator does not break when
-/// the summary wording changes.
-const SKIM_CURL_SUMMARY_PREFIX: &str = "curl ";
 
 /// Whether `curl` can be run, or this test must account for its absence.
 ///
@@ -162,26 +151,6 @@ fn show(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).escape_debug().to_string()
 }
 
-/// Assert the ADR-001 verdict on this body was `Passthrough`, not `Keep`.
-///
-/// `Keep` is directly observable: it serves skim's own `InfraResult` render,
-/// whose first line carries [`SKIM_CURL_SUMMARY_PREFIX`]. `Passthrough` serves
-/// curl's bytes, which carry no such header. Without this, a fixture that
-/// happened to land on `Keep` would exercise `write_line_to_stdout` — a
-/// different sink, with a different newline contract — and the byte-identity
-/// assertion would be measuring nothing about F13.
-fn assert_passthrough_verdict(label: &str, stdout: &[u8]) {
-    let text = String::from_utf8_lossy(stdout);
-    let first = text.lines().next().unwrap_or("").to_string();
-    assert!(
-        !first.starts_with(SKIM_CURL_SUMMARY_PREFIX),
-        "{label}: the ADR-001 verdict must be `Passthrough`, not `Keep` — a \
-         `Keep` render routes through a different sink with a different newline \
-         contract, so byte-identity here would measure nothing about F13. \
-         Served first line: {first}"
-    );
-}
-
 /// Assert `skim curl -s <url>` delivers curl's own bytes, status and stderr.
 ///
 /// The `expect_unterminated` flag carries the precondition: when `true`, the
@@ -222,8 +191,6 @@ fn assert_byte_identical(label: &str, url: &str, expect_unterminated: bool) {
     }
 
     let skim = served(url);
-    assert_passthrough_verdict(label, &skim.stdout);
-
     assert_eq!(
         skim.stdout,
         raw.stdout,
@@ -296,72 +263,34 @@ fn newline_terminated_body_is_byte_identical_to_raw_curl() {
     assert_byte_identical("30 B body, trailing newline present", &url, false);
 }
 
-/// A JSON body the `curl` render genuinely compresses.
-///
-/// # The whitespace is the whole point — do not compact this
-///
-/// `curl`'s tier-1 render is the summary header plus each top-level key's value
-/// re-serialised **compactly**, so the render's size is approximately the
-/// body's own compact form plus the header. The saving therefore comes from
-/// discarding *insignificant JSON whitespace*, not from discarding content.
-///
-/// Measured: this body is 5 240 B pretty-printed and 3 911 B compact, and the
-/// render is 3 942 B — i.e. the compact size plus the 31 B header. A compact
-/// body is consequently **not compressible at all**: the render can only be
-/// larger than it, so the ADR-001 guard correctly elects `Passthrough` and this
-/// control fails its own precondition. An earlier revision of this file emitted
-/// compact JSON and did exactly that (`raw=3911 B skim=3911 B`), which is why
-/// the indentation below is load-bearing and why the precondition that caught
-/// it must not be weakened.
-fn compressible_json_body() -> String {
-    let mut json = String::from("{\n  \"items\": [\n");
-    for i in 0..40 {
-        if i > 0 {
-            json.push_str(",\n");
-        }
-        json.push_str(&format!(
-            "    {{\n      \"id\": {i},\n      \"name\": \"entry-{i}\",\n      \
-             \"desc\": \"{}\"\n    }}",
-            "x".repeat(60)
-        ));
-    }
-    json.push_str("\n  ]\n}");
-    json
-}
-
-/// The guard can still elect `Keep`, and `Keep` is discriminable.
-///
-/// Without this, [`assert_passthrough_verdict`] could be asserting the absence
-/// of a string that never appears on any input, which would make the
-/// `Passthrough` pin in the three tests above worthless. A compressible JSON
-/// body is served as skim's own render — measured on the pinned baseline at
-/// 3 942 B against 5 279 B raw, with `curl response object with 1 key` as line
-/// 1 — so the discriminator is proven live on this build.
+/// A view that is not smaller than the body: the size guard elects
+/// `Passthrough`, and the body keeps its missing line end.
 #[test]
-fn the_guard_can_still_elect_keep() {
-    let test = "the_guard_can_still_elect_keep";
+fn compact_json_body_is_byte_identical_to_raw_curl() {
+    let test = "compact_json_body_is_byte_identical_to_raw_curl";
     if !curl_is_runnable(test) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let json = compressible_json_body();
-    let url = file_url(dir.path(), "big.json", json.as_bytes());
+    let url = file_url(dir.path(), "compact.json", b"{\"alpha\":1}");
+    assert_byte_identical("11 B compact JSON, no trailing newline", &url, true);
+}
 
-    let raw = raw_curl(&url);
+/// The view exists: a JSON body loses its whitespace and nothing else.
+#[test]
+fn the_view_of_a_json_body_is_the_compact_form() {
+    let test = "the_view_of_a_json_body_is_the_compact_form";
+    if !curl_is_runnable(test) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let json = "{\n  \"items\": [\n    { \"id\": 1, \"name\": \"two  spaces\" }\n  ]\n}\n";
+    let url = file_url(dir.path(), "body.json", json.as_bytes());
+
     let skim = served(&url);
-    assert!(
-        skim.stdout.len() < raw.stdout.len(),
-        "fixture precondition: this body must compress, or the verdict is not \
-         `Keep` and the discriminator is unproven. raw={} B skim={} B",
-        raw.stdout.len(),
-        skim.stdout.len()
-    );
-    let text = String::from_utf8_lossy(&skim.stdout);
-    let first = text.lines().next().unwrap_or("").to_string();
-    assert!(
-        first.starts_with(SKIM_CURL_SUMMARY_PREFIX),
-        "a `Keep` verdict must carry skim's own summary header, or \
-         `assert_passthrough_verdict` is asserting the absence of a string that \
-         never appears. Served first line: {first}"
+
+    assert_eq!(
+        String::from_utf8_lossy(&skim.stdout),
+        "{\"items\":[{\"id\":1,\"name\":\"two  spaces\"}]}\n"
     );
 }
