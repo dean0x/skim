@@ -49,7 +49,7 @@ From place six, skim sorts full matches by word counts. It gives a penalty to ch
 
 A file that skim does not parse gets no rank benefit from definition names. Comment and heading matches count as ordinary text for file order. Skim reserves stored match lines for the first page before it gives the remaining space to other files.
 
-Skim parses at most 500 files or 32 MiB to label matches. Files that match only without case and common words have a separate reserve of 10 files or 10 MiB. The reserve applies when the exact rule is used. A note names the budget or the reserve that a file without labels did not fit. With `--json`, `files[].unlabelled_reason` is `budget` or `counted_budget`, and `parse.budget_hit` is `true` in both cases.
+Skim parses at most 500 files or 32 MiB to label matches. Files that match only without case and common words have a separate reserve of 10 files or 10 MiB. The reserve applies when the exact rule is used. A note names the budget or the reserve that a file without labels did not fit. If files are past both, the note counts them under the budget, so that the note does not grow. With `--json`, `files[].unlabelled_reason` is `budget` or `counted_budget`, and `parse.budget_hit` is `true` in both cases.
 
 ### Best definition in a code file
 

@@ -380,6 +380,19 @@ fn unlabelled_reason(reason: Unlabelled, limits: &Limits) -> String {
     }
 }
 
+/// The reasons as the note names them. With `--tokens` the note uses the budget
+/// of the answer, so files past the parse budget and files past the reserve
+/// share one entry, under the budget. JSON keeps the reason of each file.
+fn note_reasons(by_reason: &BTreeMap<Unlabelled, u64>) -> Vec<(Unlabelled, u64)> {
+    let mut reasons = by_reason.clone();
+    if reasons.contains_key(&Unlabelled::Budget)
+        && let Some(reserve) = reasons.remove(&Unlabelled::CountedBudget)
+    {
+        *reasons.entry(Unlabelled::Budget).or_insert(0) += reserve;
+    }
+    reasons.into_iter().collect()
+}
+
 // ============================================================================
 // Paging and notes
 // ============================================================================
@@ -532,8 +545,7 @@ fn notices(
 
     let unlabelled = scan.parse.unlabelled_files;
     if unlabelled > 0 {
-        let reasons: Vec<(Unlabelled, u64)> =
-            scan.parse.by_reason.iter().map(|(r, n)| (*r, *n)).collect();
+        let reasons = note_reasons(&scan.parse.by_reason);
         let detail = match reasons.as_slice() {
             [(reason, _)] => unlabelled_reason(*reason, limits),
             many => many

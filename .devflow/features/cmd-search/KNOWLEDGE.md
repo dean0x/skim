@@ -286,7 +286,8 @@ unparsed keeps its lines under `unlabelled` with a reason (`Unlabelled`: `budget
 a repeat call under load gives the same answer.
 With an exact group, its files take the parse budget first. The other counted files get a separate reserve:
 `COUNTED_PARSE_FILES` = 10 and `COUNTED_PARSE_BYTES` = 10 MiB. A file past the reserve has the reason
-`counted_budget`, and the note states the reserve. `parse.budget_hit` is true for the budget or the reserve.
+`counted_budget`, and the note states the reserve. With files past both, `note_reasons` counts them under the
+budget: a longer note would take lines from a `--tokens` answer. `parse.budget_hit` is true for the budget or the reserve.
 
 The stored-line quota of a file counts every matching line, definitions included, because phase A cannot tell them
 apart; the definitions have their own two caps. `ScanOutput.caps` (`CapsHit`) says which of three caps cut a line: the

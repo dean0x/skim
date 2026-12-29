@@ -3609,3 +3609,33 @@ fn a_definition_cap_leaves_the_rest_in_sites_not_listed() {
         );
     }
 }
+
+/// With `--tokens` the note uses the budget of the answer, so it must not grow.
+#[test]
+fn files_past_the_budget_and_the_reserve_give_one_parse_budget_in_the_note() {
+    let names: Vec<String> = (0..12).map(|i| format!("new{i:02}.rs")).collect();
+    let mut files = vec![
+        ("y.rs", "fn CacheBuffer() {}\n"),
+        ("z.rs", "fn CacheBuffer() {}\n"),
+    ];
+    files.extend(
+        names
+            .iter()
+            .map(|name| (name.as_str(), "fn cache_buffer() {}\n")),
+    );
+    let limits = Limits {
+        parse_files: 1,
+        ..Limits::default()
+    };
+    let (query, scan) = scan_tree_with(&files, &["Cache Buffer"], DefinitionMode::Ordinary, limits);
+
+    let layout = Layout {
+        limits,
+        ..Layout::default()
+    };
+    let output = render_with(&query, &scan, layout, Format::Text).stdout;
+    assert!(
+        output.contains("note: 3 matched files have no labels (parse budget: 1 file or 32 MiB); "),
+        "{output}"
+    );
+}
