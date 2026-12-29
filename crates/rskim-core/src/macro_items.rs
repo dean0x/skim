@@ -24,7 +24,9 @@ pub struct MacroItemParse {
     /// Ranges of brace macro calls left opaque, in source order.
     /// If a walk is cut, this lists only the calls the walk reached.
     pub not_read: Vec<Range<usize>>,
-    /// Bytes in all extra parses, even failed tries. Excludes the first parse.
+    /// Bytes of the slices and the copy, even if a try fails. Excludes the first
+    /// parse. The copy counts once, also if it needs a second parse because the
+    /// reuse of the first tree gives an error.
     pub extra_bytes: usize,
 }
 

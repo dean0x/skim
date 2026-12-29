@@ -1220,6 +1220,26 @@ fn a_macro_call_survives_nested_items_and_the_macro_depth_cap() {
 }
 
 #[test]
+fn an_edge_cut_keeps_the_unread_macro_counts_of_the_parses_that_ran() {
+    // The first file makes the cut. The last files are past its accounting group.
+    let mut files = vec![("a.rs", "fn run() { target(); }")];
+    files.extend([("b.rs", "bad! { target => x }\nbad! { target => y }"); 11]);
+    assert!(files.len() > CUT_ACCOUNTING_GROUP);
+    let graph = fixture(
+        &files,
+        Limits {
+            edges_total: 0,
+            ..limits()
+        },
+    );
+
+    assert_eq!(graph.unparsed.len(), files.len());
+    assert!(edges(&graph).is_empty());
+    let count = graph.target_unread_macros;
+    assert_eq!((count.blocks, count.files), (22, 11));
+}
+
+#[test]
 fn a_failed_parse_does_not_admit_edges() {
     let graph = fixture(&[("a.json", "fn f() { target(); }")], limits());
     assert!(graph.files.is_empty());
