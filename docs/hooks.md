@@ -33,11 +33,11 @@ Use `npx rskim` to try skim. For regular use, install it, because `npx` adds abo
 
 ## After-run compression (Claude Code auto mode)
 In auto permission mode, Claude Code runs a command without the PreToolUse rewrite. `skim init` also installs a PostToolUse hook, which compresses the output after the command ran.
-- **Commands:** `cat` of one declaration file (`.d.ts`, `.pyi`), `cargo test`, `pytest` (also `python -m pytest`), `eslint`, `ruff check`, `mypy`, `golangci-lint run`, `rubocop`, `oxlint`, `biome check`/`biome lint` and `swiftlint`. Only a successful run is compressed. Supported launchers and lint flags can still get this view when the command ran as typed.
+- **Commands:** `cat` of one declaration file (`.d.ts`, `.pyi`), `cargo test`, `pytest` (also `python -m pytest`), `eslint`, `ruff check`, `mypy`, `golangci-lint run`, `rubocop`, `oxlint`, `biome check`/`biome lint` and `swiftlint`. Only a successful run is compressed, and only if skim knows each line that the view leaves out. Up to 10 other lines stay in the view; with more, the output stays raw. The stderr of the run stays as it is. Supported launchers and lint flags can still get this view when the command ran as typed.
 - **Marker:** skim adds one `[skim]` line to stderr, for example `[skim] compressed view of 'pytest': parsed summary, 494 B → 30 B — SKIM_PASSTHROUGH=1 for full output`. A `cat` view shows `[skim] transformed view (cat → skim --mode=structure): …` instead. `cat` of any other code file stays raw.
 - **Raw output:** run the command again with `SKIM_PASSTHROUGH=1` in front.
 - **Scope:** the hook never runs a command, never reads a file and never returns a permission decision. It changes only the output text it receives.
-- **Limits:** a failed run stays raw, because Claude Code does not let a hook replace its output. Lint tools exit non-zero when they find problems, so only clean or warning-only lint runs can compress. Output of 29,000 characters or more, compound commands, pipes, redirects (including `2>&1`) and env-prefixed commands stay raw. `ruff check` in its default full format stays raw.
+- **Limits:** a failed run stays raw, because Claude Code does not let a hook replace its output. Lint tools exit non-zero when they find problems, so only clean or warning-only lint runs can compress. A text report with warnings gets a view for `eslint` and `swiftlint` only. The other linters need a JSON report, for example from the config of your project. Output of 29,000 characters or more, compound commands, pipes, redirects (including `2>&1`) and env-prefixed commands stay raw.
 - **Existing installs:** run `skim init` again to add the hook entry. `skim doctor` notes a missing entry.
 
 ## Agent guidance

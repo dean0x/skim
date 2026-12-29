@@ -109,13 +109,15 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
         let result = of_a_run(result, output.exit_code);
         // The view of a passed run stands for stderr.
         let result = match passed {
-            true => with_other_lines(result, &output.stderr),
+            true => with_other_lines(result, &output.stderr).with_stderr_read(),
             false => result,
         };
         return ParseResult::Full(result);
     }
 
-    if passed && let Some(result) = clean_text(&output.stdout) {
+    if passed
+        && let Some(result) = clean_text(&output.stdout).or_else(|| warnings_text(&output.stdout))
+    {
         return ParseResult::Full(result);
     }
 
@@ -203,39 +205,42 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
 // Tier 2: regex fallback
 // ============================================================================
 
-/// Parse SwiftLint default formatter output via regex.
-fn try_parse_regex(text: &str) -> Option<LintResult> {
-    let mut issues: Vec<LintIssue> = Vec::new();
+/// Read a violation line of the default formatter.
+fn read_violation(line: &str) -> Option<LintIssue> {
+    let caps = RE_SWIFTLINT_LINE.captures(line)?;
+    let severity = match &caps[3] {
+        "error" => LintSeverity::Error,
+        _ => LintSeverity::Warning,
+    };
+    Some(LintIssue {
+        file: caps[1].to_string(),
+        line: caps[2].parse().unwrap_or(0),
+        rule: caps[5].to_string(),
+        message: caps[4].to_string(),
+        severity,
+    })
+}
 
-    for line in text.lines() {
-        if let Some(caps) = RE_SWIFTLINT_LINE.captures(line) {
-            let file = caps[1].to_string();
-            let line_num: u32 = caps[2].parse().unwrap_or(0);
-            let type_str = &caps[3];
-            let message = caps[4].to_string();
-            let rule_id = caps[5].to_string();
-
-            let severity = match type_str {
-                "error" => LintSeverity::Error,
-                "warning" => LintSeverity::Warning,
-                _ => LintSeverity::Info,
-            };
-
-            issues.push(LintIssue {
-                file,
-                line: line_num,
-                rule: rule_id,
-                message,
-                severity,
-            });
-        }
-    }
-
+/// The view of the text of a run that passed with warnings. Each line is a violation,
+/// a progress line, or a line that the view keeps.
+fn warnings_text(text: &str) -> Option<LintResult> {
+    let (violations, other): (Vec<_>, Vec<_>) = text
+        .lines()
+        .map(|line| read_violation(line).ok_or(line))
+        .partition(Result::is_ok);
+    let issues: Vec<_> = violations.into_iter().flatten().collect();
+    let other: Vec<_> = other.into_iter().filter_map(Result::err).collect();
     if issues.is_empty() {
         return None;
     }
+    let report = with_other_lines(group_report("swiftlint", issues, true), &other.join("\n"));
+    report.is_complete().then_some(report)
+}
 
-    Some(group_issues("swiftlint", issues))
+/// Parse SwiftLint default formatter output via regex.
+fn try_parse_regex(text: &str) -> Option<LintResult> {
+    let issues: Vec<_> = text.lines().filter_map(read_violation).collect();
+    (!issues.is_empty()).then(|| group_issues("swiftlint", issues))
 }
 
 // ============================================================================
