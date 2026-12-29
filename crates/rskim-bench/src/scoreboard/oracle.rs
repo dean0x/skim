@@ -94,14 +94,39 @@ pub(super) fn cycle_oracle<'a>(
 // Query model
 // ============================================================================
 
-/// A word-set ground-truth query: every whitespace-separated token occurs as a
-/// case-sensitive substring somewhere in the file, optionally restricted to
-/// one file type. Non-empty by construction: [`LexicalQuery::new`] refuses a
-/// query that would match vacuously.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The words that do not count in a list of words. A copy of `COMMON_WORDS` in
+/// `crates/rskim/src/cmd/search/roles.rs`.
+const COMMON_WORDS: &str = "a an the is are was were be been do does did can could will would should \
+    has have had how what when where which who why it its this that these those and or but if so \
+    of in on at by for from to with into as i me my we our you your they their there here";
+
+/// The most words of a list that count. A copy of `MAX_WORDS` in
+/// `crates/rskim/src/cmd/search/rank.rs`.
+const MAX_COUNTED_WORDS: usize = 16;
+
+/// A word-set ground-truth query: every counted word occurs as a substring
+/// somewhere in the file, optionally restricted to one file type. Non-empty by
+/// construction: [`LexicalQuery::new`] refuses a query that would match
+/// vacuously.
+///
+/// The words are those of `skim search` with no case, boundary or pattern
+/// flag:
+///
+/// - ASCII whitespace separates the typed words. The first copy of each stays.
+/// - One typed word is exact: the case matters.
+/// - A list ignores case. Words that differ only in ASCII case are one word.
+///   The `COMMON_WORDS` do not count, unless fewer than two words would remain.
+///
+/// This is a copy of `query_shape` and `counted_word_query` in
+/// `crates/rskim/src/cmd/search/args.rs` and of `definition_words` in
+/// `crates/rskim/src/cmd/search/roles.rs`.
+#[derive(Debug, Clone)]
 pub struct LexicalQuery {
     raw: String,
-    tokens: Vec<String>,
+    /// The distinct words as typed.
+    typed: Vec<String>,
+    /// One finder for each counted word.
+    counted: Vec<Finder>,
     lang: Option<LangFilter>,
 }
 
@@ -110,15 +135,24 @@ impl LexicalQuery {
     ///
     /// # Errors
     ///
-    /// The query has no whitespace-separated token.
+    /// The query has no word, or a list has more than `MAX_COUNTED_WORDS`
+    /// counted words.
     pub fn new(query: &str, lang: Option<LangFilter>) -> anyhow::Result<Self> {
-        let tokens: Vec<String> = query.split_whitespace().map(str::to_string).collect();
-        if tokens.is_empty() {
-            anyhow::bail!("query {query:?} has no whitespace-separated token");
-        }
+        let mut seen = BTreeSet::new();
+        let typed: Vec<String> = query
+            .split_ascii_whitespace()
+            .filter(|word| seen.insert(*word))
+            .map(str::to_string)
+            .collect();
+        let counted = match typed.as_slice() {
+            [] => anyhow::bail!("query {query:?} has no whitespace-separated word"),
+            [word] => vec![Finder::Exact(word.clone())],
+            list => counted_finders(list)?,
+        };
         Ok(LexicalQuery {
             raw: query.to_string(),
-            tokens,
+            typed,
+            counted,
             lang,
         })
     }
@@ -140,8 +174,54 @@ impl LexicalQuery {
         {
             return false;
         }
-        self.tokens.iter().all(|t| text.contains(t.as_str()))
+        self.counted.iter().all(|word| word.is_match(text))
     }
+
+    /// The number of distinct words as typed.
+    pub(super) fn typed_words(&self) -> usize {
+        self.typed.len()
+    }
+
+    /// Whether `text` holds each typed word in the case as typed. The word
+    /// view ranks such files as a group of their own, and lists files with
+    /// only some typed words when fewer than three hold them all.
+    pub(super) fn holds_typed_words(&self, text: &str) -> bool {
+        self.typed.iter().all(|word| text.contains(word.as_str()))
+    }
+
+    /// The non-overlapping occurrences in `text`, summed over the counted words.
+    fn occurrences(&self, text: &str) -> usize {
+        self.counted.iter().map(|word| word.count(text)).sum()
+    }
+}
+
+/// One finder, without case, for each counted word of a list of typed words.
+fn counted_finders(typed: &[String]) -> anyhow::Result<Vec<Finder>> {
+    let mut seen = BTreeSet::new();
+    let distinct: Vec<&str> = typed
+        .iter()
+        .map(String::as_str)
+        .filter(|word| seen.insert(word.to_ascii_lowercase()))
+        .collect();
+    let content: Vec<&str> = distinct
+        .iter()
+        .copied()
+        .filter(|word| {
+            !COMMON_WORDS
+                .split_ascii_whitespace()
+                .any(|common| common.eq_ignore_ascii_case(word))
+        })
+        .collect();
+    let counted = if content.len() < 2 { distinct } else { content };
+    anyhow::ensure!(
+        counted.len() <= MAX_COUNTED_WORDS,
+        "a list has at most {MAX_COUNTED_WORDS} counted words, not {}",
+        counted.len()
+    );
+    counted
+        .into_iter()
+        .map(|word| compile_pattern(&regex::escape(word), true).map(Finder::Pattern))
+        .collect()
 }
 
 /// The ground-truth file set for `query` over `files`: every matching path,
@@ -197,6 +277,14 @@ impl Finder {
         match self {
             Finder::Exact(text) => line.contains(text.as_str()),
             Finder::Pattern(re) => re.is_match(line),
+        }
+    }
+
+    /// The non-overlapping matches in `text`.
+    fn count(&self, text: &str) -> usize {
+        match self {
+            Finder::Exact(word) => text.matches(word.as_str()).count(),
+            Finder::Pattern(re) => re.find_iter(text).count(),
         }
     }
 }
@@ -393,21 +481,18 @@ pub fn baseline_alphabetical(ground_truth: &[String]) -> Vec<String> {
 }
 
 /// `occurrence-count` baseline: the ground-truth set sorted by the total
-/// number of (non-overlapping) occurrences of every whitespace-separated
-/// query token, descending; ties in [`rg_path_cmp`] order. A path whose text
-/// `text_of` cannot supply counts 0.
+/// number of (non-overlapping) occurrences of every counted word of `query`,
+/// under its case rule, descending; ties in [`rg_path_cmp`] order. A path whose
+/// text `text_of` cannot supply counts 0.
 pub fn baseline_occurrence_count<'a>(
     ground_truth: &[String],
-    query: &str,
+    query: &LexicalQuery,
     text_of: impl Fn(&str) -> Option<&'a str>,
 ) -> Vec<String> {
-    let tokens: Vec<&str> = query.split_whitespace().collect();
     let mut scored: Vec<(usize, &String)> = ground_truth
         .iter()
         .map(|path| {
-            let count = text_of(path)
-                .map(|text| tokens.iter().map(|t| text.matches(t).count()).sum())
-                .unwrap_or(0);
+            let count = text_of(path).map_or(0, |text| query.occurrences(text));
             (count, path)
         })
         .collect();
@@ -844,6 +929,71 @@ mod tests {
         assert_eq!(q("build lock").raw(), "build lock");
     }
 
+    // --- the word rule of a list ----------------------------------------------
+
+    #[test]
+    fn a_list_of_words_ignores_case() {
+        assert!(hit("Build lock", "BUILD a LOCK"));
+    }
+
+    #[test]
+    fn one_word_keeps_its_case_also_when_typed_twice() {
+        for query in ["Lock", "  Lock  ", "Lock Lock"] {
+            assert!(hit(query, "a Lock"), "{query:?}");
+            assert!(!hit(query, "a lock"), "{query:?}");
+        }
+    }
+
+    #[test]
+    fn common_words_do_not_count_without_case() {
+        assert!(hit("Where is the lock file", "a LOCK File"));
+        assert!(!hit("where is the lock file", "where is the lock"));
+    }
+
+    #[test]
+    fn fewer_than_two_counted_words_make_every_word_count() {
+        assert!(hit("the lock", "THE LOCK"));
+        assert!(!hit("the lock", "lock"));
+        assert!(!hit("the The lock", "lock"), "`the The` is one word");
+        assert!(hit("of the", "Of The"));
+        assert!(!hit("of the", "of"));
+    }
+
+    #[test]
+    fn words_that_differ_in_case_count_one_time() {
+        // One counted word, but two typed words: the list ignores case.
+        assert!(hit("Timeout timeout", "TIMEOUT"));
+    }
+
+    #[test]
+    fn matching_follows_unicode_case_and_typed_words_follow_ascii_case() {
+        assert!(hit("über lock", "ÜBER LOCK"));
+        // `Über` and `über` differ in more than ASCII case: two counted words.
+        // With `the` they are two content words, so `the` does not count.
+        assert!(hit("Über über the", "über"));
+        // A no-break space does not split: the pattern is one exact word.
+        assert!(!hit("Big\u{a0}Lock", "big\u{a0}lock"));
+    }
+
+    #[test]
+    fn the_word_rule_has_sixty_common_words() {
+        let words: BTreeSet<&str> = COMMON_WORDS.split_ascii_whitespace().collect();
+        assert_eq!(COMMON_WORDS.split_ascii_whitespace().count(), 60);
+        assert_eq!(words.len(), 60, "no word is there twice");
+        for word in words {
+            assert!(hit(&format!("{word} alpha beta"), "alpha beta"), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_list_has_at_most_sixteen_counted_words() {
+        let sixteen: Vec<String> = (0..16).map(|i| format!("w{i:02}")).collect();
+        let sixteen = sixteen.join(" ");
+        assert!(LexicalQuery::new(&format!("the {sixteen} W00"), None).is_ok());
+        let error = LexicalQuery::new(&format!("{sixteen} w16"), None).unwrap_err();
+        assert!(error.to_string().contains("16 counted words"), "{error}");
+    }
+
     // --- and ------------------------------------------------------------------
 
     #[test]
@@ -1123,7 +1273,7 @@ mod tests {
         let gt = strings(&["a.rs", "b.rs", "c.rs"]);
         let text_of = |p: &str| texts.iter().find(|(k, _)| *k == p).map(|(_, v)| *v);
         assert_eq!(
-            baseline_occurrence_count(&gt, "build lock", text_of),
+            baseline_occurrence_count(&gt, &q("build lock"), text_of),
             strings(&["c.rs", "a.rs", "b.rs"])
         );
     }
@@ -1135,8 +1285,22 @@ mod tests {
         let text_of = |p: &str| texts.iter().find(|(k, _)| *k == p).map(|(_, v)| *v);
         // "aaaa" holds 2 non-overlapping "aa", same as "aa aa" → tie → path order.
         assert_eq!(
-            baseline_occurrence_count(&gt, "aa", text_of),
+            baseline_occurrence_count(&gt, &q("aa"), text_of),
             strings(&["a.rs", "b.rs"])
+        );
+    }
+
+    #[test]
+    fn baseline_occurrence_count_of_a_list_counts_the_counted_words_without_case() {
+        let texts = [
+            ("a.rs", "build lock the the the the"),
+            ("b.rs", "Build LOCK Lock"),
+        ];
+        let gt = strings(&["a.rs", "b.rs"]);
+        let text_of = |p: &str| texts.iter().find(|(k, _)| *k == p).map(|(_, v)| *v);
+        assert_eq!(
+            baseline_occurrence_count(&gt, &q("the build lock"), text_of),
+            strings(&["b.rs", "a.rs"])
         );
     }
 

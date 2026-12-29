@@ -198,8 +198,8 @@ pub enum LexicalCategory {
     ZeroHit,
 }
 
-/// `[[lexical]]`: a recall/precision edge case. Every whitespace-separated
-/// token of `query` must occur as a case-sensitive substring.
+/// `[[lexical]]`: a recall/precision edge case. Every counted word of `query`
+/// must occur as a substring, under the case rule of [`LexicalQuery`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LexicalEntry {
@@ -1316,10 +1316,10 @@ fn check_limits(limits: &[u32]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The fewest files a multi-word pagination query must match. In the word view the
-/// engine lists only the files that hold every word when at least three do;
-/// below that it adds files that hold some words, which are not in the
-/// ground truth.
+/// The fewest files that must hold each word of a multi-word pagination query in
+/// the case as typed. The word view ranks those files as a group of their own.
+/// Below this number, the group also lists files with only some of the typed
+/// words, which need not be in the ground truth.
 pub const PAGINATION_MIN_FILES: u64 = 3;
 
 fn check_pagination(e: &PaginationEntry, universe: Option<&TextUniverse>) -> anyhow::Result<()> {
@@ -1333,11 +1333,17 @@ fn check_pagination(e: &PaginationEntry, universe: Option<&TextUniverse>) -> any
             "ground truth has {count} files, over min(limits) x (MAX_PAGES - 1) = {:?}",
             pagination_bound(&e.limits)
         );
-        anyhow::ensure!(
-            count >= PAGINATION_MIN_FILES || e.query.split_whitespace().nth(1).is_none(),
-            "ground truth has {count} file(s); the word view adds files that hold only some \
-             words below {PAGINATION_MIN_FILES} files, so a sweep would page over them"
-        );
+        if query.typed_words() > 1 {
+            let exact = universe
+                .files()
+                .filter(|(_, text)| query.holds_typed_words(text))
+                .count();
+            anyhow::ensure!(
+                u64::try_from(exact)? >= PAGINATION_MIN_FILES,
+                "{exact} file(s) hold every typed word; the word view adds files that hold \
+                 only some words below {PAGINATION_MIN_FILES} files, so a sweep would page over them"
+            );
+        }
     }
     Ok(())
 }
