@@ -411,6 +411,9 @@ pub(super) struct FileScan {
     pub(super) best_name: Option<BestDeclaration>,
     /// One more definition for the word view to point to, chosen with body words.
     pub(super) added_place: Option<BestDeclaration>,
+    /// Another definition with at least two counted words, which needs none in
+    /// its name. It is clear of the winners and of the added place.
+    pub(super) extra_place: Option<BestDeclaration>,
     /// A declaration line without a literal hit is not an occurrence.
     pub(super) unmatched_name_line: Option<(String, u32)>,
     /// Unfiltered definition-name evidence for rank, even without a selected definition.
@@ -452,6 +455,7 @@ impl FileScan {
             best_declaration: None,
             best_name: None,
             added_place: None,
+            extra_place: None,
             unmatched_name_line: None,
             rank_name_words: 0,
             defs: Vec::new(),
@@ -1517,8 +1521,9 @@ fn merge_counted_file(
         file.best_name = counted.best_name;
         file.unmatched_name_line = counted.unmatched_name_line;
     }
-    // Chosen beside the merged winners, so the counted scan holds it.
+    // Chosen beside the merged winners, so the counted scan holds both places.
     file.added_place = counted.added_place;
+    file.extra_place = counted.extra_place;
     // Exact definitions already occupy their slots. Use their label on a
     // shared line and spend only the remaining slots on new definitions.
     for exact in &mut file.defs {
@@ -1562,6 +1567,13 @@ impl FileScan {
     /// counts.
     fn roles_replaced(&self) -> bool {
         self.exact.is_some() && !self.counted_view
+    }
+
+    /// Set the added place and the extra place from one search.
+    fn choose_places(&mut self, search: Option<AddedSearch<'_, '_>>) {
+        let places = search.map(AddedSearch::choose).unwrap_or_default();
+        self.added_place = places.added;
+        self.extra_place = places.extra;
     }
 
     pub(super) fn word_input(&self) -> WordInput<'_> {
@@ -1619,6 +1631,7 @@ fn file_scan(
         best_declaration: None,
         best_name: None,
         added_place: None,
+        extra_place: None,
         unmatched_name_line: None,
         rank_name_words: 0,
         defs: Vec::new(),
@@ -1766,7 +1779,7 @@ fn phase_b_file(
         quota,
         &mut file,
     );
-    file.added_place = added.and_then(AddedSearch::choose);
+    file.choose_places(added);
     let counted = if file.roles_replaced()
         && let Some(words) = prefilter
         && m.lines > 0
@@ -1789,7 +1802,7 @@ fn phase_b_file(
             supplemental.best_declaration = scored.best_word_declaration();
             supplemental.best_name = scored.best_name_declaration();
         }
-        // The page shows the merged winners, so the added place keeps clear of those.
+        // The page shows the merged winners, so both places keep clear of those.
         let (declaration, name) = merged_winners(&file, &supplemental);
         let mut added = rescored
             .as_ref()
@@ -1811,7 +1824,7 @@ fn phase_b_file(
             quota,
             &mut supplemental,
         ));
-        supplemental.added_place = added.and_then(AddedSearch::choose);
+        supplemental.choose_places(added);
         Some(supplemental)
     } else {
         None
@@ -2242,7 +2255,7 @@ enum LinePlan<'a> {
 /// What only the counted word rule adds to a pass over the lines of a file.
 struct CountedPass<'p, 's, 'a> {
     words: &'p CountedWords,
-    /// Takes the body words of the hit lines, for the added place.
+    /// Takes the body words of the hit lines, for the added and extra places.
     added: Option<&'p mut AddedSearch<'s, 'a>>,
 }
 

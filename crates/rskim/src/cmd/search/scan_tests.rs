@@ -2969,6 +2969,7 @@ fn a_merged_file_keeps_the_added_place_clear_of_the_shown_winners() {
     assert!(a.exact.is_some());
     assert_eq!(a.best_name.as_ref().unwrap().site.name, "Fetch_Data");
     assert_eq!(added_name(&out, "a.rs"), None);
+    assert_eq!(extra_name(&out, "a.rs"), None);
 }
 
 #[test]
@@ -2987,6 +2988,90 @@ fn a_legacy_word_rule_and_a_pattern_give_no_added_place() {
     let query = default_query("fetch data lock");
     let out = scan(&tree, &query, Limits::default(), 0);
     assert_eq!(added_name(&out, "a.rs"), Some("fetch_all"));
+}
+
+/// The name of the extra place of `path`.
+fn extra_name<'a>(out: &'a ScanOutput, path: &str) -> Option<&'a str> {
+    file(out, path)
+        .extra_place
+        .as_ref()
+        .map(|place| place.site.name.as_str())
+}
+
+/// The query of `phrase` after one flag.
+fn flag_query(flag: &str, phrase: &str) -> ScanQuery {
+    use super::super::args::{SearchAction, parse_flags};
+    let args = [flag.to_owned(), phrase.to_owned()];
+    let SearchAction::Query(flags) = parse_flags(&args).unwrap() else {
+        panic!("expected a query");
+    };
+    super::super::build_query(&flags).unwrap().0
+}
+
+/// A winner, an added place and a stronger definition without a name word.
+const THREE_PLACES: &str = "fn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n\
+    fn run() {\n    fetch(data);\n}\n";
+
+#[test]
+fn a_counted_scan_stores_the_extra_place_as_the_third_place_of_a_file() {
+    let tree = Tree::new();
+    tree.write("a.rs", THREE_PLACES);
+    let out = scan(&tree, &default_query("fetch data"), Limits::default(), 0);
+    let a = file(&out, "a.rs");
+    assert_eq!(a.best_name.as_ref().unwrap().site.name, "fetch_data");
+    assert_eq!(added_name(&out, "a.rs"), Some("fetch_all"));
+    assert_eq!(extra_name(&out, "a.rs"), Some("run"));
+}
+
+#[test]
+fn a_second_scan_and_its_merge_give_the_extra_place_of_a_single_scan() {
+    let tree = Tree::new();
+    tree.write("single.rs", THREE_PLACES);
+    // A line with a word in the typed case puts the file in the exact group.
+    tree.write("twice.rs", format!("{THREE_PLACES}// the Fetch\n"));
+    let query = default_query("Fetch the Data");
+    let out = scan(&tree, &query, Limits::default(), 0);
+    assert!(file(&out, "single.rs").exact.is_none());
+    assert!(file(&out, "twice.rs").exact.is_some());
+    let single = file(&out, "single.rs").extra_place.clone();
+    assert_eq!(single.as_ref().unwrap().site.name, "run");
+    assert_eq!(file(&out, "twice.rs").extra_place, single);
+}
+
+#[test]
+fn an_ignored_word_does_not_count_for_the_extra_place() {
+    let tree = Tree::new();
+    tree.write("one.rs", "fn run() {\n    the(fetch);\n}\n");
+    tree.write("two.rs", "fn run() {\n    the(fetch, data);\n}\n");
+    let query = default_query("fetch the data");
+    let out = scan(&tree, &query, Limits::default(), 0);
+    assert_eq!(extra_name(&out, "one.rs"), None);
+    assert_eq!(extra_name(&out, "two.rs"), Some("run"));
+}
+
+#[test]
+fn no_extra_place_with_a_legacy_word_rule_one_word_or_markdown() {
+    let tree = Tree::new();
+    // The words are in comments, so the second definition needs no line pass.
+    tree.write(
+        "a.rs",
+        "// fetch data lock\nfn one() {}\n// fetch data\nfn two() {}\n",
+    );
+    tree.write("b.md", "# fetch\n\n# run\n\nfetch data lock\n");
+    let query = default_query("fetch data lock");
+    let out = scan(&tree, &query, Limits::default(), 0);
+    assert_eq!(extra_name(&out, "a.rs"), Some("two"));
+    assert_eq!(extra_name(&out, "b.md"), None);
+    let queries = [
+        flag_query("-i", "fetch data lock"),
+        flag_query("-S", "fetch data lock"),
+        flag_query("-w", "fetch data lock"),
+        default_query("fetch"),
+    ];
+    for query in queries {
+        let out = scan(&tree, &query, Limits::default(), 0);
+        assert_eq!(extra_name(&out, "a.rs"), None, "{:?}", query.words);
+    }
 }
 
 // ============================================================================

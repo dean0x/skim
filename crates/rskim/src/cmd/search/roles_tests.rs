@@ -4365,25 +4365,42 @@ fn markdown_setext_syntax_without_a_final_line_end_has_no_holder() {
 // The added place
 // ============================================================================
 
-/// The added place of `source` beside its winners. Each line is offered as a hit
+/// The places of `source` beside its winners. Each line is offered as a hit
 /// line: a line without a whole counted word records nothing.
-fn added_place(
-    source: &str,
-    lang: Language,
-    ext: &str,
-    words: &[&str],
-) -> Option<super::BestDeclaration> {
+fn chosen(source: &str, lang: Language, ext: &str, words: &[&str]) -> super::ChosenPlaces {
     let labels = Labels::new(source, lang, ext).unwrap();
     let scored = labels.word_definitions(source, words, super::MAX_NAME_BYTES);
     let declaration = scored.best_word_declaration();
     let name = scored.best_name_declaration();
-    let mut search = scored.added_search(declaration.as_ref(), name.as_ref())?;
+    let Some(mut search) = scored.added_search(declaration.as_ref(), name.as_ref()) else {
+        return super::ChosenPlaces::default();
+    };
     let mut start = 0;
     for line in source.split_inclusive('\n') {
         search.note_line(start, line.trim_end_matches('\n'));
         start += line.len();
     }
     search.choose()
+}
+
+fn added_place(
+    source: &str,
+    lang: Language,
+    ext: &str,
+    words: &[&str],
+) -> Option<super::BestDeclaration> {
+    chosen(source, lang, ext, words).added
+}
+
+/// The names of the added place and the extra place of a Rust source.
+fn place_names(source: &str, words: &[&str]) -> (Option<String>, Option<String>) {
+    let places = chosen(source, Language::Rust, "rs", words);
+    let name = |place: Option<super::BestDeclaration>| place.map(|place| place.site.name);
+    (name(places.added), name(places.extra))
+}
+
+fn extra_name(source: &str, words: &[&str]) -> Option<String> {
+    place_names(source, words).1
 }
 
 /// The name of the added place of a Rust source.
@@ -4419,7 +4436,7 @@ fn the_added_place_reports_the_words_of_its_comment() {
     let mut search = scored.added_search(None, winner.as_ref()).unwrap();
     let at = source.find("    let data").unwrap();
     search.note_line(at, "    let data = 1;");
-    let place = search.choose().unwrap();
+    let place = search.choose().added.unwrap();
     assert_eq!(
         (place.site.name.as_str(), place.doc_words.as_slice()),
         ("fetch_all", [String::from("lock")].as_slice())
@@ -4515,7 +4532,7 @@ fn a_long_definition_still_counts_the_words_of_its_name_and_comment() {
     let scored = labels.word_definitions(&source, &words, super::MAX_NAME_BYTES);
     let winner = scored.best_name_declaration();
     let search = scored.added_search(None, winner.as_ref()).unwrap();
-    assert_eq!(search.choose().unwrap().site.name, "fetch_all");
+    assert_eq!(search.choose().added.unwrap().site.name, "fetch_all");
 }
 
 #[test]
@@ -4592,7 +4609,7 @@ fn the_added_place_order_is_all_words_then_comment_and_name_then_name_then_short
                 search.note_line(start, line);
                 start += line.len();
             }
-            let found = search.choose().unwrap().site.name;
+            let found = search.choose().added.unwrap().site.name;
             assert!(found.ends_with("_y"), "{found}: {source}");
         }
     }
@@ -4629,4 +4646,187 @@ fn a_type_can_be_the_added_place_and_markdown_and_c_functions_cannot() {
 fn one_counted_word_gives_no_added_place() {
     let source = "fn fetch_all() {\n    let fetch = 1;\n}\n";
     assert_eq!(added_name(source, &["fetch"]), None);
+}
+
+// ============================================================================
+// The extra place
+// ============================================================================
+
+fn names(added: Option<&str>, extra: Option<&str>) -> (Option<String>, Option<String>) {
+    (added.map(str::to_owned), extra.map(str::to_owned))
+}
+
+#[test]
+fn two_body_words_make_the_extra_place_without_a_word_in_the_name() {
+    let source = "fn run() {\n    let fetch = data;\n}\n";
+    assert_eq!(
+        place_names(source, &["fetch", "data"]),
+        names(None, Some("run"))
+    );
+}
+
+#[test]
+fn a_stronger_definition_without_a_name_word_is_the_extra_place_beside_the_added_one() {
+    let source = "fn fetch_all() {\n    let data = 1;\n}\nfn run() {\n    fetch(data, lock);\n}\n";
+    assert_eq!(
+        place_names(source, &["fetch", "data", "lock"]),
+        names(Some("fetch_all"), Some("run"))
+    );
+}
+
+#[test]
+fn the_extra_place_order_is_the_order_of_the_added_place() {
+    let source = "fn one() {\n    alfa(bravo);\n}\nfn two() {\n    alfa(bravo, delta);\n}\n";
+    let words = ["alfa", "bravo", "delta"];
+    assert_eq!(extra_name(source, &words).as_deref(), Some("two"));
+    let source = "fn one_long_name() {\n    alfa(bravo);\n}\nfn two() {\n    alfa(bravo);\n}\n";
+    assert_eq!(extra_name(source, &words).as_deref(), Some("two"));
+}
+
+#[test]
+fn two_shown_places_leave_room_for_the_extra_place_only() {
+    let source = "// fetch data lock\nfn run() {}\nfn fetch_data() {}\n\
+        fn lock_all() {\n    let data = 1;\n}\n";
+    assert_eq!(
+        place_names(source, &["fetch", "data", "lock"]),
+        names(None, Some("lock_all"))
+    );
+}
+
+#[test]
+fn no_extra_place_around_or_inside_a_shown_place() {
+    let around = "fn outer() {\n    let data = fetch;\n    fn fetch_data() {}\n}\n";
+    assert_eq!(extra_name(around, &["fetch", "data"]), None);
+    let inside = "fn fetch_data() {\n    fn inner() {\n        fetch(data);\n    }\n}\n";
+    assert_eq!(extra_name(inside, &["fetch", "data"]), None);
+}
+
+#[test]
+fn no_extra_place_around_or_inside_the_added_place() {
+    let inside =
+        "fn fetch_all() {\n    let data = 1;\n    fn run() {\n        fetch(data);\n    }\n}\n";
+    assert_eq!(
+        place_names(inside, &["fetch", "data"]),
+        names(Some("fetch_all"), None)
+    );
+    // The outer one holds more words, and it still gives way to the added place.
+    let around = "fn run() {\n    lock();\n    fn fetch_all() {\n        let data = 1;\n    }\n}\n";
+    assert_eq!(
+        place_names(around, &["fetch", "data", "lock"]),
+        names(Some("fetch_all"), None)
+    );
+}
+
+#[test]
+fn one_counted_word_or_an_ignored_word_gives_no_extra_place() {
+    let source = "fn run() {\n    fetch(fetch);\n}\n";
+    assert_eq!(extra_name(source, &["fetch"]), None);
+    assert_eq!(extra_name(source, &["fetch", "data"]), None);
+    let source = "fn run() {\n    the(fetch);\n}\n";
+    assert_eq!(extra_name(source, &["the", "fetch", "data"]), None);
+    let source = "fn run() {\n    the(fetch, data);\n}\n";
+    assert_eq!(
+        extra_name(source, &["the", "fetch", "data"]).as_deref(),
+        Some("run")
+    );
+}
+
+#[test]
+fn an_extra_definition_of_200_lines_gets_body_words_and_one_of_201_gets_none() {
+    for (lines, expected) in [(200, Some("run")), (201, None)] {
+        let filler = "    step();\n".repeat(lines - 3);
+        let source = format!("fn run() {{\n{filler}    let fetch = data;\n}}\n");
+        assert_eq!(source.lines().count(), lines);
+        assert_eq!(
+            extra_name(&source, &["fetch", "data"]).as_deref(),
+            expected,
+            "{lines}"
+        );
+    }
+}
+
+#[test]
+fn a_name_of_257_bytes_is_counted_once_and_never_the_extra_place() {
+    for (bytes, listed, long_names) in [(256, true, 0), (257, false, 1)] {
+        let name = "x".repeat(bytes);
+        let source = format!("fn {name}() {{\n    fetch(data);\n}}\n");
+        let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+        let scored = labels.word_definitions(&source, &["fetch", "data"], super::MAX_NAME_BYTES);
+        assert_eq!(scored.long_names, long_names, "{bytes}");
+        assert_eq!(
+            extra_name(&source, &["fetch", "data"]).is_some(),
+            listed,
+            "{bytes}"
+        );
+    }
+}
+
+#[test]
+fn a_type_can_be_the_extra_place_and_markdown_and_c_and_cpp_functions_cannot() {
+    let words = ["fetch", "data"];
+    let source = "struct State {\n    fetch: u8,\n    data: u8,\n}\n";
+    assert_eq!(extra_name(source, &words).as_deref(), Some("State"));
+    let markdown = "# run\n\nfetch data\n";
+    assert!(
+        chosen(markdown, Language::Markdown, "md", &words)
+            .extra
+            .is_none()
+    );
+    let c = "void run(void) {\n    fetch(data);\n}\n// fetch data\nvoid go(void) {}\n";
+    let places = chosen(c, Language::C, "c", &words);
+    assert!(places.added.is_none() && places.extra.is_none());
+    let cpp = "void run() {\n    fetch(data);\n}\nstruct Box {\n    void go() {\n        fetch(data);\n    }\n};\n";
+    let extra = chosen(cpp, Language::Cpp, "cpp", &words).extra;
+    assert_eq!(extra.map(|place| place.site.name).as_deref(), Some("Box"));
+}
+
+/// The places and the body lookups of one search for both of them.
+fn places_and_lookups(source: &str, words: &[&str]) -> ((Option<String>, Option<String>), usize) {
+    super::BODY_LOOKUPS.with(|lookups| lookups.set(0));
+    let found = place_names(source, words);
+    (found, super::BODY_LOOKUPS.with(std::cell::Cell::get))
+}
+
+#[test]
+fn both_places_of_forty_nested_definitions_need_one_lookup_for_each_definition_and_word() {
+    const DEPTH: usize = 40;
+    // Only each second definition has a word in its name.
+    let open: String = (0..DEPTH)
+        .map(|i| {
+            let stem = if i % 2 == 0 { "fetch" } else { "run" };
+            format!("fn {stem}_{i}() {{\n")
+        })
+        .collect();
+    let body = "let data = 1; let lock = 2;\n".repeat(50);
+    let source = format!("{open}{body}{}", "}\n".repeat(DEPTH));
+    let ((added, extra), lookups) = places_and_lookups(&source, &["fetch", "data", "lock"]);
+    assert_eq!(added, Some(format!("fetch_{}", DEPTH - 2)));
+    // Each other definition is around or inside the added place.
+    assert_eq!(extra, None);
+    assert!((1..=DEPTH * 3).contains(&lookups), "{lookups}");
+}
+
+#[test]
+fn both_places_of_a_large_file_need_one_lookup_for_each_definition_and_word() {
+    const MIB: usize = 1024 * 1024;
+    // More definitions would pass the node cap of the declaration walk, so a
+    // comment in each body brings the file to its full size.
+    let definitions = 7_000;
+    let filler = "x".repeat(MIB / definitions - 24);
+    let source: String = (0..definitions)
+        .map(|i| {
+            let stem = if i % 2 == 0 { "fetch" } else { "run" };
+            format!("fn {stem}{i}(){{data/*{filler}*/}}\n")
+        })
+        .collect();
+    assert!(
+        (MIB - 64 * 1024..=MIB).contains(&source.len()),
+        "{}",
+        source.len()
+    );
+    let ((added, extra), lookups) = places_and_lookups(&source, &["fetch", "data", "lock"]);
+    assert_eq!(added.as_deref(), Some("fetch0"));
+    // The next one with a name word is the first of the others.
+    assert_eq!(extra.as_deref(), Some("fetch2"));
+    assert!((1..=definitions * 3).contains(&lookups), "{lookups}");
 }
