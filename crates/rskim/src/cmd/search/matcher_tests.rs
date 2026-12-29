@@ -387,12 +387,15 @@ fn the_whole_word_rule_is_in_the_pattern_and_not_a_check_after_each_match() {
     for required in ["start-half", "end-half"] {
         assert!(code.contains(required), "matcher.rs has no {required}");
     }
-    for forbidden in ["fn bounded", "is_word_char", "next_back", "WORD_CHAR_CLASS"] {
+    for forbidden in ["fn bounded", "is_word_char", "WORD_CHAR_CLASS"] {
         assert!(
             !code.contains(forbidden),
             "matcher.rs checks the characters around a match again: {forbidden}"
         );
     }
+    // The one read of the character before a hit is the word-part rule of the
+    // new order. It refuses no match of a search.
+    assert_eq!(code.matches("next_back").count(), 1);
 }
 
 #[test]
@@ -442,4 +445,106 @@ fn a_pattern_nested_past_the_limit_is_a_compile_error() {
     let deep = format!("{}a{}", "(".repeat(300), ")".repeat(300));
     let err = Matcher::new(spec(&deep, PatternKind::Regex, CaseMode::Sensitive, false));
     assert!(matches!(err, Err(MatcherError::Invalid { .. })), "{err:?}");
+}
+
+// ============================================================================
+// Hits at the start of a word part
+// ============================================================================
+
+fn any_case(word: &str) -> Matcher {
+    Matcher::new(spec(
+        word,
+        PatternKind::Literal,
+        CaseMode::Insensitive,
+        false,
+    ))
+    .unwrap()
+}
+
+#[track_caller]
+fn assert_hits(word: &str, lines: &[&str], expected: WordHit) {
+    let matcher = any_case(word);
+    for line in lines {
+        assert_eq!(matcher.word_hit(line), expected, "{word:?} on {line:?}");
+    }
+}
+
+#[test]
+fn a_hit_at_a_camel_case_acronym_separator_or_digit_border_starts_a_word_part() {
+    assert_hits(
+        "cache",
+        &[
+            "cache",
+            "Cache",
+            "getCacheKey",
+            "get_cache",
+            "a.cache()",
+            "v2cache",
+            "v2Cache",
+            "the CACHE",
+        ],
+        WordHit::PartStart,
+    );
+    assert_hits(
+        "server",
+        &["HTTPServer", "HTTPServerName"],
+        WordHit::PartStart,
+    );
+    assert_hits("2", &["sha2", "utf2x"], WordHit::PartStart);
+}
+
+#[test]
+fn a_hit_inside_a_word_part_does_not_start_one() {
+    assert_hits(
+        "cache",
+        &["xcache", "Xcache", "XCACHE", "mycachekey", "écache"],
+        WordHit::Inside,
+    );
+    assert_hits(
+        "server",
+        &["HTTPSERVER", "HTTPserver", "Aserver"],
+        WordHit::Inside,
+    );
+    assert_hits("cache", &["", "cach", "cash"], WordHit::None);
+}
+
+#[test]
+fn a_hit_in_text_without_case_or_with_a_leading_separator_starts_a_word_part() {
+    assert_hits("检索", &["中文检索引擎", "x检索"], WordHit::PartStart);
+    assert_hits("かな", &["ひらがなかなかな"], WordHit::PartStart);
+    assert_hits("cache", &["中cache"], WordHit::PartStart);
+    assert_hits("_cache", &["my_cache"], WordHit::PartStart);
+    assert_hits("-v", &["rg-v"], WordHit::PartStart);
+}
+
+#[test]
+fn a_refused_hit_goes_on_by_one_character_of_any_width() {
+    // Lower-case letters of two, three and four bytes.
+    for word in ["ébis", "ḁbis", "𐐨bis"] {
+        assert_hits(word, &[&format!("x{word}{word}")], WordHit::Inside);
+        assert_hits(
+            word,
+            &[&format!("x{word}{word} {word}")],
+            WordHit::PartStart,
+        );
+    }
+    // The accepted hit starts inside the refused one.
+    assert_hits("a-a", &["xa-a-a"], WordHit::PartStart);
+}
+
+#[test]
+fn the_word_part_checks_are_at_most_the_hits() {
+    let matcher = any_case("aa");
+    for (line, hits) in [
+        ("none here".to_owned(), 0),
+        (format!("x{}", "a".repeat(100)), 99),
+        (format!("x{} aa", "a".repeat(100)), 100),
+        // The first accepted hit ends the search.
+        ("aa aa aa".to_owned(), 1),
+    ] {
+        let before = PART_CHECKS.with(std::cell::Cell::get);
+        matcher.word_hit(&line);
+        let checks = PART_CHECKS.with(std::cell::Cell::get) - before;
+        assert_eq!(checks, hits, "{line:?}");
+    }
 }
