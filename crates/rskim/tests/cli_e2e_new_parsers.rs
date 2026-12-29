@@ -537,7 +537,7 @@ fn test_yarn_outdated_tier1_ndjson() {
         .assert()
         .success()
         .stdout(predicate::str::contains("yarn outdated"))
-        .stdout(predicate::str::contains("3 packages"));
+        .stdout(predicate::str::contains("8 packages"));
 }
 
 // ============================================================================
