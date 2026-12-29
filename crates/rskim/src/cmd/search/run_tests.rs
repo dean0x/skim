@@ -389,3 +389,51 @@ fn the_list_mode_and_the_json_flag_pick_the_output_form() {
     assert_eq!(format_of(&flags(&["-c", "x"])), Format::Counts);
     assert_eq!(flags(&["-c", "x"]).list, ListMode::Counts);
 }
+
+// ============================================================================
+// search: the word view
+// ============================================================================
+
+/// A list that repeats one word in two cases counts one word. More than five
+/// files hold it, so the files after the fifth are sorted again.
+#[test]
+fn a_list_that_leaves_one_counted_word_ranks_more_than_five_files() {
+    let (_dir, root, _) = sandbox();
+    // No file holds a typed case, so each file comes from the counted rule.
+    for (name, count) in [
+        ("a.rs", 4),
+        ("b.rs", 5),
+        ("c.rs", 6),
+        ("d.rs", 7),
+        ("e.rs", 8),
+        ("f_test.rs", 1),
+        ("g.md", 3),
+    ] {
+        std::fs::write(root.join(name), "// TIMEOUT\n".repeat(count)).unwrap();
+    }
+
+    let outcome = super::search(
+        &flags(&["--json", "Timeout timeout"]),
+        &root,
+        std::time::Instant::now(),
+    )
+    .unwrap();
+
+    assert!(outcome.matched);
+    let json: serde_json::Value = serde_json::from_str(&outcome.rendered.stdout).unwrap();
+    assert_eq!(json["words"], serde_json::json!(["Timeout"]));
+    assert_eq!(json["ignored_words"], serde_json::json!([]));
+    assert_eq!(json["files_with_all_words"], 7);
+    let listed: Vec<_> = json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    // The first five keep the order of file kind, then count. After them the
+    // count decides, so the document comes before the test file.
+    assert_eq!(
+        listed,
+        ["e.rs", "d.rs", "c.rs", "b.rs", "a.rs", "g.md", "f_test.rs"]
+    );
+}
