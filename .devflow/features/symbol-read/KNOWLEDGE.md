@@ -87,7 +87,7 @@ For `Language::TypeScript` and the extension `tsx` (any case) it loads the TSX g
 
 - **Two trees.** The first tree is the plain parse. The second tree is the parse of a temporary copy, where the path, the `!` and the outer braces of each accepted block are spaces. The copy has the length and line ends of the source, so each byte and row of the second tree refers to the source. Use the returned `tree` with the original source. The copy does not leave the helper.
 - **Accepted block.** The body parses with no error and holds at least one plain item, and nothing else but attributes, comments and macro calls. `bitflags!`, `lazy_static!`, `proptest!` and `cfg_if!` stay unread.
-- **Bounds.** The file is at most `MAX_FILE_BYTES` = 1 MiB. `MAX_LEVELS` = 2 levels of blocks are read; a deeper block goes to `not_read`. All extra parses (`extra_bytes`: body slices and the copy) use at most 3 times the file length.
+- **Bounds.** The file is at most `MAX_FILE_BYTES` = 1 MiB. `MAX_LEVELS` = 2 levels of blocks are read; a deeper block goes to `not_read`. The body slices and the copy (`extra_bytes`) use at most 3 times the file length. If the reuse of the first tree gives an error, the copy is parsed a second time, and `extra_bytes` does not count it.
 - **Fallback.** The first tree stays when the file is above 1 MiB, the byte bound is reached, a walk is cut, the copy fails its length or line end check, or the second tree has an ERROR or MISSING node that the first does not have. The nodes are compared by kind and byte range, not by one flag for the file.
 - `calls` lists the replaced calls, and `not_read` lists the ranges of the unread calls, both in source order.
 - `may_hold_blocks` is a text test that skips the walk. Its `false` must be certain.
