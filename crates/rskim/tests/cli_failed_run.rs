@@ -1526,8 +1526,12 @@ fn a_pytest_run_with_warnings_keeps_them_on_a_pass() {
     );
     let (code, stdout, _) = run_fake(&["pytest"], &good, "", "exit 0");
     assert_eq!(code, Some(0));
-    // A summary of a run that passed does not hold its warnings.
-    assert_eq!(stdout, good);
+    // The view keeps each line of the warnings and their count.
+    assert!(stdout.starts_with("pass: 5 fail: 0"), "{stdout}");
+    let count = "5 passed, 2 warnings in 0.10s";
+    for line in warnings.lines().chain([count]) {
+        assert!(stdout.contains(line), "{line}: {stdout}");
+    }
 
     let list = "=========================== short test summary info";
     let failing = Text::File("test/pytest_fail.txt")

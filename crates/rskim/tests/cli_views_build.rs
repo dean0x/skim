@@ -52,6 +52,17 @@ fn assert_view(run: &Output, view: &str) {
     assert_eq!(text(&run.stderr), "");
 }
 
+/// The run gave a view that starts with `summary`, holds `line` and is shorter
+/// than `raw`.
+#[track_caller]
+fn assert_kept(run: &Output, raw: &str, summary: &str, line: &str) {
+    assert_eq!(run.status.code(), Some(0));
+    let view = text(&run.stdout);
+    assert!(view.starts_with(summary), "{view}");
+    assert!(view.contains(line), "{view}");
+    assert!(view.len() < raw.len(), "{view}");
+}
+
 // ============================================================================
 // cargo build, check, clippy
 // ============================================================================
@@ -402,12 +413,12 @@ fn a_skip_reason_of_a_passed_pytest_run_stays() {
 }
 
 #[test]
-fn another_line_of_a_passed_pytest_run_keeps_the_text() {
+fn another_line_of_a_passed_pytest_run_stays_in_the_view() {
     let end = "============================== 3 passed in 0.02s ===============================\n";
     let dots = "tests/test_a.py ...                                                      [100%]\n";
     for middle in [
         // What a test prints with `-s`.
-        format!("tests/test_a.py {CAUSE}\n..."),
+        format!("tests/test_a.py {CAUSE}\n..\n"),
         format!(
             "{dots}\n=============================== warnings summary ===============================\ntests/test_a.py::test_one\n  /w/demo/app.py:3: UserWarning: {CAUSE}\n"
         ),
@@ -417,8 +428,20 @@ fn another_line_of_a_passed_pytest_run_keeps_the_text() {
 
         let run = skim_with_stub("pytest", &stdout, "", &["pytest"]);
 
-        assert_raw(&run, &stdout, "");
+        assert_kept(&run, &stdout, "pass: 3 fail: 0 skip: 0 20ms\n", CAUSE);
     }
+}
+
+#[test]
+fn a_passed_pytest_run_with_many_printed_lines_keeps_the_text() {
+    let printed = format!("{CAUSE}\n").repeat(11);
+    let stdout = format!(
+        "{PYTEST_HEADER}{printed}tests/test_a.py ...      [100%]\n\n============================== 3 passed in 0.02s ===============================\n"
+    );
+
+    let run = skim_with_stub("pytest", &stdout, "", &["pytest", "-s"]);
+
+    assert_raw(&run, &stdout, "");
 }
 
 // ============================================================================

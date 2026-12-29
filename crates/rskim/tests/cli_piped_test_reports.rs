@@ -254,8 +254,17 @@ fn piped_pytest_text_with_warnings_keeps_them() {
                 ======================== 5 passed, 2 warnings in 0.10s ========================\n";
     let shown = pipe(PYTEST, good);
     assert_eq!(shown.code, Some(0));
-    // A summary of a run that passed does not count its warnings.
-    assert_eq!(shown.stdout, good);
+    // The line with the count of the warnings stays below the summary.
+    assert!(
+        shown.stdout.starts_with("pass: 5 fail: 0"),
+        "{}",
+        shown.stdout
+    );
+    assert!(
+        shown.stdout.contains("5 passed, 2 warnings in 0.10s"),
+        "{}",
+        shown.stdout
+    );
 
     let failing = fixture("pytest_fail.txt").replace("1 failed in", "1 failed, 2 warnings in");
     let shown = pipe(PYTEST, &failing);

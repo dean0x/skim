@@ -31,6 +31,7 @@ use crate::cmd::execution::{
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::{CommandOutput, CommandRunner};
 
 use super::shared::{
@@ -310,36 +311,37 @@ static PASSED_SUMMARY_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-/// The lines that the view of a passed run keeps, only if each other line has a
-/// known form. A warning, a printed text, an expected failure and a coverage table
-/// have other forms, so such a run stays as it is.
+/// The lines that the view of a passed run keeps, or `None` if too many lines
+/// have no known form. A warning, a printed text, an expected failure and a
+/// coverage table have other forms: see [`lines_of_view`].
 fn passed_lines(output: &str) -> Option<Vec<String>> {
-    let mut kept = Vec::new();
     let mut before_tests = false;
     let mut in_short_summary = false;
-    for line in output.lines().map(str::trim) {
+    lines_of_view(output.lines(), |line| {
+        let line = line.trim();
         if let Some(header) = SECTION_HEADER_RE.captures(line) {
             before_tests = &header[1] == "test session starts";
             in_short_summary = &header[1] == "short test summary info";
-            if !before_tests && !in_short_summary {
-                return None;
-            }
-            continue;
+            return if before_tests || in_short_summary {
+                Line::Known
+            } else {
+                Line::Unknown
+            };
         }
         let collected = before_tests && COLLECTED_RE.is_match(line);
         let is_header_line = before_tests && (collected || SESSION_LINE_RE.is_match(line));
         before_tests &= !collected;
         if PASSED_SKIP_RE.is_match(line) && (in_short_summary || !line.starts_with("SKIPPED")) {
-            kept.push(format!(" {line}"));
-        } else if !(line.is_empty()
-            || is_header_line
+            Line::Shown(format!(" {line}"))
+        } else if is_header_line
             || PASSED_PROGRESS_RE.is_match(line)
-            || PASSED_SUMMARY_RE.is_match(line))
+            || PASSED_SUMMARY_RE.is_match(line)
         {
-            return None;
+            Line::Known
+        } else {
+            Line::Unknown
         }
-    }
-    Some(kept)
+    })
 }
 
 /// Parsed summary counts extracted from a pytest summary line.
