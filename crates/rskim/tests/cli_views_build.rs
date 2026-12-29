@@ -508,8 +508,23 @@ fn a_line_of_go_on_stderr_stays() {
 
 #[test]
 fn the_printed_text_of_a_verbose_go_test_stays() {
+    let starts: String = (1..=8)
+        .map(|n| format!("=== RUN   TestCase{n}\n--- PASS: TestCase{n} (0.00s)\n"))
+        .collect();
     let stdout = format!(
-        "=== RUN   TestOne\n{CAUSE}\n--- PASS: TestOne (0.00s)\nPASS\nok  \texample.com/demo\t0.20s\n"
+        "=== RUN   TestOne\n{CAUSE}\n--- PASS: TestOne (0.00s)\n{starts}PASS\nok  \texample.com/demo\t0.20s\n"
+    );
+
+    let run = skim_with_stub("go", &stdout, "", &["go", "test", "-v"]);
+
+    assert_kept(&run, &stdout, "pass: 9 fail: 0 skip: 0", CAUSE);
+}
+
+#[test]
+fn a_verbose_go_test_with_many_printed_lines_keeps_the_text() {
+    let printed = format!("{CAUSE}\n").repeat(11);
+    let stdout = format!(
+        "=== RUN   TestOne\n{printed}--- PASS: TestOne (0.00s)\nPASS\nok  \texample.com/demo\t0.20s\n"
     );
 
     let run = skim_with_stub("go", &stdout, "", &["go", "test", "-v"]);

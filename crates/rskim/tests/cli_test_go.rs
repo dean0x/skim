@@ -542,9 +542,13 @@ fn a_run_of_the_folder_shows_the_coverage_that_go_prints() {
         &["-v", "-cover", "-golden", "x"],
     ] {
         let run = run_fake_go(args, &events, &verbose, "", 0);
-        // Plain go shows each line that the test prints.
+        // Each line that the test prints stays. A view of verbose text is shorter
+        // than the text.
         let expected = if args[0] == "-v" {
-            verbose.clone()
+            format!(
+                "pass: 1 fail: 0 skip: 0 150ms\n{other}\n{other}\nteardown\n\
+                 ex.com/a\t{coverage}\n"
+            )
         } else {
             format!("{other}\n{coverage}\n{other}\nteardown\n{ok}\n")
         };

@@ -17,6 +17,7 @@ use crate::cmd::execution::{
     pipe_closed_exit, raw_unless_view_is_proven, stream_passthrough_raw, write_to_stderr,
 };
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::output::{ParseResult, escape_text};
 use crate::runner::{CommandOutput, CommandRunner};
 
@@ -99,6 +100,13 @@ pub(crate) fn run(
         None => Cow::Borrowed(text.as_str()),
     };
     let stderr_text = crate::output::strip_ansi_cow(&stderr);
+    let shown_coverage = match &events {
+        Some(run) => coverage_lines(&run.text, run.folder_coverage.as_deref()),
+        None => {
+            let own = coverage_of_folder(text.lines()).filter(|_| covered);
+            coverage_lines(&text, own)
+        }
+    };
     let mut skipped = Vec::new();
     let parsed = match parse(&text) {
         ParseResult::Passthrough(_) => ParseResult::Passthrough(raw.to_string()),
@@ -107,7 +115,7 @@ pub(crate) fn run(
                 && report.summary.fail == 0
                 && !events.as_ref().is_some_and(|run| run.failed);
             let proof = if ran_to_the_end {
-                let kept = passed_lines(&left_out, covered);
+                let kept = passed_lines(&left_out, &shown_coverage);
                 let known = kept.is_some();
                 skipped = kept.unwrap_or_default();
                 known
@@ -131,18 +139,11 @@ pub(crate) fn run(
     // A package that does not compile has no test, so the counts alone read as
     // a success.
     let mut result = raw_unless_view_is_proven(parsed, failed, || raw.to_string());
-    let coverage = match &events {
-        _ if failed => String::new(),
-        Some(run) => coverage_lines(&run.text, run.folder_coverage.as_deref()),
-        None => {
-            let own = coverage_of_folder(text.lines()).filter(|_| covered);
-            coverage_lines(&text, own)
-        }
-    };
+    let coverage = if failed { "" } else { &shown_coverage };
     let added: Vec<&str> = skipped
         .iter()
         .map(String::as_str)
-        .chain(Some(coverage.as_str()).filter(|lines| !lines.is_empty()))
+        .chain(Some(coverage).filter(|lines| !lines.is_empty()))
         .collect();
     result = result.map(|report| report.with_lines(&added.join("\n")));
 
@@ -279,24 +280,33 @@ fn is_download_line(line: &str) -> bool {
     line.starts_with("go: downloading ") || line.trim().is_empty()
 }
 
-/// The lines that the view of a passed run keeps, only if each other line has a known
-/// form. A printed text, a warning, a `t.Log` line and a skip reason have other forms.
+/// The lines that the view of a passed run keeps, or `None` if too many lines
+/// have no known form. A printed text, a warning, a `t.Log` line and a skip reason
+/// have other forms: see [`lines_of_view`].
 ///
-/// `covered` says that the run has a coverage. Without one, a test printed a
-/// coverage line.
-fn passed_lines(text: &str, covered: bool) -> Option<Vec<String>> {
-    let mut kept = Vec::new();
-    for line in text.lines().map(str::trim_end) {
+/// `shown_coverage` has the coverage lines that the view shows. A test can print a
+/// line of the same form with another coverage.
+fn passed_lines(text: &str, shown_coverage: &str) -> Option<Vec<String>> {
+    lines_of_view(text.lines(), |line| {
         if let Some(skipped) = RE_SKIPPED_TEST.captures(line) {
-            kept.push(format!(" SKIP: {}", &skipped[1]));
-        } else if !(line.is_empty()
-            || RE_PASSED_LINE.is_match(line)
-            || covered && RE_COVERAGE.is_match(line))
-        {
-            return None;
+            Line::Shown(format!(" SKIP: {}", &skipped[1]))
+        } else if RE_PASSED_LINE.is_match(line) || shows_the_coverage(shown_coverage, line) {
+            Line::Known
+        } else {
+            Line::Unknown
         }
-    }
-    Some(kept)
+    })
+}
+
+/// Whether `line` is a coverage line and `shown_coverage` has its package and its
+/// numbers.
+fn shows_the_coverage(shown_coverage: &str, line: &str) -> bool {
+    RE_COVERAGE.captures(line).is_some_and(|found| {
+        let package = found.get(1).map_or("", |package| package.as_str());
+        shown_coverage
+            .lines()
+            .any(|shown| shown.starts_with(package) && shown.ends_with(&found[2]))
+    })
 }
 
 /// A line that go prints and that never tells a cause: the start or the stop of a
