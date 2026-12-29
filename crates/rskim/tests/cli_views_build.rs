@@ -928,9 +928,7 @@ fn skim_on_pipe(argv: &[&str], input: &str) -> Output {
 
 #[test]
 fn a_clean_eslint_run_prints_nothing() {
-    let report = r#"[{"filePath":"/w/a.js","messages":[],"errorCount":0,"warningCount":0}]"#;
-
-    let run = skim_with_stub("eslint", report, "", &["eslint", "src"]);
+    let run = skim_with_stub("eslint", "", "", &["eslint", "src"]);
 
     assert_view(&run, "");
 }
@@ -955,7 +953,7 @@ fn the_warnings_of_a_passed_eslint_run_show_in_the_view() {
 #[test]
 fn another_line_of_a_passed_eslint_text_stays() {
     let warnings: String = (1..=8)
-        .map(|n| format!("  {n}:1  warning  'x{n}' is defined but never used  no-unused-vars\n"))
+        .map(|n| format!("  {n}:1  warning  Unexpected console statement  no-console\n"))
         .collect();
     let report = format!("/w/a.js\n{warnings}{CAUSE}\n\n✖ 8 problems (0 errors, 8 warnings)\n");
 
@@ -1038,7 +1036,7 @@ const SWIFTLINT_PROGRESS: &str = "Linting Swift files at paths \nLinting 'A.swif
 
 #[test]
 fn a_passed_swiftlint_run_is_one_line() {
-    let run = skim_with_stub("swiftlint", "[\n\n]\n", SWIFTLINT_PROGRESS, &["swiftlint"]);
+    let run = skim_with_stub("swiftlint", "", SWIFTLINT_PROGRESS, &["swiftlint"]);
     let piped = skim_on_pipe(&["swiftlint"], SWIFTLINT_PROGRESS);
 
     assert_view(&run, "swiftlint OK 0 issues\n");

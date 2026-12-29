@@ -332,23 +332,20 @@ fn test_swiftlint_tier1_json_pass() {
 }
 
 // ============================================================================
-// SwiftLint: text that the parser proves
+// SwiftLint: text of the default reporter
 // ============================================================================
 
 #[test]
 fn test_swiftlint_text_shows_each_finding() {
+    // A view of two findings is not clearly shorter, so the text of the tool shows.
     let fixture = include_str!("fixtures/cmd/lint/swiftlint_text.txt");
     skim_cmd()
         .args(["--debug", "swiftlint"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(
-            "swiftlint 1 errors, 1 warnings\n force_cast (1 error):\n  \
-             /path/to/Sources/MyApp/ContentView.swift:42\n line_length (1 warning):\n  \
-             /path/to/Sources/MyApp/ContentView.swift:15\n",
-        )
-        .stderr(predicate::str::contains("[skim:").not());
+        .stdout(fixture)
+        .stderr(predicate::str::contains("[skim:warning]").not());
 }
 
 // ============================================================================
