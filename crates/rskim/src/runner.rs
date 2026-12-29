@@ -498,7 +498,7 @@ static CHAIN_REFUSAL: OnceLock<String> = OnceLock::new();
 ///
 /// The depth limit bounds the length of a chain of skim starts, not the number
 /// of starts. A handler that starts its tool again after a failed first start
-/// (`skim git status` probes, then runs) would start the tool again at every
+/// (`skim git log` reads the config, then the log) would start the tool again at every
 /// level of a chain that only the depth limit can stop. Once one start comes back
 /// refused, the chain cannot work, so every later start of this process fails at
 /// once and starts nothing. The starts are then linear in the depth.
