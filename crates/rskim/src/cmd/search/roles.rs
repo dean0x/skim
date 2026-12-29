@@ -944,6 +944,18 @@ struct MacroOrigin {
     parent: Option<usize>,
 }
 
+/// A name from a file has no length limit of its own, and each output line that
+/// shows it repeats it. Above [`MAX_NAME_BYTES`], keep the start and state the
+/// bytes cut. The name stays raw for JSON; text views escape it on output.
+fn clip_name(name: String) -> String {
+    if name.len() <= MAX_NAME_BYTES {
+        return name;
+    }
+    let (prefix, hidden) = clip_line(&name, MAX_NAME_BYTES);
+    let unit = counted_form(hidden == 1, "byte", "bytes");
+    format!("{prefix}…[+{hidden} {unit}]")
+}
+
 impl MacroLookup {
     /// The final tree has spaces where these tokens stood. Keep one ordered
     /// index for hit roles and both cursor walks, with original coordinates.
@@ -972,7 +984,7 @@ impl MacroLookup {
             lookup.origins.push(MacroOrigin {
                 parent: lookup.origin_at(call.byte_range.start),
                 bytes: call.byte_range,
-                name: Arc::from(call.name),
+                name: Arc::from(clip_name(call.name)),
             });
         }
         if !lookup.tokens.is_empty() {
@@ -1073,12 +1085,7 @@ impl MarkdownSections {
             return Self::NotShown;
         }
         for heading in &mut headings {
-            if heading.name.len() > MAX_NAME_BYTES {
-                let (prefix, hidden) = clip_line(&heading.name, MAX_NAME_BYTES);
-                let unit = counted_form(hidden == 1, "byte", "bytes");
-                // Keep the name raw for JSON; text views escape it on output.
-                heading.name = format!("{prefix}…[+{hidden} {unit}]");
-            }
+            heading.name = clip_name(std::mem::take(&mut heading.name));
         }
         let heading_last_rows = headings
             .iter()

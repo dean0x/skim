@@ -1225,3 +1225,58 @@ fn a_tracked_path_replaced_by_a_fifo_is_unreadable_and_the_query_ends() {
     assert_eq!(json["left_out"]["unreadable"], 1);
     assert_eq!(json["searched_files"], 1);
 }
+
+#[test]
+fn a_long_macro_name_is_clipped_in_the_notice_and_in_json() {
+    const NAME_BYTES: usize = 100_000;
+    let repo = SearchRepo::new();
+    let name = "m".repeat(NAME_BYTES);
+    repo.write("src/lib.rs", format!("{name}! {{ fn needle() {{}} }}\n"));
+    repo.track_all();
+    let clipped = format!("{}…[+99744 bytes]", &name[..256]);
+
+    for args in [&["needle"][..], &["needle", "--tokens", "300"]] {
+        let run = bounded_search(&repo, args);
+        assert_eq!(run.code, 0, "{} bytes of stderr", run.stderr.len());
+        assert!(
+            run.stderr.len() < 1_000,
+            "{args:?}: {} bytes of stderr",
+            run.stderr.len()
+        );
+        assert!(
+            run.stderr
+                .contains(&format!("definitions from macro blocks: {clipped}!\n")),
+            "{args:?}"
+        );
+    }
+
+    let json = bounded_search(&repo, &["needle", "--json"]);
+    assert_eq!(json.code, 0);
+    assert!(json.stdout.len() < 3_000, "{} bytes", json.stdout.len());
+    assert_eq!(json_of(&json)["definitions"]["sites"][0]["macro"], clipped);
+}
+
+#[test]
+fn the_macro_notice_names_ten_macros_and_counts_the_rest() {
+    let repo = SearchRepo::new();
+    for index in 0..22 {
+        repo.write(
+            &format!("src/f{index:02}.rs"),
+            format!("mac_{index:02}! {{ fn needle() {{}} }}\n"),
+        );
+    }
+    repo.track_all();
+    let names: Vec<String> = (0..10).map(|index| format!("mac_{index:02}!")).collect();
+    let notice = format!(
+        "skim search: definitions from macro blocks: {} and 12 more\n",
+        names.join(", ")
+    );
+
+    for args in [&["needle"][..], &["needle", "--tokens", "300"]] {
+        let run = bounded_search(&repo, args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stderr.contains(&notice), "{args:?}: {}", run.stderr);
+        assert!(!run.stderr.contains("mac_10!"), "{args:?}: {}", run.stderr);
+        assert!(run.stderr.len() < 1_000, "{args:?}: {}", run.stderr);
+    }
+}
