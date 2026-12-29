@@ -2180,13 +2180,23 @@ fn file_json<'a>(
     if !listed.is_empty() {
         markdown.record(file, 0);
     }
-    let elided = u64::from(file.lines).saturating_sub(listed.len() as u64);
+    // A listed line with only ignored words is in no count, so it says so and
+    // does not take the place of a counted line.
+    let counted = |r: &Record| !file.ignored_only.contains(&r.line);
+    let listed_counted = listed.iter().filter(|r| counted(r)).count();
+    let elided = u64::from(file.lines).saturating_sub(listed_counted as u64);
     map.insert(
         "occurrences".to_owned(),
         Value::Array(
             listed
                 .iter()
-                .map(|r| occurrence_json(r, assignments))
+                .map(|r| {
+                    let mut occurrence = occurrence_json(r, assignments);
+                    if !counted(r) {
+                        occurrence["counted"] = json!(false);
+                    }
+                    occurrence
+                })
                 .collect(),
         ),
     );
@@ -2204,9 +2214,18 @@ fn definitions_json(
     let scan = report.scan;
     let count = definition_count(scan);
     let mut sites = Vec::new();
-    for ranked_file in ranked {
-        let file = &scan.files[ranked_file.index];
-        for record in &file.defs {
+    // The list of a word query can be shorter than the files the count covers:
+    // the listed files come first, in rank order, then the others by path. The
+    // definition caps of the scan bound the sites of all files together.
+    let listed: BTreeSet<usize> = ranked.iter().map(|r| r.index).collect();
+    let others = (0..scan.files.len()).filter(|index| !listed.contains(index));
+    for index in ranked.iter().map(|r| r.index).chain(others) {
+        let file = &scan.files[index];
+        let counted_defs = file
+            .defs
+            .iter()
+            .filter(|r| !file.uncounted_defs.contains(&r.line));
+        for record in counted_defs {
             let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
             let mut site = Map::new();
             insert_path(&mut site, &file.path);
@@ -2239,6 +2258,9 @@ fn definitions_json(
         let blocks = UnreadMacroBlocks::count(scan).blocks;
         definitions.insert("macro_blocks_not_read".to_owned(), json!(blocks));
     }
+    debug_assert!(sites.len() as u64 <= count, "each site is a counted line");
+    let not_listed = count.saturating_sub(sites.len() as u64);
+    definitions.insert("sites_not_listed".to_owned(), json!(not_listed));
     definitions.insert("sites".to_owned(), Value::Array(sites));
     Value::Object(definitions)
 }

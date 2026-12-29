@@ -37,8 +37,8 @@
 //! output names the caps from that record and does not infer them from sums.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,9 +52,9 @@ use super::rank::{
     file_name_hit, file_prior, rank_labelled, rank_word_view, rank_words,
 };
 use super::roles::{
-    AddedSearch, BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role,
-    RoleCounts, SingleDef, Unlabelled, WordDeclaration, WordDefinition, WordDefinitions,
-    declaration_keywords, has_declaration_keyword, is_partial, scope_holds,
+    AddedSearch, BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, LineHit,
+    NameCap, Role, RoleCounts, SingleDef, Unlabelled, WordDeclaration, WordDefinition,
+    WordDefinitions, declaration_keywords, has_declaration_keyword, is_partial, scope_holds,
 };
 use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, Read};
 use crate::output::escape_text;
@@ -385,6 +385,11 @@ pub(super) struct FileScan {
     /// Exact definitions already shown by the base view.
     pub(super) protected_defs: Vec<u32>,
     pub(super) counted_view: bool,
+    /// Lines of `defs` that `roles` does not count as a definition. Only the
+    /// exact rule can list such a line.
+    pub(super) uncounted_defs: Vec<u32>,
+    /// Lines of `defs` that hold no counted word, so no count has them.
+    pub(super) ignored_only: Vec<u32>,
     /// The file stem holds a query word, computed once in phase A.
     pub(super) name_hit: bool,
     /// `None` when the file has labels; the reason when it has none.
@@ -1556,6 +1561,8 @@ fn file_scan(
         exact: m.exact.clone(),
         protected_defs: Vec::new(),
         counted_view: false,
+        uncounted_defs: Vec::new(),
+        ignored_only: Vec::new(),
         name_hit: m.name_hit,
         unlabelled,
         markdown_sections_not_shown: false,
@@ -1716,6 +1723,7 @@ fn phase_b_file(
         && let Some(words) = prefilter
         && m.lines > 0
     {
+        mark_uncounted_defs(&text, &labelling, &words.matchers, &mut file);
         let mut supplemental = file_scan(candidate, m, unlabelled, RoleCounts::default());
         supplemental.counted_view = true;
         let rescored = match &labelling {
@@ -2186,6 +2194,48 @@ struct CountedPass<'p, 's, 'a> {
     added: Option<&'p mut AddedSearch<'s, 'a>>,
 }
 
+/// The role of a line under a list of words, and how many of the words it holds.
+fn classify_words(
+    labelling: &Labelling,
+    words: &[Matcher],
+    line: &str,
+    start: usize,
+    identifier: bool,
+) -> (Option<LineHit>, u32) {
+    debug_assert!(words.len() <= super::rank::MAX_WORDS);
+    let hits = words.iter().enumerate().fold(0u32, |hits, (index, m)| {
+        hits | (u32::from(m.is_match(line)) << index)
+    });
+    let matches = words
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| hits & (1 << index) != 0)
+        .flat_map(|(_, m)| m.matches(line));
+    (
+        labelling.classify_line(line, start, matches, identifier),
+        hits.count_ones(),
+    )
+}
+
+/// Record which definition lines of the exact scan the counted rule does not
+/// count. Test the lines themselves: the caps can keep a counted line out of
+/// the records of the counted scan.
+fn mark_uncounted_defs(text: &str, labelling: &Labelling, words: &[Matcher], file: &mut FileScan) {
+    let defs: BTreeSet<u32> = file.defs.iter().map(|r| r.line).collect();
+    if defs.is_empty() {
+        return;
+    }
+    for (number, start, line) in numbered_lines(text).filter(|(n, _, _)| defs.contains(n)) {
+        let (hit, distinct) = classify_words(labelling, words, line, start, false);
+        if distinct == 0 {
+            file.ignored_only.push(number);
+        }
+        if hit.is_none_or(|hit| hit.role != Role::Def) {
+            file.uncounted_defs.push(number);
+        }
+    }
+}
+
 /// Decide the role of every matching line of `text`, count the roles, and keep
 /// the line records up to `quota` (definitions are kept apart). Give unscoped
 /// definitions priority. Drop the last scoped definition to keep source order.
@@ -2223,21 +2273,7 @@ fn collect_lines(
                 labelling.classify_line(line, start, matcher.matches(line), identifier),
                 1,
             ),
-            LinePlan::Words(words) => {
-                debug_assert!(words.len() <= super::rank::MAX_WORDS);
-                let hits = words.iter().enumerate().fold(0u32, |hits, (index, m)| {
-                    hits | (u32::from(m.is_match(line)) << index)
-                });
-                let matches = words
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| hits & (1 << index) != 0)
-                    .flat_map(|(_, m)| m.matches(line));
-                (
-                    labelling.classify_line(line, start, matches, identifier),
-                    hits.count_ones(),
-                )
-            }
+            LinePlan::Words(words) => classify_words(labelling, words, line, start, identifier),
         };
         let Some(hit) = hit else {
             if pinned_line == Some(number) {

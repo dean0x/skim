@@ -27,7 +27,7 @@ Use the same `--agent` and `--project` options as the first time.
   For a name, search and `skim graph` say how many unread blocks hold it. `--symbol` says it when it finds no declaration.
 - A word search can point to one more definition in a code file.
   Its name holds a query word, and its name, comment and body hold at least two.
-- New JSON fields: `added_definition`, `ignored_words`, `definitions.macro_blocks_not_read`, `definitions.sites[].macro` and, in `skim graph`, `query.macro_blocks_not_read`.
+- New JSON fields: `added_definition`, `ignored_words`, `definitions.macro_blocks_not_read`, `definitions.sites_not_listed`, `definitions.sites[].macro`, `files[].occurrences[].counted` and, in `skim graph`, `query.macro_blocks_not_read`.
 
 ### Changed
 

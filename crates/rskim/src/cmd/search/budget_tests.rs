@@ -47,6 +47,8 @@ fn scan(lines: &[&str]) -> ScanOutput {
         exact: None,
         protected_defs: Vec::new(),
         counted_view: false,
+        uncounted_defs: Vec::new(),
+        ignored_only: Vec::new(),
         name_hit: false,
         unlabelled: None,
         markdown_sections_not_shown: false,

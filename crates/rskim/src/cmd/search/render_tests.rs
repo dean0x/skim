@@ -64,6 +64,8 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         exact: None,
         protected_defs: Vec::new(),
         counted_view: false,
+        uncounted_defs: Vec::new(),
+        ignored_only: Vec::new(),
         name_hit: false,
         unlabelled: None,
         markdown_sections_not_shown: false,
@@ -260,6 +262,15 @@ fn scan_tree(
     args: &[&str],
     definition_mode: DefinitionMode,
 ) -> (QueryInfo, ScanOutput) {
+    scan_tree_with(files, args, definition_mode, Limits::default())
+}
+
+fn scan_tree_with(
+    files: &[(&str, &str)],
+    args: &[&str],
+    definition_mode: DefinitionMode,
+    limits: Limits,
+) -> (QueryInfo, ScanOutput) {
     use crate::cmd::search::{args, build_query, scan, universe};
 
     let dir = tempfile::tempdir().unwrap();
@@ -274,7 +285,7 @@ fn scan_tree(
     let config = scan::ScanConfig {
         root: dir.path(),
         query: &query,
-        limits: Limits::default(),
+        limits,
         context: 0,
         definition_mode,
     };
@@ -3478,4 +3489,123 @@ fn a_file_past_the_parse_reserve_names_the_reserve_and_not_the_main_budget() {
         .collect();
     assert_eq!(reasons, ["counted_budget", "counted_budget"]);
     assert_eq!(json["parse"]["budget_hit"], true);
+}
+
+/// The sites of a JSON answer as `path:line`, after the check that they and
+/// the count of the others add up to the definition count.
+fn checked_sites(json: &Value) -> Vec<String> {
+    let definitions = &json["definitions"];
+    let sites = definitions["sites"].as_array().unwrap();
+    let not_listed = definitions["sites_not_listed"].as_u64().unwrap();
+    assert_eq!(
+        definitions["count"].as_u64().unwrap(),
+        sites.len() as u64 + not_listed,
+        "{definitions}"
+    );
+    sites
+        .iter()
+        .map(|site| format!("{}:{}", site["path"].as_str().unwrap(), site["line"]))
+        .collect()
+}
+
+#[test]
+fn the_json_sites_of_a_name_add_up_to_the_count() {
+    let (query, scan) = word_scan(
+        &[
+            ("a.rs", "fn needle() {}\n"),
+            ("b.rs", "fn needle() { needle(); }\n"),
+        ],
+        &["needle"],
+    );
+
+    let json = json_of(&query, &scan, limited(1, 0));
+    assert_eq!(checked_sites(&json), ["a.rs:1", "b.rs:1"]);
+    assert_eq!(json["definitions"]["sites_not_listed"], 0);
+}
+
+#[test]
+fn the_json_sites_of_a_word_list_hold_the_definitions_of_files_off_the_list() {
+    let both: Vec<String> = (0..12).map(|i| format!("f{i:02}.rs")).collect();
+    let mut files: Vec<(&str, &str)> = both
+        .iter()
+        .map(|name| (name.as_str(), "// lamp north\nfn lamp() {}\n"))
+        .collect();
+    files.push(("only.rs", "pub fn lamp() {}\n"));
+    let (query, scan) = word_scan(&files, &["lamp north"]);
+
+    let json = json_of(&query, &scan, Layout::default());
+    let sites = checked_sites(&json);
+    assert_eq!(json["total_files"], 12, "only.rs is not in the list");
+    assert_eq!(json["definitions"]["count"], 13);
+    assert_eq!(sites.len(), 13, "{sites:?}");
+    assert_eq!(sites[12], "only.rs:1", "after the listed files");
+    assert_eq!(json["definitions"]["sites_not_listed"], 0);
+}
+
+/// Four lines hold a counted word. `from` and `into` hold two typed words each
+/// and no counted word, so the exact rule shows their lines.
+const IGNORED_NAMES: &str = "// convert\n// tail\n// tail\nfn tail() {}\n\
+                             fn from() {} // into\nfn into() {} // from\n";
+
+#[test]
+fn a_definition_of_an_ignored_word_is_in_no_json_count() {
+    let (query, scan) = word_scan(&[("a.rs", IGNORED_NAMES)], &["convert from into tail"]);
+
+    let json = json_of(&query, &scan, Layout::default());
+    assert_eq!(checked_sites(&json), ["a.rs:4"]);
+    assert_eq!(json["definitions"]["count"], 1);
+    let file = &json["files"][0];
+    assert_eq!(file["roles"]["def"], 1);
+    assert_eq!(file["line_count"], 4);
+    let occurrences = file["occurrences"].as_array().unwrap();
+    let marks: Vec<(u64, Option<bool>)> = occurrences
+        .iter()
+        .map(|o| (o["line"].as_u64().unwrap(), o["counted"].as_bool()))
+        .collect();
+    assert_eq!(marks, [(5, Some(false)), (6, Some(false))]);
+    assert_eq!(file["occurrences_elided"], 4);
+}
+
+#[test]
+fn a_definition_line_with_another_counted_role_is_not_a_json_site() {
+    let (query, scan) = word_scan(
+        &[("a.rs", "struct Tail;\nfn from(tail: Tail) {}\n")],
+        &["convert from tail"],
+    );
+
+    let json = json_of(&query, &scan, Layout::default());
+    let file = &json["files"][0];
+    assert_eq!(file["roles"]["def"], json["definitions"]["count"]);
+    assert_eq!(checked_sites(&json), ["a.rs:1"]);
+    let occurrences = file["occurrences"].as_array().unwrap();
+    assert!(
+        occurrences.iter().all(|o| o.get("counted").is_none()),
+        "{file}"
+    );
+    assert_eq!(file["occurrences_elided"], 0);
+}
+
+#[test]
+fn a_definition_cap_leaves_the_rest_in_sites_not_listed() {
+    let files = [
+        ("a.rs", "fn from() {}\nfn tail() {}\n"),
+        ("b.rs", "fn tail() {}\n"),
+        ("c.rs", "fn tail() {}\n"),
+    ];
+    let limits = Limits {
+        max_def_sites: 2,
+        ..Limits::default()
+    };
+    for args in [&["tail"][..], &["convert from tail"]] {
+        let (query, scan) = scan_tree_with(&files, args, DefinitionMode::Ordinary, limits);
+
+        let json = json_of(&query, &scan, Layout::default());
+        let sites = checked_sites(&json);
+        assert_eq!(json["definitions"]["count"], 3, "{args:?}");
+        assert!(sites.len() <= 2, "{args:?}: {sites:?}");
+        assert!(
+            json["definitions"]["sites_not_listed"].as_u64().unwrap() >= 1,
+            "{args:?}"
+        );
+    }
 }
