@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use super::execution::{
     ExitSource, ToolRoute, adds_json_format, own_failure_text, parser_input,
-    raw_unless_failure_is_shown, run_tool_inner,
+    raw_unless_view_is_proven, run_tool_inner,
 };
 use super::{RunContext, ToolRunConfig, extract_show_stats};
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure};
@@ -105,11 +105,13 @@ fn run_linter_on(
         } else {
             parsed
         };
-        let shown = raw_unless_failure_is_shown(parsed, failed, || {
+        let shown = raw_unless_view_is_proven(parsed, failed, || {
             if gives_reason && (clean || no_files) {
                 String::new()
             } else {
-                own_failure_text(output, json_added)
+                // Piped text is what the reader sent, so no part of it goes away.
+                let json_of_skim = json_added && matches!(source, ExitSource::Process(_));
+                own_failure_text(output, json_of_skim)
             }
         });
         // Each failed run with a report has an exit code of one digit.
@@ -404,6 +406,25 @@ pub(crate) fn known_report(
     let report = report_with_list(tool, issues, &entries, column, true);
     let tells_each_issue = report.is_complete();
     tells_each_issue.then(|| report.complete_if(explains_a_failure))
+}
+
+/// A report of [`known_report`] from a run that passed: its warnings are no cause of a
+/// failure, so the summary is complete without an error.
+pub(crate) fn of_the_run(report: LintResult, exit_code: Option<i32>) -> LintResult {
+    if matches!(exit_code, None | Some(0)) && report.errors == 0 {
+        report.complete_if(true)
+    } else {
+        report
+    }
+}
+
+/// `report` with its proof as the run allows it: a run that failed needs an error
+/// as its cause, so warnings alone are no summary of it.
+pub(crate) fn of_a_run(report: LintResult, exit_code: Option<i32>) -> LintResult {
+    let no_cause = report.errors == 0 && report.reports_failure();
+    let failed = !matches!(exit_code, None | Some(0));
+    let complete = report.is_complete() && !(no_cause && failed);
+    report.complete_if(complete)
 }
 
 /// The issues one by one, in the order of the tool. The path shows one time for each run of

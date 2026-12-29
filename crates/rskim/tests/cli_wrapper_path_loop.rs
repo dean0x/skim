@@ -42,8 +42,8 @@ mod wrapper_path_loop {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    /// The wrapped tool every case uses.  `git status` starts git twice per skim
-    /// level: once to probe and once for the parsed run.
+    /// The wrapped tool every case uses.  `git status` starts git once per skim
+    /// level.  `git log` starts it twice: once to read the config and once for the log.
     const TOOL: &str = "git";
 
     /// A second real program that lives in the same folder as the link.  The
@@ -516,13 +516,13 @@ mod wrapper_path_loop {
     // The number of starts is bounded, not only the depth of the chain.
     // ------------------------------------------------------------------------
 
-    /// `skim git status` starts git twice per level: once to probe, and once for
-    /// the parsed run.  A `git` that runs `skim git` again, with no real git behind
+    /// `skim git log` starts git twice per level: once to read the config, and once
+    /// for the log.  A `git` that runs `skim git` again, with no real git behind
     /// it, is stopped by the depth limit alone: the parent marker and the
     /// self-first check do not apply to a skim-typed start.  Once a start comes
     /// back refused, no level may start its second git, so the starts stay linear
     /// in the depth: one per level.  Without that, every level starts git again
-    /// after its refused probe, and the count grows faster than the depth.
+    /// after its refused first start, and the count grows faster than the depth.
     #[test]
     fn a_shim_that_runs_skim_again_starts_a_linear_number_of_processes() {
         let rig = Rig::new();
@@ -532,7 +532,7 @@ mod wrapper_path_loop {
         let outcome = rig.outcome(&common::run_bounded(rig.command(
             &common::skim_bin(),
             &path,
-            &[TOOL, "status"],
+            &[TOOL, "log"],
         )));
 
         assert!(
@@ -579,13 +579,13 @@ mod wrapper_path_loop {
         let outcome = rig.outcome(&common::run_bounded(rig.command(
             &common::skim_bin(),
             &path,
-            &[TOOL, "status"],
+            &[TOOL, "log"],
         )));
 
         assert_eq!(
             outcome.calls.len(),
             2,
-            "the probe and the parsed run both start; stderr={:?}",
+            "the read of the config and the log both start; stderr={:?}",
             outcome.stderr
         );
         assert!(

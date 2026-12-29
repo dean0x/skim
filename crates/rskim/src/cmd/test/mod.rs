@@ -10,11 +10,9 @@ pub(crate) mod dotnet;
 pub(crate) mod go;
 pub(crate) mod playwright;
 pub(crate) mod pytest;
-mod report_file;
 mod shared;
 pub(crate) mod swift;
 pub(crate) mod vitest;
-mod vitest_reporter;
 
 use std::process::ExitCode;
 

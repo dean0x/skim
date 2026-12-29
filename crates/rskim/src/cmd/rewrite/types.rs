@@ -67,9 +67,9 @@ pub(super) struct RewriteRule {
     /// (the tokens after the matched prefix) equals one of these flag values.
     /// If none match, the rule is skipped.
     ///
-    /// Use case: `psql` requires `-c` / `--command` to be present (batch mode);
-    /// `mysql` requires `-e` / `--execute`.  Without this check a bare `psql`
-    /// would be rewritten, which would intercept interactive sessions.
+    /// Use case: `psql` requires `-c` / `--command` to be present (batch mode).
+    /// Without this check a bare `psql` would be rewritten, which would
+    /// intercept interactive sessions.
     ///
     /// Empty slice (`&[]`) disables the check (default behaviour — any
     /// invocation matching the prefix is rewritten).

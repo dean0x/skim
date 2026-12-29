@@ -1261,11 +1261,17 @@ fn test_rewrite_pnpm_outdated() {
 
 #[test]
 fn test_rewrite_pip_list() {
+    // Only the table of outdated packages has a view.
     skim_cmd()
         .args(["rewrite", "pip", "list"])
         .assert()
+        .code(1)
+        .stdout("");
+    skim_cmd()
+        .args(["rewrite", "pip", "list", "--outdated"])
+        .assert()
         .success()
-        .stdout(predicate::str::contains("skim pip list"));
+        .stdout(predicate::str::contains("skim pip list --outdated"));
 }
 
 #[test]
@@ -1343,15 +1349,6 @@ fn test_rewrite_rustfmt_check_acknowledged() {
         .assert()
         .success()
         .stdout(predicate::str::contains("rustfmt --check"));
-}
-
-#[test]
-fn test_rewrite_gh_pr_list() {
-    skim_cmd()
-        .args(["rewrite", "gh", "pr", "list"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim gh"));
 }
 
 #[test]
@@ -1447,25 +1444,6 @@ fn test_rewrite_tree_json_skipped() {
         .failure();
 }
 
-#[test]
-fn test_rewrite_gh_json_skipped() {
-    // --json is now a skip flag for gh list/view commands — output-steering
-    // flags pass through with exact bytes, so the rewrite must be absent (exit 1).
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "pr",
-            "list",
-            "--json",
-            "title",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
 // ============================================================================
 // Step 7c: Rewrite + handler round-trip validation
 // These tests verify the full CLI path: `skim rewrite <tokens>` → correct output
@@ -1512,26 +1490,6 @@ fn test_rewrite_git_log_oneline_roundtrip() {
 }
 
 #[test]
-fn test_rewrite_gh_pr_list_json_skipped() {
-    // --json is now a skip flag: gh pr list --json must not rewrite (exit 1,
-    // "match":false in --suggest output). Byte-faithful passthrough is handled
-    // by the handler gate (cmd/infra/gh/mod.rs) and the rules.rs skip-list.
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "pr",
-            "list",
-            "--json",
-            "number",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
 fn test_rewrite_jest_roundtrip() {
     // `jest src/` should rewrite to `skim jest src/` (v2.8.0 flat dispatch)
     skim_cmd()
@@ -1551,149 +1509,8 @@ fn test_rewrite_npx_jest_roundtrip() {
 }
 
 // ============================================================================
-// gh view/checks rewrite rules (#131)
+// gh rewrite rule: only `run watch`
 // ============================================================================
-
-#[test]
-fn test_rewrite_gh_issue_view() {
-    skim_cmd()
-        .args(["rewrite", "gh", "issue", "view", "42"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim gh issue view 42"));
-}
-
-#[test]
-fn test_rewrite_gh_issue_view_web_skipped() {
-    skim_cmd()
-        .args(["rewrite", "--suggest", "gh", "issue", "view", "42", "--web"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_issue_view_jq_skipped() {
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "issue",
-            "view",
-            "42",
-            "--jq",
-            ".title",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_pr_view() {
-    skim_cmd()
-        .args(["rewrite", "gh", "pr", "view", "15"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim gh pr view 15"));
-}
-
-#[test]
-fn test_rewrite_gh_pr_view_web_skipped() {
-    skim_cmd()
-        .args(["rewrite", "--suggest", "gh", "pr", "view", "15", "--web"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_pr_view_template_skipped() {
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "pr",
-            "view",
-            "15",
-            "--template",
-            "{{.title}}",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_pr_checks() {
-    skim_cmd()
-        .args(["rewrite", "gh", "pr", "checks", "15"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim gh pr checks 15"));
-}
-
-#[test]
-fn test_rewrite_gh_pr_checks_watch_skipped() {
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "pr",
-            "checks",
-            "15",
-            "--watch",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_run_view() {
-    skim_cmd()
-        .args(["rewrite", "gh", "run", "view", "12345"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim gh run view 12345"));
-}
-
-#[test]
-fn test_rewrite_gh_run_view_log_skipped() {
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "run",
-            "view",
-            "12345",
-            "--log",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_run_view_log_failed_skipped() {
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "run",
-            "view",
-            "12345",
-            "--log-failed",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
 
 /// The exit code is the answer of `--exit-status`, so these commands run as typed, also in
 /// a compound command.
@@ -1729,374 +1546,8 @@ fn test_gh_with_exit_status_stays_as_typed() {
             format!("skim cargo test && {command}")
         );
     }
-    let argument = "gh run view 451 -- --exit-status";
+    let argument = "gh run watch 451 -- --exit-status";
     assert_eq!(changed(argument), format!("skim {argument}"));
-}
-
-// ============================================================================
-// gh output-steering skip tests — Part 1A (hook path)
-// ============================================================================
-
-#[test]
-fn test_rewrite_gh_issue_view_q_skipped() {
-    // Reported repro: gh issue view 93 -q .body must not rewrite.
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "issue",
-            "view",
-            "93",
-            "-q",
-            ".body",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_issue_view_t_skipped() {
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "issue",
-            "view",
-            "93",
-            "-t",
-            "{{.body}}",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_issue_view_w_skipped() {
-    skim_cmd()
-        .args(["rewrite", "--suggest", "gh", "issue", "view", "93", "-w"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_issue_view_json_skipped() {
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "issue",
-            "view",
-            "93",
-            "--json",
-            "number,title,body",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_api_q_skipped() {
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "api",
-            "repos/o/r",
-            "-q",
-            ".name",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_gh_api_json_rewrites() {
-    // gh api has no --json flag (responses are always JSON natively).
-    // --json is therefore NOT in the api skip-list, so the rewrite fires.
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "gh",
-            "api",
-            "repos/o/r",
-            "--json",
-            "x",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":true"));
-}
-
-// ============================================================================
-// gh handler gate: behavioral e2e tests (avoids PF-007, applies ADR-001)
-//
-// Verifies the Layer 2 handler gate in cmd/infra/gh/mod.rs: when an
-// output-steering flag is present, `run_raw_passthrough` forwards the fake
-// gh's exact output byte-for-byte.  A fake `gh` shim is placed on a temp
-// PATH so `CommandRunner`'s PATH lookup resolves to it (same mechanism as
-// the real tool lookup).
-// ============================================================================
-
-/// Build a fake `gh` shell script in `bin_dir` that prints a known multi-line
-/// payload to stdout and exits 0.
-///
-/// The payload is a minimal valid gh issue-view JSON that the issue_view
-/// compressor WILL parse into a structured summary (losing the raw bytes),
-/// but that `run_raw_passthrough` forwards verbatim.
-///
-/// Discriminator: the raw JSON contains `"__FAKE_GH_SENTINEL__"`.
-/// The skim-structured summary for this object will contain "issue view"
-/// (from `InfraResult::operation`) but NOT the sentinel literal.
-#[cfg(unix)]
-fn write_fake_gh(bin_dir: &std::path::Path) -> std::path::PathBuf {
-    let gh_path = bin_dir.join("gh");
-    // Valid issue-view JSON: has number + state + body (all required
-    // discriminators for issue_view::try_parse_json). The body contains the
-    // sentinel so we can distinguish raw passthrough from a structured summary.
-    //
-    // # Why this payload is populated rather than minimal
-    //
-    // These tests discriminate GATE-FIRED from GATE-DECLINED, and the only
-    // observable that separates them is "raw wire bytes" vs "structured summary".
-    // On a minimal payload the ADR-001 net-savings guard CORRECTLY falls back to
-    // raw on the gate-declined branch too, so both branches emit identical bytes
-    // and the test cannot discriminate at all. Populating labels / assignees /
-    // comments gives the compressor something real to compact, which is what
-    // restores the discriminator — it is not tuning the input until a guard
-    // agrees.
-    //
-    // MEASURED with this payload: raw 381 B → issue_view 352 B, gh api 287 B.
-    // The body is kept under `compact_json_value`'s 200-byte `MAX_STRING_LEN` so
-    // the api handler's ~120-byte elision note does not fire; a body past that
-    // threshold makes the compact form LARGER than raw and the guard serves raw.
-    //
-    // `write_fake_gh_minimal` below is the companion at the original minimal
-    // size, and asserts the guard's real verdict there (raw, on both branches).
-    common::write_executable(
-        &gh_path,
-        b"#!/bin/sh\nprintf '%s' '{\"number\":93,\"state\":\"OPEN\",\"title\":\"Test PR: add feature\",\"body\":\"__FAKE_GH_SENTINEL__ Feature: structured output. Tasks: API design, tests, implementation, review. Acceptance: all tests pass, no regressions.\",\"labels\":[{\"name\":\"enhancement\"},{\"name\":\"needs-review\"}],\"assignees\":[{\"login\":\"octocat\"}],\"comments\":[{\"author\":{\"login\":\"reviewer\"},\"body\":\"LGTM, just fix the nits\"}]}'\n",
-    );
-    gh_path
-}
-
-/// Minimal-payload fake `gh` — the ORIGINAL fixture, 114 wire bytes.
-///
-/// Empty `labels` / `assignees` / `comments` and a 20-char body: there is
-/// nothing in it to compact. This is the fixture the gate tests used before it
-/// was enlarged, and it is kept as a companion so the guard's verdict on a
-/// genuinely minimal payload stays asserted rather than engineered away.
-#[cfg(unix)]
-fn write_fake_gh_minimal(bin_dir: &std::path::Path) -> std::path::PathBuf {
-    let gh_path = bin_dir.join("gh");
-    common::write_executable(
-        &gh_path,
-        b"#!/bin/sh\nprintf '%s' '{\"number\":93,\"state\":\"OPEN\",\"title\":\"Test\",\"body\":\"__FAKE_GH_SENTINEL__\",\"labels\":[],\"assignees\":[],\"comments\":[]}'\n",
-    );
-    gh_path
-}
-
-/// Create a temp directory with the fake `gh` shim on PATH.
-///
-/// Returns `(bin_dir, new_path)` where `bin_dir` must be kept alive for the
-/// duration of the test (dropping it removes the shim) and `new_path` is the
-/// `PATH` value to pass to the test command.
-#[cfg(unix)]
-fn fake_gh_on_path() -> (TempDir, String) {
-    let bin_dir = TempDir::new().unwrap();
-    write_fake_gh(bin_dir.path());
-    let new_path = format!(
-        "{}:{}",
-        bin_dir.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    (bin_dir, new_path)
-}
-
-/// [`fake_gh_on_path`] with the minimal payload.
-#[cfg(unix)]
-fn minimal_fake_gh_on_path() -> (TempDir, String) {
-    let bin_dir = TempDir::new().unwrap();
-    write_fake_gh_minimal(bin_dir.path());
-    let new_path = format!(
-        "{}:{}",
-        bin_dir.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    (bin_dir, new_path)
-}
-
-/// Companion at the ORIGINAL fixture size: on a payload with nothing to compact,
-/// the ADR-001 net-savings guard must serve RAW — on BOTH branches of the gate.
-///
-/// This is the verdict the enlarged fixture hides, and it is the correct one:
-/// PF-011's lesson is that an already-minimal payload has no compression to
-/// find, so a wrapper that renders it anyway costs tokens for nothing. Asserting
-/// it here means the enlarged fixture above is documented as a discriminator
-/// aid, not as evidence that skim compresses everything.
-#[cfg(unix)]
-#[test]
-fn test_gh_minimal_payload_guard_serves_raw_on_both_gate_branches() {
-    let (_bin_dir, new_path) = minimal_fake_gh_on_path();
-    let raw = "{\"number\":93,\"state\":\"OPEN\",\"title\":\"Test\",\"body\":\"__FAKE_GH_SENTINEL__\",\"labels\":[],\"assignees\":[],\"comments\":[]}";
-
-    // Branch 1: gate FIRES (`-q` steering flag) → run_raw_passthrough.
-    let gated = common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env("PATH", &new_path)
-        .args(["gh", "issue", "view", "93", "-q", ".body"])
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&gated.stdout).trim_end(),
-        raw,
-        "gate-fired branch must forward the fake gh's bytes verbatim"
-    );
-
-    // Branch 2: gate DECLINES (no steering flag) → the compressor runs, and the
-    // net-savings guard then falls back to raw because the compact form is not
-    // smaller. Same bytes, different reason — which is exactly why this fixture
-    // cannot discriminate the gate and the enlarged one is needed for that.
-    let ungated = common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env("PATH", &new_path)
-        .args(["gh", "issue", "view", "93"])
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&ungated.stdout).trim_end(),
-        raw,
-        "on a minimal payload the net-savings guard must serve RAW, not a \
-         structured summary that costs more tokens than the input (PF-011)"
-    );
-    assert!(
-        !String::from_utf8_lossy(&ungated.stdout).contains("issue view"),
-        "no skim-structured header may appear when the guard chose raw"
-    );
-}
-
-/// Layer 2 handler gate fires on `-q .body` → bytes forwarded verbatim.
-///
-/// Asserts the discriminating observable (exact sentinel bytes in stdout),
-/// not just exit 0 — avoids PF-007.
-#[cfg(unix)]
-#[test]
-fn test_gh_handler_gate_fires_on_q_flag_passes_through_verbatim() {
-    let (_bin_dir, new_path) = fake_gh_on_path();
-
-    let output = common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env("PATH", &new_path)
-        .args(["gh", "issue", "view", "93", "-q", ".body"])
-        .output()
-        .unwrap();
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    // Gate must have fired: fake gh's exact sentinel is present in stdout.
-    assert!(
-        stdout.contains("__FAKE_GH_SENTINEL__"),
-        "gate must forward fake gh's exact bytes; got: {stdout}"
-    );
-    // Gate must NOT compress into a skim-structured summary.
-    assert!(
-        !stdout.contains("issue view"),
-        "gate must not produce a skim-structured summary; got: {stdout}"
-    );
-}
-
-/// Negative control: plain `skim gh issue view 93` (no steering flag) enters
-/// the compressing handler and the fake gh's issue JSON is parsed into a
-/// skim-structured summary, NOT forwarded verbatim.
-///
-/// The issue_view compressor turns the fake JSON into a summary containing
-/// "issue view"; the raw sentinel literal is not present in the summary output.
-/// This proves the gate is conditional, not always-on (avoids PF-007).
-#[cfg(unix)]
-#[test]
-fn test_gh_handler_gate_does_not_fire_without_steering_flag() {
-    let (_bin_dir, new_path) = fake_gh_on_path();
-
-    let output = common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env("PATH", &new_path)
-        .args(["gh", "issue", "view", "93"])
-        .output()
-        .unwrap();
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    // The compressor must have parsed the fake issue JSON into a structured
-    // summary.  Discriminating observable: the output is a skim-structured
-    // format (starts with `gh issue view`), NOT the raw JSON wire bytes
-    // (which start with `{`).  This proves run_tool ran, not run_raw_passthrough.
-    assert!(
-        !stdout.starts_with('{'),
-        "without a steering flag the gate must not forward raw JSON; got: {stdout}"
-    );
-    assert!(
-        stdout.contains("issue view"),
-        "without a steering flag the compressor must produce a structured summary; got: {stdout}"
-    );
-}
-
-/// Gate also fires on `--json` for a non-api subcommand.
-#[cfg(unix)]
-#[test]
-fn test_gh_handler_gate_fires_on_json_flag() {
-    let (_bin_dir, new_path) = fake_gh_on_path();
-
-    let output = common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env("PATH", &new_path)
-        .args(["gh", "issue", "view", "93", "--json", "number,body"])
-        .output()
-        .unwrap();
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("__FAKE_GH_SENTINEL__"),
-        "gate must fire on --json for non-api subcommand; got: {stdout}"
-    );
-}
-
-/// Gate carve-out: `gh api --json` does NOT trigger raw passthrough.
-/// --json on gh api is not an output-steering flag (api responses are always
-/// JSON natively); the gate must agree with the rules.rs api skip-list.
-///
-/// When the gate does NOT fire, the api compressor runs and emits a flat
-/// `key: value` compact form — NOT the raw JSON wire bytes.  We check that
-/// the output does not contain the raw JSON braces + field names (passthrough
-/// format) but DOES contain the api handler's structured output.
-#[cfg(unix)]
-#[test]
-fn test_gh_handler_gate_api_json_does_not_passthrough() {
-    let (_bin_dir, new_path) = fake_gh_on_path();
-
-    let output = common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env("PATH", &new_path)
-        .args(["gh", "api", "repos/o/r", "--json", "name"])
-        .output()
-        .unwrap();
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    // When the gate does not fire, the api compressor runs. The raw JSON wire
-    // bytes (`{"number":93,...}`) must NOT be forwarded verbatim; the compactor
-    // transforms the JSON into a flat key:value form.  Check for the absence
-    // of raw JSON structure (no outer `{...}` braces on a single line with all
-    // original keys present as a JSON string).
-    assert!(
-        !stdout.starts_with('{'),
-        "gate must not fire for gh api --json (raw JSON must not be forwarded verbatim); got: {stdout}"
-    );
 }
 
 // ============================================================================
@@ -2132,11 +1583,12 @@ fn test_rewrite_black_diff_skipped() {
 
 #[test]
 fn test_rewrite_gofmt_l() {
+    // The list of files has no shorter view.
     skim_cmd()
         .args(["rewrite", "gofmt", "-l", "./..."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim gofmt -l ./..."));
+        .code(1)
+        .stdout("");
 }
 
 #[test]
@@ -2201,11 +1653,12 @@ fn test_rewrite_npx_biome_check() {
 
 #[test]
 fn test_rewrite_dprint_check() {
+    // The text of dprint has no shorter view.
     skim_cmd()
         .args(["rewrite", "dprint", "check"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim dprint"));
+        .code(1)
+        .stdout("");
 }
 
 #[test]
@@ -2258,42 +1711,6 @@ fn test_rewrite_npx_oxlint() {
 // ============================================================================
 
 #[test]
-fn test_rewrite_docker_ps() {
-    skim_cmd()
-        .args(["rewrite", "docker", "ps"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim docker ps"));
-}
-
-#[test]
-fn test_rewrite_docker_images() {
-    skim_cmd()
-        .args(["rewrite", "docker", "images"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim docker images"));
-}
-
-#[test]
-fn test_rewrite_docker_build() {
-    skim_cmd()
-        .args(["rewrite", "docker", "build", "."])
-        .assert()
-        .failure()
-        .stdout("");
-}
-
-#[test]
-fn test_rewrite_docker_compose_ps() {
-    skim_cmd()
-        .args(["rewrite", "docker", "compose", "ps"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim docker compose ps"));
-}
-
-#[test]
 fn test_rewrite_docker_compose_logs() {
     skim_cmd()
         .args(["rewrite", "docker", "compose", "logs"])
@@ -2302,65 +1719,9 @@ fn test_rewrite_docker_compose_logs() {
         .stdout(predicate::str::contains("skim docker compose logs"));
 }
 
-#[test]
-fn test_rewrite_docker_ps_skip_format() {
-    // --format skips rewrite
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "docker",
-            "ps",
-            "--format",
-            "table {{.ID}}",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_docker_build_skip_push() {
-    // --push uploads to registry — skip rewrite to avoid interfering with
-    // push semantics in the skim handler.
-    skim_cmd()
-        .args(["rewrite", "--suggest", "docker", "build", "--push", "."])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_docker_build_skip_load() {
-    // --load loads the built image into the local docker daemon — skip rewrite.
-    skim_cmd()
-        .args(["rewrite", "--suggest", "docker", "build", "--load", "."])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
 // ============================================================================
 // Infra: kubectl rewrite rules (#117)
 // ============================================================================
-
-#[test]
-fn test_rewrite_kubectl_get() {
-    skim_cmd()
-        .args(["rewrite", "kubectl", "get", "pods"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim kubectl get pods"));
-}
-
-#[test]
-fn test_rewrite_kubectl_describe() {
-    skim_cmd()
-        .args(["rewrite", "kubectl", "describe", "pod", "foo"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim kubectl describe pod foo"));
-}
 
 #[test]
 fn test_rewrite_kubectl_logs() {
@@ -2371,22 +1732,21 @@ fn test_rewrite_kubectl_logs() {
         .stdout(predicate::str::contains("skim kubectl logs pod"));
 }
 
+/// A typed `--timestamps` keeps the log as it is, so nothing is rewritten.
 #[test]
-fn test_rewrite_kubectl_get_skip_output() {
-    // -o yaml skips rewrite
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "kubectl",
-            "get",
-            "pods",
-            "-o",
-            "yaml",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
+fn test_rewrite_logs_skip_timestamps() {
+    for command in [
+        &["docker", "logs", "-t", "c"][..],
+        &["docker", "compose", "logs", "--timestamps"],
+        &["kubectl", "logs", "--timestamps", "pod"],
+    ] {
+        skim_cmd()
+            .args(["rewrite", "--suggest"])
+            .args(command)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"match\":false"));
+    }
 }
 
 #[test]
@@ -2471,22 +1831,22 @@ fn test_rewrite_psql_c() {
         .stdout(predicate::str::contains("skim psql -c"));
 }
 
+/// mysql and sqlite3 have no view, so no command of them changes.
 #[test]
-fn test_rewrite_mysql_e() {
-    skim_cmd()
-        .args(["rewrite", "mysql", "-e", "SELECT 1"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim mysql -e"));
-}
-
-#[test]
-fn test_rewrite_sqlite3() {
-    skim_cmd()
-        .args(["rewrite", "sqlite3", "test.db", "SELECT 1"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim sqlite3"));
+fn test_rewrite_mysql_and_sqlite3_do_not_fire() {
+    for command in [
+        &["mysql", "-e", "SELECT 1"][..],
+        &["mysql", "-h", "localhost", "-u", "user", "-e", "SELECT 1"],
+        &["sqlite3", "test.db", "SELECT 1"],
+        &["sqlite3", "mydb.sqlite"],
+    ] {
+        skim_cmd()
+            .arg("rewrite")
+            .args(command)
+            .assert()
+            .failure()
+            .stdout("");
+    }
 }
 
 #[test]
@@ -2499,47 +1859,8 @@ fn test_rewrite_psql_bare_no_rewrite() {
         .stdout(predicate::str::contains("\"match\":false"));
 }
 
-#[test]
-fn test_rewrite_mysql_bare_no_rewrite() {
-    // Bare `mysql` without -e has no rule → no rewrite (batch-mode-only safety)
-    skim_cmd()
-        .args(["rewrite", "--suggest", "mysql"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_sqlite3_bare_with_db_file_rewrites() {
-    // `sqlite3 mydb.sqlite` (db-file only, no SQL) IS rewritten. This is safe
-    // in agent contexts because the hook runs with piped stdin: sqlite3 reads
-    // EOF immediately and exits without entering interactive mode.
-    skim_cmd()
-        .args(["rewrite", "--suggest", "sqlite3", "mydb.sqlite"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":true"));
-}
-
-#[test]
-fn test_rewrite_sqlite3_interactive_flag_skipped() {
-    // `-interactive` forces interactive mode regardless of stdin state — skip
-    // rewrite to avoid hanging in non-TTY contexts.
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "sqlite3",
-            "mydb.sqlite",
-            "-interactive",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
 // ============================================================================
-// Fix 4: psql/mysql require_flag — broadened prefix + require_flag guard
+// Fix 4: psql require_flag — broadened prefix + require_flag guard
 // ============================================================================
 
 #[test]
@@ -2598,51 +1919,13 @@ fn test_rewrite_psql_long_command_flag_rewrites() {
         .stdout(predicate::str::contains("\"match\":true"));
 }
 
-#[test]
-fn test_rewrite_mysql_with_host_and_e_rewrites() {
-    // `mysql -h localhost -u user -e "SELECT 1"` — broadened prefix fires.
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "mysql",
-            "-h",
-            "localhost",
-            "-u",
-            "user",
-            "-e",
-            "SELECT 1",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":true"));
-}
-
-#[test]
-fn test_rewrite_mysql_no_e_flag_no_rewrite() {
-    // `mysql -h localhost -u user` — no -e means interactive mode → NO rewrite.
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "mysql",
-            "-h",
-            "localhost",
-            "-u",
-            "user",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
 // ============================================================================
 // Fix 3: kubectl global flags before subcommand
 // ============================================================================
 
 #[test]
-fn test_rewrite_kubectl_namespace_before_get() {
-    // `kubectl -n mynamespace get pods` — global -n flag before subcommand.
+fn test_rewrite_kubectl_namespace_before_logs() {
+    // `kubectl -n mynamespace logs api` — global -n flag before subcommand.
     skim_cmd()
         .args([
             "rewrite",
@@ -2650,8 +1933,8 @@ fn test_rewrite_kubectl_namespace_before_get() {
             "kubectl",
             "-n",
             "mynamespace",
-            "get",
-            "pods",
+            "logs",
+            "api",
         ])
         .assert()
         .success()
@@ -2659,8 +1942,8 @@ fn test_rewrite_kubectl_namespace_before_get() {
 }
 
 #[test]
-fn test_rewrite_kubectl_context_before_get() {
-    // `kubectl --context production get pods` — --context before subcommand.
+fn test_rewrite_kubectl_context_before_logs() {
+    // `kubectl --context production logs api` — --context before subcommand.
     skim_cmd()
         .args([
             "rewrite",
@@ -2668,8 +1951,8 @@ fn test_rewrite_kubectl_context_before_get() {
             "kubectl",
             "--context",
             "production",
-            "get",
-            "pods",
+            "logs",
+            "api",
         ])
         .assert()
         .success()
@@ -2678,17 +1961,17 @@ fn test_rewrite_kubectl_context_before_get() {
 
 #[test]
 fn test_rewrite_kubectl_no_global_flags_still_rewrites() {
-    // `kubectl get pods` — no global flags, normal match still works.
+    // `kubectl logs api` — no global flags, normal match still works.
     skim_cmd()
-        .args(["rewrite", "--suggest", "kubectl", "get", "pods"])
+        .args(["rewrite", "--suggest", "kubectl", "logs", "api"])
         .assert()
         .success()
         .stdout(predicate::str::contains("\"match\":true"));
 }
 
 #[test]
-fn test_rewrite_docker_host_before_ps() {
-    // `docker --host tcp://remote:2376 ps` — global --host flag before subcommand.
+fn test_rewrite_docker_host_before_logs() {
+    // `docker --host tcp://remote:2376 logs` — global --host flag before subcommand.
     skim_cmd()
         .args([
             "rewrite",
@@ -2696,7 +1979,7 @@ fn test_rewrite_docker_host_before_ps() {
             "docker",
             "--host",
             "tcp://remote:2376",
-            "ps",
+            "logs",
         ])
         .assert()
         .success()
@@ -2752,13 +2035,14 @@ fn test_rewrite_dig_json_skipped() {
         .failure(); // No match = exit 1
 }
 
+/// nslookup has no view, so no command of it changes.
 #[test]
-fn test_rewrite_nslookup_fires() {
+fn test_rewrite_nslookup_does_not_fire() {
     skim_cmd()
         .args(["rewrite", "nslookup", "example.com"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim nslookup"));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================

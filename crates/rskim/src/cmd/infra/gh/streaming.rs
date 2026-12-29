@@ -4,11 +4,9 @@
 //! enabling compression of commands like `gh run watch` that emit output over
 //! an extended period rather than all at once.
 //!
-//! # DESIGN NOTE (AD-STR-1) — Line-by-line only
+//! # DESIGN NOTE (AD-STR-1) — One line at a time
 //!
-//! Each line is processed independently.  No multi-line event batching is
-//! performed.  This keeps the parser state machine simple and avoids buffer
-//! accumulation for streams that may idle for minutes.
+//! The harness gives the parser one line at a time, with a bound on its length.
 //!
 //! # DESIGN NOTE (AD-STR-2) — Backpressure via flush; closed-pipe exit code
 //!
@@ -37,11 +35,10 @@
 //! so.  This prevents double-recording while ensuring interrupted streams
 //! appear in analytics.
 //!
-//! # DESIGN NOTE (AD-STR-4) — No history retention
+//! # DESIGN NOTE (AD-STR-4) — The parser bounds what it holds
 //!
-//! Parser state is current-step-only.  No history buffer is maintained.  Parsers
-//! must be designed to derive context from the current line alone (or from
-//! state they accumulate themselves).
+//! A parser can hold lines until it knows if a later one replaces them. It puts its
+//! own bound on that.
 //!
 //! # DESIGN NOTE (AD-STR-5) — Lives under gh/ until a second caller emerges
 //!
@@ -65,12 +62,10 @@
 //!
 //! # DESIGN NOTE (AD-STR-8) — Child-spawn drains stderr concurrently
 //!
-//! [`run_streamed_spawned`] pipes both stdout and stderr.  A background thread
-//! drains stderr into a `Vec<String>` while the main thread processes stdout.
-//! After the stdout loop completes, the background thread is joined and the
-//! collected stderr lines are fed through the parser.  This prevents the pipe
-//! deadlock that would occur if the child writes more than 64 KiB to stderr
-//! while the main thread is blocked on stdout (PF-021).
+//! [`run_streamed_spawned`] pipes both stdout and stderr. A background thread reads
+//! stderr while the main thread reads stdout, so a child that writes more than a pipe
+//! holds cannot deadlock (PF-021). No parser reads stderr: it goes out byte for byte,
+//! up to [`MAX_STDERR_BYTES`], after stdout.
 //!
 //! # DESIGN NOTE (AD-STR-9) — ChildGuard kills and reaps on drop
 //!
@@ -128,6 +123,9 @@ fn write_failure_exit(e: &io::Error) -> ExitCode {
 /// preserved, but the codepoint is fragmented across chunks rather than
 /// reconstructed. Valid ASCII lines survive the cap without any substitution.
 pub(super) const MAX_STREAM_LINE_BYTES: usize = 64 * 1024; // 64 KiB
+
+/// Most bytes of the stderr of a child that skim keeps.
+const MAX_STDERR_BYTES: u64 = 1024 * 1024; // 1 MiB
 
 // ============================================================================
 // Private helpers
@@ -406,11 +404,10 @@ pub(super) fn run_streamed_stdin(
 
 /// Run a streaming parser over a spawned child process.
 ///
-/// Spawns `cmd` with `args`, pipes both stdout and stderr, and feeds each line
-/// to `parser.on_line()`.  Stderr is drained concurrently in a background
-/// thread to prevent the pipe-full deadlock described in PF-021.  After stdout
-/// reaches EOF the background thread is joined and the collected stderr lines
-/// are fed through the parser in order.  Calls `parser.finalize()` at EOF.
+/// Spawns `cmd` with `args`, pipes both stdout and stderr, and feeds each line of
+/// stdout to `parser.on_line()`. Stderr is read concurrently in a background thread
+/// (PF-021). After stdout reaches EOF, `parser.finalize()` runs, and then the stderr
+/// of the child goes to stderr as it is.
 ///
 /// # Exit code semantics
 ///
@@ -472,20 +469,15 @@ pub(super) fn run_streamed_spawned(
     let mut stdout = BufWriter::new(io::stdout());
     let mut guard = DropGuard::new(cfg.label, cfg.analytics_enabled, cfg.session_id);
 
-    // Spawn a background thread to drain stderr concurrently (AD-STR-8, PF-021).
-    // The thread collects all stderr lines into a Vec so we can feed them through
-    // the parser after stdout is exhausted -- without risking a pipe deadlock when
-    // the child writes > 64 KiB to stderr while the main thread is blocked on
-    // stdout.
-    let stderr_handle = child.0.stderr.take().map(|err| {
+    // Read stderr while the child runs, so that it never blocks on a full pipe
+    // (AD-STR-8, PF-021).
+    let stderr_handle = child.0.stderr.take().map(|mut err| {
         std::thread::spawn(move || {
-            let mut reader = io::BufReader::new(err);
-            let mut buf: Vec<u8> = Vec::with_capacity(256);
-            let mut lines: Vec<String> = Vec::new();
-            while let Some(line) = read_line_lossy(&mut reader, &mut buf) {
-                lines.push(line);
-            }
-            lines
+            let mut kept = Vec::new();
+            // A read error ends the text: what arrived before it still goes out.
+            let _ = (&mut err).take(MAX_STDERR_BYTES).read_to_end(&mut kept);
+            let dropped = io::copy(&mut err, &mut io::sink()).unwrap_or(0);
+            (kept, dropped)
         })
     });
 
@@ -522,29 +514,6 @@ pub(super) fn run_streamed_spawned(
         }
     }
 
-    // Join the stderr background thread and feed its lines through the parser.
-    let stderr_lines = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-
-    let stderr_only = guard.raw_bytes == 0;
-    for raw_line in &stderr_lines {
-        let clean = strip_ansi(raw_line);
-        let clean_line: &str = clean.as_ref();
-        guard.update(raw_line.len() + 1, 0);
-        if let Some(output) = parser.on_line(clean_line) {
-            match writeln!(stdout, "{output}") {
-                Ok(()) => {
-                    guard.update(0, output.len() + 1);
-                    if let Err(e) = stdout.flush() {
-                        return write_failure_exit(&e);
-                    }
-                }
-                Err(e) => return write_failure_exit(&e),
-            }
-        }
-    }
-
     // Finalize.
     // architecture-16 / PF-021: route both writes through write_failure_exit so
     // a pipe closing during finalize exits 141 rather than 0.  Every write in
@@ -559,15 +528,19 @@ pub(super) fn run_streamed_spawned(
         }
     }
 
-    if stderr_only && guard.compressed_bytes == 0 {
-        for line in stderr_lines {
-            match crate::cmd::execution::write_line_to_stderr(&line) {
-                Ok(crate::cmd::execution::StdoutStatus::Written) => guard.update(0, line.len() + 1),
-                Ok(crate::cmd::execution::StdoutStatus::PipeClosed) => return pipe_closed_exit(),
-                Err(_) => return ExitCode::FAILURE,
-            }
-        }
+    let (stderr, dropped) = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if dropped > 0 {
+        let marker =
+            crate::output::elision_marker_unbounded("the first 1 MiB of stderr", "stderr bytes");
+        // A closed stderr shows at the next write.
+        let _ = crate::cmd::execution::write_line_to_stderr(&marker);
     }
+    if let Err(e) = io::stderr().lock().write_all(&stderr) {
+        return write_failure_exit(&e);
+    }
+    guard.update(stderr.len(), stderr.len());
 
     // Wait for child and propagate exit code.
     match child.0.wait() {

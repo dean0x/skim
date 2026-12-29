@@ -10,10 +10,14 @@ mod pnpm;
 mod yarn;
 
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
-use crate::cmd::execution::{parser_input, raw_unless_failure_is_shown};
+use regex::Regex;
+
+use crate::cmd::execution::{parser_input, raw_unless_view_is_proven};
 use crate::output::ParseResult;
-use crate::output::canonical::ReportsFailure;
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 /// Known package manager tools that the pkg handler can dispatch to.
@@ -151,11 +155,97 @@ where
                 return ParseResult::Passthrough(output.stdout.clone());
             }
             let parsed = parse_fn(&parser_input(output));
-            raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
+            raw_unless_view_is_proven(parsed, output.exit_code != Some(0), || {
                 output.stdout.clone()
             })
         },
     )
+}
+
+/// The forms of the lines on stdout of one install command.
+pub(super) struct InstallText {
+    pub(super) tool: &'static str,
+    /// A line that tells only the progress of the run, or a count that the view has.
+    pub(super) progress: &'static LazyLock<Regex>,
+    /// A line that tells what the run changed. It stays.
+    pub(super) change: &'static LazyLock<Regex>,
+    /// A line that tells that the run ended.
+    pub(super) end: &'static LazyLock<Regex>,
+}
+
+/// The view of an install that passed: `counts` of added and removed packages from
+/// stdout, and each line that is no progress, up to the bound of [`lines_of_view`].
+/// A line of an error gives `None`. The view does not stand for stderr, so each line
+/// of stderr shows next to it.
+pub(super) fn passed_install(
+    text: &InstallText,
+    output: &CommandOutput,
+    counts: impl FnOnce(&str) -> (usize, usize),
+) -> Option<PkgResult> {
+    if !matches!(output.exit_code, None | Some(0)) {
+        return None;
+    }
+    let mut ended = false;
+    let kept = lines_of_view(output.stdout.lines(), |line| {
+        ended |= text.end.is_match(line);
+        if text.change.is_match(line) {
+            Line::Shown(line.to_string())
+        } else if text.progress.is_match(line) {
+            Line::Known
+        } else {
+            Line::Unknown
+        }
+    })?;
+    let fails = |line: &String| {
+        let line = line.trim_start();
+        ["ERR", "Error", "error"]
+            .iter()
+            .any(|sign| line.starts_with(sign))
+    };
+    if !ended || kept.iter().any(fails) {
+        return None;
+    }
+    let (added, removed) = counts(&output.stdout);
+    let shown = kept.iter().map(String::as_str);
+    let warnings = warning_lines(shown.chain(output.stderr.lines()));
+    let result = install_view(text.tool, [added, removed, 0], warnings, kept);
+    Some(result.complete_if(true))
+}
+
+/// The view of an install with the numbers of added, removed and changed packages. One
+/// warning can have more than one line, so the first line says that it counts lines.
+fn install_view(
+    tool: &str,
+    [added, removed, changed]: [usize; 3],
+    warning_lines: usize,
+    kept: Vec<String>,
+) -> PkgResult {
+    let operation = PkgOperation::Install {
+        added,
+        removed,
+        changed,
+        warnings: warning_lines,
+    };
+    let result = PkgResult::new(tool.to_string(), operation, true, kept);
+    if warning_lines == 0 {
+        return result;
+    }
+    result.with_summary(&format!(
+        "{tool} install added: {added} removed: {removed} changed: {changed} warning lines: {warning_lines}"
+    ))
+}
+
+/// A line that starts with the warning sign of a package tool: `WARNING: ` (pip, also with
+/// an indent), `npm warn `, ` WARN  ` (pnpm, also behind the folder of a workspace project
+/// and a `|`) or `warning ` (yarn).
+static RE_WARNING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\S+ *\|)?\s*(?:npm )?(?:WARNING|WARN|warning|warn)(?::|\s|$)")
+        .expect("valid regex")
+});
+
+/// The number of lines with a warning.
+fn warning_lines<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
+    lines.filter(|line| RE_WARNING.is_match(line)).count()
 }
 
 /// Whether `stdout` is the JSON that npm prints when the command itself failed:
@@ -264,6 +354,42 @@ mod tests {
         let combined = combine_output(&output);
         assert!(matches!(combined, Cow::Owned(_)));
         assert_eq!(combined.as_ref(), "hello\nwarning");
+    }
+
+    #[test]
+    fn the_first_line_of_an_install_counts_lines_and_the_json_name_stays() {
+        let view = install_view("npm", [1, 2, 3], 5, vec!["kept".to_string()]);
+
+        assert_eq!(
+            view.to_string(),
+            "npm install added: 1 removed: 2 changed: 3 warning lines: 5\n kept"
+        );
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["operation"]["Install"]["warnings"], 5);
+    }
+
+    #[test]
+    fn a_warning_line_starts_with_the_sign_of_the_tool() {
+        let warnings = [
+            "WARNING: The script demo is installed in '/w/bin'",
+            "  WARNING: The scripts a and b are installed in '/w/bin'",
+            "npm warn deprecated glob@7.2.3: old",
+            "npm WARN deprecated glob@7.2.3: old",
+            "npm warn",
+            " WARN  deprecated glob@7.2.3",
+            "packages/web             |  WARN  Issues with peer dependencies found",
+            "warning \"demo > part@1.0.0\" has unmet peer dependency \"react@>=16\".",
+        ];
+        let others = [
+            "Successfully uninstalled pytest-warnings-0.2",
+            "+ tiny-warning 1.0.3",
+            "+ warning 4.0.3",
+            "warnings-filter is a package",
+            "npm notice a warning of the registry",
+        ];
+
+        assert_eq!(warning_lines(warnings.into_iter()), warnings.len());
+        assert_eq!(warning_lines(others.into_iter()), 0);
     }
 
     #[test]

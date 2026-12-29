@@ -330,13 +330,13 @@ fn test_rewrite_redirect_both_to_file() {
         .stdout(predicate::str::is_empty());
 }
 
-/// D2 (#370): `> out.json` (gh api redirect) must bail. Verifies the
+/// D2 (#370): `> out.json` (redirect of an API reply) must bail. Verifies the
 /// motivating bug from the issue.
 #[test]
 fn test_rewrite_redirect_stdout_json_file() {
     skim_cmd()
         .arg("rewrite")
-        .write_stdin("gh api repos/o/r/x > out.json\n")
+        .write_stdin("curl https://api.example.com/x > out.json\n")
         .assert()
         .failure()
         .stdout(predicate::str::is_empty());
@@ -347,7 +347,7 @@ fn test_rewrite_redirect_stdout_json_file() {
 fn test_rewrite_redirect_stdout_json_append() {
     skim_cmd()
         .arg("rewrite")
-        .write_stdin("gh api repos/o/r/x >> out.json\n")
+        .write_stdin("curl https://api.example.com/x >> out.json\n")
         .assert()
         .failure()
         .stdout(predicate::str::is_empty());

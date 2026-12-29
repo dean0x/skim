@@ -186,24 +186,25 @@ pub(crate) fn args_before_separator(args: &[String]) -> &[String] {
 /// fire?" — a rewrite-surface concept.  `interactive_tool_for` answers "would this
 /// tool open an interactive TTY session on the wrapper surface without certain
 /// flags?" — a wrapper-surface concept.  Keeping them separate prevents the two
-/// notions from drifting: sqlite3 has `require_flag: &[]` (the rewrite surface is
-/// always non-interactive because the hook has piped stdin) but IS interactive on
-/// the wrapper surface when invoked without a SQL argument and with a TTY stdin.
+/// notions from drifting: mysql, sqlite3 and nslookup have no rewrite rule, but
+/// they are interactive on the wrapper surface when stdin is a terminal.
 ///
 /// # Covered tools
 ///
 /// - **psql** — opens readline prompt when `-c`/`--command` is absent.
-/// - **mysql** — opens readline prompt when `-e`/`--execute` is absent.
+/// - **mysql** — opens readline prompt when `-e`/`--execute` is absent. It has
+///   no view, so each run of its wrapper keeps the terminal.
 /// - **sqlite3** — opens readline prompt when invoked without a SQL positional
 ///   argument and stdin is a TTY (the wrapper surface, unlike the hook, may have
 ///   a TTY stdin).
+/// - **nslookup** — opens its own prompt when it gets no name.
 ///
 /// D5 in `dispatch_inner` consults `require_flags_for_tool` to determine whether
 /// the required flag is present.  When `interactive_tool_for` returns `true` and
 /// none of the required flags are present (or `require_flags_for_tool` returns
 /// `None`), D5 calls `run_inherited_passthrough` so TTY features work.
 pub(crate) fn interactive_tool_for(tool_name: &str) -> bool {
-    matches!(tool_name, "psql" | "mysql" | "sqlite3")
+    matches!(tool_name, "psql" | "mysql" | "sqlite3" | "nslookup")
 }
 
 /// The tool-owned flags of the wrapped tools that have no rewrite rule.
@@ -251,9 +252,8 @@ pub(crate) fn skip_flags_for_tool(tool_name: &str) -> Vec<&'static str> {
 ///
 /// Used by `dispatch_for_wrapper` (D5) to enforce the require-flag passthrough
 /// on the wrapper surface — mirroring `require_flag` in the rewrite engine.
-/// For example, `psql` requires `-c`/`--command` and `mysql` requires
-/// `-e`/`--execute`; without those flags the tool opens an interactive session
-/// that must not be intercepted by skim.
+/// For example, `psql` requires `-c`/`--command`; without that flag the tool
+/// opens an interactive session that must not be intercepted by skim.
 ///
 /// Returns `None` when no rules for `tool_name` declare any required flags (the
 /// tool does not gate on a required flag and the D5 check is a no-op). Returns

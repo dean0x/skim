@@ -12,7 +12,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 
@@ -52,7 +51,6 @@ pub(crate) fn run(
         install_hint: "Install Cypress (npm install -D cypress)",
         node_fallback: true,
         env_overrides: &[],
-        report_to_file: None,
     };
 
     let user_args = if args.first().map(String::as_str) == Some("run") {
@@ -66,26 +64,21 @@ pub(crate) fn run(
         user_args,
         show_stats,
         rec,
+        // The typed command, with the subcommand that the dispatcher took. No reporter
+        // flag: the JSON of a run holds what a test printed, and skim cannot give the
+        // typed output back from it.
         ArgPreparation {
-            // Passthrough: prepend "run" subcommand only — no reporter flag.
-            passthrough: |a: &[String]| {
-                let mut final_args = vec!["run".to_string()];
-                final_args.extend_from_slice(a);
-                final_args
-            },
-            // Normal: prepend "run" and inject the JSON reporter flag.
-            normal: |a: &[String]| {
-                let mut final_args = vec!["run".to_string()];
-                final_args.extend_from_slice(a);
-                if !user_has_flag(a, &["--reporter"]) {
-                    final_args.push("--reporter".to_string());
-                    final_args.push("json".to_string());
-                }
-                final_args
-            },
+            passthrough: |a: &[String]| with_subcommand(a),
+            normal: |a: &[String]| with_subcommand(a),
         },
         parse,
     )
+}
+
+fn with_subcommand(args: &[String]) -> Vec<String> {
+    std::iter::once("run".to_string())
+        .chain(args.iter().cloned())
+        .collect()
 }
 
 // ============================================================================

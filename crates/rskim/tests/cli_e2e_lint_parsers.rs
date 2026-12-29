@@ -129,15 +129,14 @@ fn test_ruff_tier1_json_fail() {
 // ============================================================================
 
 #[test]
-fn test_ruff_tier2_regex_degraded() {
+fn test_ruff_tier2_without_a_proof_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/ruff_text.txt");
     skim_cmd()
         .args(["--debug", "ruff"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("ruff "))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(predicate::eq(fixture));
 }
 
 // ============================================================================
@@ -198,15 +197,14 @@ fn test_mypy_tier1_json_fail() {
 // ============================================================================
 
 #[test]
-fn test_mypy_tier2_regex_degraded() {
+fn test_mypy_tier2_without_a_proof_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/mypy_text.txt");
     skim_cmd()
         .args(["--debug", "mypy"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("mypy "))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(predicate::eq(fixture));
 }
 
 // ============================================================================
@@ -270,15 +268,14 @@ fn test_golangci_tier1_json_fail() {
 // ============================================================================
 
 #[test]
-fn test_golangci_tier2_regex_degraded() {
+fn test_golangci_tier2_without_a_proof_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/golangci_text.txt");
     skim_cmd()
         .args(["--debug", "golangci-lint"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("golangci-lint "))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(predicate::eq(fixture));
 }
 
 // ============================================================================
@@ -337,15 +334,14 @@ fn test_golangci_json_flag_full() {
 // ============================================================================
 
 #[test]
-fn test_black_tier1_check_fail() {
+fn test_black_tier1_check_fail_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/black_check_fail.txt");
     skim_cmd()
         .args(["black"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("black "))
-        .stdout(predicate::str::contains("formatting"));
+        .stdout(predicate::eq(fixture));
 }
 
 #[test]
@@ -356,7 +352,9 @@ fn test_black_tier1_check_pass() {
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains(" OK"));
+        .stdout(predicate::str::contains(" OK"))
+        // The first line of the fixture has no known form, so it stays.
+        .stdout(predicate::str::contains("// Generated from black"));
 }
 
 #[test]
@@ -385,15 +383,14 @@ fn test_black_tier3_passthrough_garbage() {
 }
 
 #[test]
-fn test_black_json_flag_full() {
+fn test_black_json_flag_without_a_proof_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/black_check_fail.txt");
     skim_cmd()
         .args(["black", "--json"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"tool\":\"black\""))
-        .stdout(predicate::str::is_match(r#"\{.*"tool".*\}"#).unwrap());
+        .stdout(predicate::str::contains("\"tier\":\"passthrough\""));
 }
 
 // ============================================================================
@@ -416,15 +413,14 @@ fn test_gofmt_tier1_list_fail() {
 }
 
 #[test]
-fn test_gofmt_tier2_regex_degraded() {
+fn test_gofmt_tier2_without_a_proof_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/gofmt_diff_fail.txt");
     skim_cmd()
         .args(["--debug", "gofmt"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("gofmt "))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(predicate::eq(fixture));
 }
 
 #[test]
@@ -439,14 +435,14 @@ fn test_gofmt_tier3_passthrough_garbage() {
 }
 
 #[test]
-fn test_gofmt_json_flag_full() {
+fn test_gofmt_json_flag_without_a_proof_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/gofmt_list_fail.txt");
     skim_cmd()
         .args(["gofmt", "--json"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"tool\":\"gofmt\""));
+        .stdout(predicate::str::contains("\"tier\":\"passthrough\""));
 }
 
 // ============================================================================
@@ -466,14 +462,13 @@ fn test_biome_tier1_json_fail() {
 }
 
 #[test]
-fn test_biome_tier2_regex_degraded() {
+fn test_biome_tier2_without_a_proof_keeps_its_text() {
     skim_cmd()
         .args(["--debug", "biome"])
         .write_stdin(BIOME_WARNINGS)
         .assert()
         .success()
-        .stdout(predicate::str::contains("biome "))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(predicate::eq(BIOME_WARNINGS));
 }
 
 #[test]
@@ -549,33 +544,19 @@ fn piped_biome_text_of_a_failed_run_shows_as_it_is_with_exit_code_1() {
 }
 
 #[test]
-fn piped_biome_text_with_warnings_only_gets_a_summary_and_exit_code_0() {
-    let summary = "biome 0 errors, 4 warnings\n \
-        lint/suspicious/noDebugger (1 info):\n  \
-         src/info.ts:2\n \
-        lint/suspicious/noExplicitAny (4 warnings):\n  \
-         src/load.ts:1\n  src/load.ts:1\n  src/warn.ts:1\n  src/warn.ts:2\n";
+fn piped_biome_text_with_warnings_only_shows_as_it_is_and_has_exit_code_0() {
     for mode in ["check", "lint"] {
-        piped_biome(mode, BIOME_WARNINGS).success().stdout(summary);
+        piped_biome(mode, BIOME_WARNINGS)
+            .success()
+            .stdout(BIOME_WARNINGS);
     }
 }
 
-/// biome changed a file, and it did not apply each fix. Both facts are in the summary.
+/// biome changed a file, and it did not apply each fix. The text of biome says both.
 #[test]
-fn piped_biome_text_of_a_run_that_writes_tells_the_changed_files() {
+fn piped_biome_text_of_a_run_that_writes_shows_as_it_is() {
     let text = include_str!("fixtures/cmd/lint/biome_2_6_write.txt");
-    let summary = "biome 0 errors, 2 warnings\n \
-        lint/suspicious/noDebugger (1 info):\n  \
-         src/info.ts:2\n \
-        lint/suspicious/noExplicitAny (2 warnings):\n  \
-         src/load.ts:1\n  src/load.ts:1\n\
-        changed files: 1\n\
-        skipped suggested fixes: 1\n";
-    piped_biome("check", text).success().stdout(summary);
-
-    // The lists of `--verbose` are no part of the summary.
-    let verbose = format!("{text} VERBOSE  \u{2501}\u{2501}\n\n  i Files processed:\n  \n");
-    piped_biome("check", &verbose).success().stdout(verbose);
+    piped_biome("check", text).success().stdout(text);
 }
 
 /// The summary counts what it read, so it shows only if biome says the same numbers.
@@ -588,12 +569,15 @@ fn piped_biome_text_that_is_not_whole_shows_as_it_is() {
     );
     let not_shown = not_shown.replace("Found 4 warnings.", "Found 9 warnings.");
     let first_line: String = BIOME_WARNINGS.split_inclusive('\n').take(1).collect();
-    let clean = "Checked 1 file in 1931µs. No fixes applied.\n";
-    for text in [&not_shown, &first_line, clean] {
+    for text in [&not_shown, &first_line] {
         piped_biome("check", text)
             .success()
             .stdout(text.to_string());
     }
+    // This line says that biome checked a file and found nothing.
+    piped_biome("check", "Checked 1 file in 1931µs. No fixes applied.\n")
+        .success()
+        .stdout("biome OK 0 issues\n");
 }
 
 /// The JSON report has the same facts: an error is a failed run.
@@ -636,17 +620,13 @@ fn test_dprint_tier1_check_fail() {
 }
 
 #[test]
-fn test_dprint_tier2_regex_degraded() {
-    // Net-savings guard may passthrough this short input rather than compressing.
-    // skim-format: "dprint ..."; raw passthrough: "from src/main.ts:\n  | diff content".
-    // Both forms contain "src/main.ts" or "diff content" from the inline input.
+fn test_dprint_tier2_without_a_proof_keeps_its_text() {
     skim_cmd()
         .args(["--debug", "dprint"])
         .write_stdin("from src/main.ts:\n  | diff content\n")
         .assert()
         .success()
-        .stdout(predicate::str::contains("dprint ").or(predicate::str::contains("src/main.ts")))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(predicate::eq("from src/main.ts:\n  | diff content\n"));
 }
 
 #[test]
@@ -661,14 +641,14 @@ fn test_dprint_tier3_passthrough_garbage() {
 }
 
 #[test]
-fn test_dprint_json_flag_full() {
+fn test_dprint_json_flag_without_a_proof_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/dprint_check_fail.txt");
     skim_cmd()
         .args(["dprint", "--json"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"tool\":\"dprint\""));
+        .stdout(predicate::str::contains("\"tier\":\"passthrough\""));
 }
 
 // ============================================================================
@@ -702,15 +682,14 @@ fn test_oxlint_tier1_json_pass() {
 }
 
 #[test]
-fn test_oxlint_tier2_regex_degraded() {
+fn test_oxlint_tier2_without_a_proof_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/oxlint_text.txt");
     skim_cmd()
         .args(["--debug", "oxlint"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("oxlint "))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stdout(predicate::eq(fixture));
 }
 
 #[test]
@@ -789,7 +768,7 @@ fn test_dprint_fmt_subcommand_with_piped_stdin() {
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("files formatted"));
+        .stdout(predicate::eq(fixture));
 }
 
 /// AD-LINT-26: `dprint check` subcommand does not block stdin detection.
@@ -898,14 +877,14 @@ fn test_dprint_fmt_with_file_args_invokes_binary() {
 /// `Formatted N files in Xms` is matched by `RE_BIOME_FORMAT_SUCCESS` and rendered as
 /// `LINT OK | biome (N files formatted)` via `LintResult::formatted`.
 #[test]
-fn test_biome_format_success_produces_files_formatted() {
+fn test_biome_format_success_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/biome_format_pass.txt");
     skim_cmd()
         .args(["biome", "format"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("files formatted"));
+        .stdout(predicate::eq(fixture));
 }
 
 /// E2E: piping `prettier --write` output produces "files formatted" in rendered output.
@@ -914,12 +893,12 @@ fn test_biome_format_success_produces_files_formatted() {
 /// `RE_PRETTIER_WRITTEN_PATH` and calls `LintResult::formatted`, rendering as
 /// `LINT OK | prettier (N files formatted)`.
 #[test]
-fn test_prettier_write_output_produces_files_formatted() {
+fn test_prettier_write_output_keeps_its_text() {
     let fixture = include_str!("fixtures/cmd/lint/prettier_write_output.txt");
     skim_cmd()
         .args(["prettier", "--write"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("files formatted"));
+        .stdout(predicate::eq(fixture));
 }

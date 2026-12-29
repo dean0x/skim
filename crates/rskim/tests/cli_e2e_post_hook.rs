@@ -237,6 +237,16 @@ fn lint(cmd: &str, files: &str, [header, file_head, diagnostic, footer]: [&str; 
     (call(cmd, &(out + footer)), kept)
 }
 
+/// A lint run whose output is the JSON report `name` of the lint fixtures.
+fn report(cmd: &str, name: &str, kept: &[&str]) -> Case {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/cmd/lint")
+        .join(name);
+    let text = fs::read_to_string(path).expect("lint fixture");
+    let kept = kept.iter().map(ToString::to_string).collect();
+    (call(cmd, &text), kept)
+}
+
 // ---- TP-1, TP-2: compression and the response shape ----
 
 /// The response is exactly `hookSpecificOutput.{hookEventName, updatedToolOutput}`.
@@ -284,28 +294,13 @@ compresses! {
         "", "\n{f}\n",
         "  {l}:5  warning  'value' is assigned a value but never used  @typescript-eslint/no-unused-vars\n",
         "\n✖ 9 problems (0 errors, 9 warnings)\n"]),
-    // A project that sets `output-format = "concise"` in its ruff config gets this default output.
-    compresses_ruff_check => lint("ruff check src/", "src/mod_{n}.py", [
-        "", "", "{f}:{l}:8: F401 [*] `os` imported but unused\n",
-        "Found 9 errors.\n[*] 9 fixable with the `--fix` option.\n"]),
-    compresses_mypy => lint("mypy src/", "src/mod_{n}.py", [
-        "", "", "{f}:{l}: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n",
-        "Found 9 errors in 3 files (checked 5 source files)\n"]),
-    compresses_golangci_lint => lint("golangci-lint run ./...", "cmd/mod_{n}.go", [
-        "", "", "{f}:{l}:2: Error return value of `os.Remove` is not checked (errcheck)\n\tos.Remove(name)\n\t         ^\n", ""]),
-    compresses_rubocop => lint("rubocop app/", "app/mod_{n}.rb", [
-        "Inspecting 5 files\n.WWWW\n\nOffenses:\n\n", "",
-        "{f}:{l}:5: W: Lint/UselessAssignment: Useless assignment to variable - `total`.\n    total = compute\n    ^^^^^\n",
-        "\n5 files inspected, 9 offenses detected\n"]),
-    compresses_oxlint => lint("oxlint src/", "src/mod_{n}.ts", ["", "",
-        "  ⚠ eslint(no-unused-vars): Variable 'value' is declared but never used.\n   ╭─[{f}:{l}:7]\n{p} │ \n\
-         {l} │ const value = compute();\n   ·       ──┬──\n   ·         ╰── 'value' is declared here\n   ╰────\n  \
-         help: Consider removing this declaration.\n\n",
-        "Found 9 warnings and 0 errors.\nFinished in 3ms on 3 files with 93 rules using 8 threads.\n"]),
-    compresses_biome_check => lint("biome check src/", "src/mod_{n}.ts", ["", "",
-        "{f}:{l}:7 lint/correctness/noUnusedVariables  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━\n\n  ⚠ This variable value is unused.\n  \n  \
-         > {l} │ const value = compute();\n      │       ^^^^^\n  \n  ℹ Unused variables are often the result of typos.\n  \n",
-        "Checked 3 files in 4ms. No fixes applied.\nFound 9 warnings.\n"]),
+    // The config of the project can set a JSON report as the default output.
+    compresses_ruff_check => report("ruff check src/", "ruff_fail.json", &["src/main.py:1", "src/utils.py:45"]),
+    compresses_mypy => report("mypy src/", "mypy_fail.json", &["src/main.py:10", "union-attr", "nonexistent"]),
+    compresses_golangci_lint => report("golangci-lint run ./...", "golangci_fail.json", &["cmd/main.go:42", "unreachable code"]),
+    compresses_rubocop => report("rubocop app/", "rubocop_fail.json", &["app/models/user.rb:10", "Style/StringLiterals"]),
+    compresses_oxlint => report("oxlint src/", "oxlint_fail.json", &["src/app.ts:10", "no-console"]),
+    compresses_biome_check => report("biome check src/", "biome_check_fail.json", &["src/utils.ts:3", "lint/style/useConst"]),
     compresses_swiftlint => lint("swiftlint lint", "/work/Sources/mod_{n}.swift", ["", "",
         "{f}:{l}:1: warning: Line Length Violation: Line should be 120 characters or less; currently it is 135 characters (line_length)\n",
         "Done linting! Found 9 violations, 0 serious in 3 files.\n"]),
@@ -314,6 +309,39 @@ compresses! {
     compresses_cat_of_a_python_stub_file => (
         call("cat src/never_created/tool.pyi", &source("#", "def step_{n}():\n    total = {n} * 2\n    return total")),
         vec!["step_3".into()]),
+}
+
+/// The view of these texts would leave out a message, a hint or a source line, and
+/// no parser proves that nothing else is lost.
+#[test]
+fn a_text_report_with_findings_stays_raw() {
+    #[rustfmt::skip]
+    let cases = [
+        lint("ruff check src/", "src/mod_{n}.py", [
+        "", "", "{f}:{l}:8: F401 [*] `os` imported but unused\n",
+        "Found 9 errors.\n[*] 9 fixable with the `--fix` option.\n"]),
+        lint("mypy src/", "src/mod_{n}.py", [
+        "", "", "{f}:{l}: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n",
+        "Found 9 errors in 3 files (checked 5 source files)\n"]),
+        lint("golangci-lint run ./...", "cmd/mod_{n}.go", [
+        "", "", "{f}:{l}:2: Error return value of `os.Remove` is not checked (errcheck)\n\tos.Remove(name)\n\t         ^\n", ""]),
+        lint("rubocop app/", "app/mod_{n}.rb", [
+        "Inspecting 5 files\n.WWWW\n\nOffenses:\n\n", "",
+        "{f}:{l}:5: W: Lint/UselessAssignment: Useless assignment to variable - `total`.\n    total = compute\n    ^^^^^\n",
+        "\n5 files inspected, 9 offenses detected\n"]),
+        lint("oxlint src/", "src/mod_{n}.ts", ["", "",
+        "  ⚠ eslint(no-unused-vars): Variable 'value' is declared but never used.\n   ╭─[{f}:{l}:7]\n{p} │ \n\
+         {l} │ const value = compute();\n   ·       ──┬──\n   ·         ╰── 'value' is declared here\n   ╰────\n  \
+         help: Consider removing this declaration.\n\n",
+        "Found 9 warnings and 0 errors.\nFinished in 3ms on 3 files with 93 rules using 8 threads.\n"]),
+        lint("biome check src/", "src/mod_{n}.ts", ["", "",
+        "{f}:{l}:7 lint/correctness/noUnusedVariables  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━\n\n  ⚠ This variable value is unused.\n  \n  \
+         > {l} │ const value = compute();\n      │       ^^^^^\n  \n  ℹ Unused variables are often the result of typos.\n  \n",
+        "Checked 3 files in 4ms. No fixes applied.\nFound 9 warnings.\n"]),
+    ];
+    for (input, _) in cases {
+        assert!(post(&input).is_none(), "{}", input["tool_input"]["command"]);
+    }
 }
 
 fn bounded_hook_for(input: &Value) -> Option<Value> {
@@ -548,7 +576,9 @@ fn each_skip_gate_gives_no_output() {
     let input = changed(&baseline(), STDOUT, Some(padded(28_999)));
     assert!(post(&input).is_some(), "28,999 characters compress");
     // The limit counts characters: this text has 28,999 of them in more than 29,000 bytes.
-    let accented = format!("{raw}{}", "é".repeat(28_999 - raw.chars().count()));
+    // The filler is a line of no-break spaces, so the parser knows it as an empty line.
+    let filler = "\u{a0}".repeat(28_998 - raw.chars().count());
+    let accented = format!("{raw}\n{filler}");
     assert!(accented.len() > 29_000, "{} bytes", accented.len());
     let input = changed(&baseline(), STDOUT, Some(json!(accented)));
     assert!(

@@ -110,7 +110,6 @@ pub(crate) fn run(
         install_hint: "Install Swift from https://swift.org/download/",
         node_fallback: false,
         env_overrides: &[],
-        report_to_file: None,
     };
 
     run_test_runner(
@@ -192,7 +191,9 @@ fn try_parse(raw: &str) -> Option<TestResult> {
         skip: count_in(&entries, TestOutcome::Skip),
         duration_ms: None,
     };
-    Some(TestResult::new(summary, entries).complete_if(complete))
+    // The summary of a run that passed has no place for the reason of a skip.
+    let hides_a_reason = summary.fail == 0 && summary.skip > 0;
+    Some(TestResult::new(summary, entries).complete_if(complete && !hides_a_reason))
 }
 
 /// Whether a suite started and did not end: the test process stopped.

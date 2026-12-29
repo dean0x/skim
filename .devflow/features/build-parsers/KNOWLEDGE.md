@@ -48,18 +48,17 @@ These rules cover the project-local npx launcher, help dispatch and stdin policy
 - **KB-INV-6** `RewriteResult.npx_tool` comes from `rules::npx_local_tool` (a rule in `NPX_LOCAL_BIN_RULES`). In a compound command only the first segment keeps it. A later `npx` segment stays as typed, because an earlier `cd` can move it out of the checked folder.
 - **KB-INV-7** `wants_skim_help` checks exact `--help` and `-h` tokens before `--`. The caller owns the empty-argument rule. File, infra and database handlers check only `--help`. A bare `--` as the first cargo argument goes to cargo unchanged.
 - **KB-INV-8** `should_read_stdin` decides filter eligibility. It waits only for a socket (Unix): a socket that sends nothing for 300 ms is not a filter input. Then skim prints one notice, and each child gets a null stdin through `stdin_wait::child_stdin()`. Use `child_stdin()` in each new start site. Read-only query routes opt into `StdinRead::IfReady`, which uses the same window for a pipe too. All other filters read a pipe to EOF.
-- **KB-AP-1** Do not move a tool in `NpxTool` onto `RawFallback` (`run_tool_rerunnable`). `RawFallback::resolve` still starts the bare program and does not use `Launch`. It is safe only while these tools use `run_tool` or the build `run_parsed_command`. Today only `gh` uses the rerunnable path.
 - **KB-AP-2** A rewrite of `npx <tool>` must start the project tool. Put the rule in `NPX_LOCAL_BIN_RULES`. Prove the typed arguments reach the project tool, not a tool on `PATH`. Do not rewrite the `npx` test runners.
 - **KB-AP-3** Do not give the file system a tool name taken from command text. The name comes from `NpxTool::bin` only. Do not cache `local_node_bin`, and do not put its answer in the `program_resolves` cache: the answer depends on a folder and the folder can change.
 - **KB-AP-4** Do not assume `npx prettier --check` is only an acknowledged command. It is in the rule table (`NPX_LOCAL_BIN_RULES`) and in `ACK_PREFIX_PATTERNS`. The `skim rewrite` CLI checks the acknowledge list first and echoes the typed command. The PreToolUse hook does not read that list and returns `skim prettier --via-npx <rest>`.
 - **KB-AP-5** Do not expect `skim rewrite` or `discover` to probe `node_modules/.bin`. Only the PreToolUse hook does (`hook_cwd`, `local_bin_probe`, `hook_rewrite`). A failed probe, or an unknown folder, leaves only the first `npx` segment as typed. The other segments of a compound still rewrite, so a segment that masks output (`env`, `printenv`, `curl`) keeps its rewrite, also in auto mode. A command with nothing else to rewrite gets no response, and nothing goes to stderr. Do not add a match arm that drops a whole compound for a failed probe.
 - **KB-AP-6** Do not print the tool's install hint for an npx start. `Launch::install_hint` gives `None` there, and `Launch::spawn_error_line` names `npx`. A global install does not help `npx --no-install`.
 - **KB-INV-9** Use `served_view` for Bash savings in `discover`. The after-run hook uses the same function. Measure stored output and charge for the notice. Do not start the command.
-- **KB-INV-10** A failed run gets a summary only if the summary shows a failure and the parser proved that it holds each cause on stdout. Every test, build, lint and package parser goes through `raw_unless_failure_is_shown` (`cmd/execution.rs`), which asks `ReportsFailure::reports_failure` and `ReportsFailure::is_complete`. A new parser starts as not complete. Call `complete_if(proof)` only with positive evidence: each line or each field of the report is in the summary or the failure context, or it is known as harmless. A line that the parser knows but does not show is not harmless. A pattern for a harmless line matches its exact form, not its first word, because a test can print the same word. A search for bad words is no proof, and `complete_if(true)` is never right. The JSON report of a tool can hold less than its default text (vitest), so a full read of the report is not always a proof. Without the proof skim prints the tool's own text, which is stdout. Only an empty `[]` or `{}` that skim asked for goes away (`own_failure_text`). A run that passed with a summary that reads as failed (`reads_as_failed_run`) gives the own text too. `tests/cli_failed_run.rs` runs each tool with a fake child that fails: add a new tool there.
+- **KB-INV-10** A run gets a view only if the parser proved that it knows each line (or field) that the view leaves out. A failed run also needs a view that shows a failure, and a run that passed must not read as a failed one. The check is `raw_unless_view_is_proven` (`cmd/execution.rs`), which asks `RunView::may_replace_raw`; each `ReportsFailure` summary answers with `reports_failure` and `is_complete`. The shared runner calls it for each view of its parsers, so a new handler gets it without work. The build, test and npm runners call it with their own text. An infrastructure or database result has no failure count, so its proof answers both questions. `FileResult` and the `String` of `npm run` are not checked there: the file handlers return `RawPassthrough` for the text of the tool, `env` must never give way to raw, and `npm run` checks its typed result first. A new parser starts as not complete. Call `complete_if(proof)` only with positive evidence: each line or each field of the report is in the summary or the failure context, or it is known as harmless. A line that the parser knows but does not show is not harmless. A pattern for a harmless line matches its exact form, not its first word, because a test can print the same word. A search for bad words is no proof, and `complete_if(true)` is never right. The JSON report of a tool can hold less than its default text (vitest), so a full read of the report is not always a proof. Without the proof skim prints the tool's own text, which is stdout. Only an empty `[]` or `{}` that skim asked for goes away (`own_failure_text`). A run that passed with a summary that reads as failed (`reads_as_failed_run`) gives the own text too. `tests/cli_failed_run.rs` runs each tool with a fake child that fails: add a new tool there.
 - **KB-INV-11** `exit_code_from_status` (`cmd/execution.rs`) is the only way from a child status to skim's exit byte. A signal kill and a negative Windows status give 1. Do not write `clamp(0, 255)`.
 - **KB-INV-12** The exit code of the child is the exit code of skim. `ExitSource` (`cmd/execution.rs`) is the one place for this rule. One exception: `FlagEffect` (`ToolRoute::FlagMatters`). `Refused`: the tool does not know the argument that skim added (golangci-lint 2), and one run of the typed command gives the answer. Its proof is a failed exit code, an empty stdout and the words `unknown flag: --out-format` on stderr, because the rest of the text changes between releases (2.2.0). `FailsAPass`: the tool fails only because of that argument (mypy with notes only), and skim exits 0. `FailsAPass` needs an exact proof, never a search for words. The words of the output decide only for piped text, which has no exit code: 1 if they name a failure, else 0.
 - **KB-INV-13** The stderr of a failed child always shows, once, on stderr after the body. No parser and no size comparison decides about it. For a failed child, a parser reads stdout only (`parser_input`, `text_to_parse`), so the summary does not repeat that text.
-- **KB-INV-14** For a child that passed, one stderr line before the summary counts the warnings that the view does not show (`emit_hidden_warnings_if_due`, `output/warnings.rs`). A warning is hidden only if the view has neither its line, its place (`a.swift:1`) nor its text. The build family and the test runners get the line from `hidden_warnings_notice` (`cmd/execution.rs`) and count it in the size comparison. pytest forwards its stderr instead. A clean eslint or golangci-lint run (`SILENT_WHEN_CLEAN`) has no view, so its stderr shows byte for byte and there is no count.
+- **KB-INV-14** The stderr of a run that passed is never dropped without a word. In the shared runner (`run_parsed_command_on_route`, used by the infra, db, file, lint and package families) it goes to stderr byte for byte, after the body. Two cases leave it out: a proven view whose parser also proved each stderr line (`ReportsFailure::knows_stderr`, default `false`), and a text of a parser that holds the stderr already. A text that is both streams in one (`combine_output`) is split back, so stdout stays stdout. The build family and the test runners have their own runner. A build parser and the parsers of `run_test_runner` read both streams, so their proof covers stderr too, and the view holds each line that is no known form. pytest and `go test` forward their stderr, so pytest parses stdout only for a run that passed; `go test` leaves out only the lines about downloads.
 - **KB-INV-15** `emit_signal_notice_if_due` is the only writer of the line about a signal, and the line is unconditional. `hatch_open` says if `SKIM_PASSTHROUGH=1` is a remedy: false for a handler that refuses the hatch and for a run that is a passthrough already.
 
 ## Overview
@@ -268,16 +267,57 @@ The helpers live in `crate::cmd` (not inside `cmd/build/`):
 
 Gradle and Maven do not inject flags — they have no native structured output mode, so their `run()` functions pass `&[]` as `env_vars` and perform no flag mutation.
 
+## Proofs of a Passed Run
+
+A passed run has a short view only if its parser matched each line that the view leaves out against a known form. A search for words such as `error` is no proof.
+
+**Lines without a known form** (`output/kept_lines.rs`, `lines_of_view`): the view keeps them if there are no more than `UNKNOWN_LINES_LIMIT` (10). With more, the text of the tool shows. A line that the parser keeps by its kind (`Line::Shown`) does not count against the bound. A kept line of a failed run (`text_shows_failure` for the test runners, a veto in each other parser) gives the text of the tool.
+
+**Stderr.** The build runner shows no stderr next to the view of a passed run, so a build parser reads both streams. In the shared runner the stderr shows next to the view, unless the parser read it. `cargo test` says so with `ViewOfStderr`, and a linter with `LintResult::with_stderr_read` (black, biome text, the JSON report of swiftlint). Set it only where the parser matched each line of stderr. No line counts hidden warnings: a warning shows, or the text of the tool shows. An install or list parser of a package tool reads stdout only, so its stderr always shows. The first line of an install counts the lines with a warning sign of both streams (`RE_WARNING`, `install_view`): it says `warning lines: N`, or `warnings: 0`. The JSON field is `warnings`.
+
+| Tool | A short view needs | Stays in the view | Raw |
+|---|---|---|---|
+| `cargo build`, `check`, `clippy` (`is_quiet_success`) | JSON events `compiler-artifact`, `build-script-executed`, `build-finished` with success | counts; few other stderr lines | any compiler message, also a warning; `-v`; a typed `--message-format` |
+| `gradle` (`passed_run`) | exit 0, `BUILD SUCCESSFUL`, task and progress lines | counts; warnings (counted, also `WARNING:`); each task with `SKIPPED` and each test task with `NO-SOURCE` (`GRADLE_NOT_RUN_RE`), but not a test task with `UP-TO-DATE` or `FROM-CACHE`; other lines, with the heading of their task (`headings_of_text`: only `GRADLE_END` and the version note end a text) | a `FAILED` or error line |
+| `mvn` (`passed_run`) | exit 0, `[INFO] BUILD SUCCESS`, `[INFO]` progress lines | counts, time, the total of the tests; warnings (counted); other lines | an `[ERROR]` line, a failed test |
+| `make` (`passed_run`) | folder changes, compiler and archiver commands, CMake progress | counts; warnings (counted); few other lines | many other lines; an error or a `***` line that make ignored; `-n`, `-p` (`asks_for_the_text`) |
+| `cargo test` (`passed_libtest`) | stdout lines of libtest | each ignored test with its reason; the count of filtered tests; few printed lines | `--nocapture`, `--show-output` |
+| `cargo nextest run` (`passed_nextest`) | the header, `PASS` lines and a `Summary` of passed and skipped tests only, all on stderr | counts | `SLOW`, flaky, leaky; `--no-capture` |
+| vitest, jest (`vitest::passed_text`) | header, passed and not-run lines, counts, times | counts; each skipped or todo test; each test with `(retry xN)` (`RE_RETRIED`); the file total with a skipped count (`RE_SKIPPED_FILES`); few other lines | a line of a failed test; a total above the sum of its counts (`lacks_a_result`) |
+| `npm test`, `npm run` | one command in the script, a tool of this table, the npm header | as for the tool | a second command in the script |
+| `pytest` (`passed_lines`) | the session header, progress, passed tests, the summary line | counts; each skip line; few warnings and printed lines | an expected failure |
+| `go test` (`passed_lines` in `go.rs`) | `ok` and `?` lines; without a package argument also the text of each event | counts, coverage; each skipped test; a package with `[no tests to run]`; few other lines | many other lines |
+| `playwright test` (`passed_run`) | a count line of passed tests, progress of the list, line and dot reporters | counts; each skipped test of the list reporter; few printed lines | flaky, interrupted, not run |
+| `swift test` | `RE_NO_CAUSE` lines, no skipped test | counts | a skip, a compiler warning, a printed line |
+| `dotnet test` | TRX counts, `text_adds_no_cause`, no compiler warning, no line that names a skipped test. Without a TRX name in the text (piped text): one console summary for each project whose numbers add up (`console_proves_a_pass`) | counts; few console lines | a named skip, a warning, a TRX file that skim cannot read |
+| eslint | JSON or text whose totals equal the findings | each rule group; few other lines | a failed run with an unknown line |
+| mypy, rubocop (`clean_text`), oxlint, biome check (`clean_text`) | the line that says no finding, for text without an exit code too | few other lines | a finding line that the parser does not group |
+| swiftlint | a JSON report with known fields, `Done linting! Found 0 violations`, or on stdout only violation and progress lines (`warnings_text`) | few other stderr lines | a field or severity that skim does not know |
+| `biome format` (`read_write_run`) | one line, `Formatted N files in …` | both counts | each other line |
+| black (`clean_run`) | exit 0 and `N files would be left unchanged` | few other lines, also a warning | `would reformat`, an error line |
+| `npm install` | on stdout only counts, the funding note and `found 0 vulnerabilities` | counts, with the warning lines of stdout and stderr; stderr | an install script, an audit finding |
+| `pip install`, `pnpm install`, `yarn install` (`passed_install`, `pkg/mod.rs`) | exit 0, the end line, progress lines | counts (yarn 1 prints none, so the view says only `yarn install OK`); the names of the added packages, for pip also `Successfully uninstalled`; few other lines, also a pip step that ended with `error`; stderr | a line that starts with `ERR` or `error` |
+| `yarn install --json` (`text_of_events`) | only `step`, `info`, `success` and `warning` events, and a success at the end; then the rule of `yarn install` | as for `yarn install` | each other event or field |
+| `yarn audit --json` | `auditAdvisory` events whose fields all fit in one line (`finding_line`), and one `auditSummary` with the same counts | counts; each finding with ID, version, title, severity, URL, path and flags; the package counts | an advisory with another field: the usual yarn 1 report has an `overview`, so it stays raw |
+| `yarn outdated --json` (`view_of_events`) | `table` and `info` events, with known columns (`COLUMNS`) and text cells | each cell of each package; the text of each `info` event | each other event, field, column or cell; the text form without `--json` |
+| `npm ls` (`passed_tree`) | the root line and direct dependencies without a mark | each package; few other lines | a deeper level, a mark such as `extraneous` |
+| `pip list --outdated` (`passed_outdated_table`) | the four-column head | each row; few other lines | `pip list` alone, an editable install |
+
+`ruff check` and `golangci-lint` have no text proof: `All checks passed!` and `0 issues.` are as short as the view.
+
+A passed `biome` or `oxlint` run with warnings only is complete (`of_the_run` in `cmd/lint/mod.rs`): without it the run prints the JSON that skim asked for. A failed run with warnings only stays raw.
+
+A passed `go test` of the local folder shows what the tests print, so the text that skim makes from the events keeps it (`PackageRun::passed`).
+
+`cargo test` proves stderr apart: a stderr line that is no cargo step shows next to the view. Piped text holds both streams, so cargo steps are known lines there.
+
+**After-run hook.** `kept` in `rewrite/post_hook.rs` calls the same `raw_unless_view_is_proven`. The hook gives a parser stdout only, without an exit code, and leaves the stderr of the call as it is. These proofs work from that text: `cargo test`, pytest, eslint text with its totals, swiftlint text, and the clean text of mypy, rubocop, oxlint and biome check. A text report with findings of ruff, mypy, golangci-lint, rubocop, oxlint or biome has no proof, so the hook leaves it raw: its view has no source lines or hints, and for oxlint and biome no message. A JSON report that the project config sets has a proof. A proof of a build or package parser needs exit 0, or no exit code.
+
 ## `cargo check` and `cargo fmt` Handlers
 
 `cargo check` (`run_check`) uses the exact same `run_with_json_format("check", ...)` path as `cargo build` — it injects `--message-format=json` and runs the same three-tier NDJSON parser. The JSON schema for `cargo check` is identical to `cargo build` (both go through the rustc compiler message pipeline).
 
-`cargo fmt` (`run_fmt`) runs on explicit use or through a wrapper link. The hook leaves the write form as typed. Its parser is different from the build parser:
-
-- **No flag injection**: `cargo fmt` has no structured output mode. `run_fmt` directly calls `run_parsed_command("cargo", &full_args, &[("CARGO_TERM_COLOR", "never")], ..., parse_fmt)` — no `--message-format` injection occurs.
-- **Two-tier parser** (`parse_fmt`): If combined stdout+stderr (trimmed) is empty, returns `ParseResult::Full(BuildResult::new(success, ...))` where `success = output.exit_code == Some(0)`. If combined output is non-empty, returns `ParseResult::Passthrough(trimmed)` — no `Degraded` tier exists for fmt.
-- **Signal-killed treated as failure**: `output.exit_code == Some(0)` strictly — `None` (signal kill) and non-zero both produce `success = false`.
-- **Module placement**: `run_fmt` lives in `cmd/build/cargo.rs` despite `cargo fmt` being categorized as a LINT operation by the rewrite engine. This is intentional: `cargo fmt` shares the `cargo` executable, `run_parsed_command`, and all cargo plumbing. The rewrite engine's categorization and the handler's module location are deliberately decoupled.
+`cargo fmt` (`run_fmt`) runs on explicit use or through a wrapper link. The hook leaves it as typed. No flag is added, and `parse_fmt` gives both streams as `Passthrough`: a clean run prints nothing, so there is no view to serve. The handler lives in `cmd/build/cargo.rs` because it shares the cargo start and the recording.
 
 Both `run_check` and `run_fmt` are dispatched through `build/mod.rs`: `"check" => cargo::run_check(...)`, `"fmt" => cargo::run_fmt(...)`. The dispatcher in `cmd/dispatch.rs` also routes `"check"` and `"fmt"` via `build::run(&prepend_without(...), analytics)`.
 
@@ -313,6 +353,8 @@ Tier 1 recognizes four pattern types on the combined stdout+stderr stream:
 
 `success` in Tier 1 requires all three conditions: `exit_code == Some(0) && errors == 0 && !BUILD_FAILED_RE.is_match(combined)`. If gradle exits 0 and the text says `BUILD FAILED`, the summary reads as failed, so skim prints gradle's own text and exits 0.
 
+A run with exit 0 takes `passed_run` first: each line that is no task, progress or count line stays in the view.
+
 Duration parsing handles the `3.456 secs` format only (extracts the first token and multiplies by 1000). The `1 min 2 secs` format is not parsed — `parse_gradle_duration` returns `None` for multi-word durations.
 
 ## Maven Parser Details
@@ -324,6 +366,8 @@ Tier 1 pattern types on the combined stream:
 - Warning lines: `[WARNING] message` via `MAVEN_WARN_RE`
 - Build outcome: `[INFO] BUILD SUCCESS` and `[INFO] BUILD FAILURE` via `MAVEN_SUCCESS_RE` / `MAVEN_FAILURE_RE`
 - Total time: `[INFO] Total time:  2.345 s` via `MAVEN_TIME_RE`
+
+A run with exit 0 takes `passed_run` first: each line that is no progress stays in the view.
 
 `success` requires `exit_code == Some(0) && MAVEN_SUCCESS_RE.is_match(combined) && errors == 0`. Unlike gradle, maven requires the `BUILD SUCCESS` marker in the output. A zero exit code without the marker gives `success = false`, so skim prints maven's own text and exits 0.
 
@@ -338,7 +382,7 @@ Tier 2 noise patterns strip `[INFO] Downloading/Downloaded from`, `[INFO] ---` s
 All five build parsers call `super::run_parsed_command(...)` in `build/mod.rs` instead of spawning processes themselves. This function handles:
 1. Command start through `Launch::resolve` (plain start, or `npx --no-install <tool>` for `--via-npx`), then a plain `wait()` with no internal timeout (skim sets no time limit on purpose). A refused start (project-local bin gone) returns exit 127; a failed npx start is forwarded raw before step 2
 2. ANSI escape code stripping from both stdout and stderr before parsing
-3. Calling the parser function pointer, then `raw_unless_failure_is_shown`
+3. Calling the parser function pointer, then `raw_unless_view_is_proven`
 4. Emitting degradation markers to stderr (only when `--debug` / `SKIM_DEBUG=1` is active — silent by default)
 5. Net-savings guard via `savings_decision` on the plain text of the user's command against notices, body and stderr. The stderr of a failed child is in both sides. If the compressed side is not strictly smaller, `emit_raw_passthrough_split` writes each stream of the child to its own descriptor
 6. Printing the summary to stdout (or raw if the guard fired), then the stderr of a failed child to stderr
@@ -393,13 +437,12 @@ ExitDisposition::UnexpectedFailure — all other non-zero, or signal kill → fo
 - `cargo test`: `&[101]` (test failures; also compile errors which fall through to Passthrough)
 - `cargo nextest`: `&[]` — nextest writes to stderr; all non-zero exits forward raw
 - `swiftlint`: `&[2]`
-- `gh`: `&[8]` (pending or failed checks)
 - `terraform`: `&[2]` only for `plan -detailed-exitcode`, else `&[]`
 - `lint` family: `&[1]`
 - `pkg`: `&[1]`
 - `gofmt`/`db`/`file` and the other `infra` tools: `&[]` (expect only exit 0)
 
-**`forward_stderr`** — when `true`, the stderr of a child that passed is forwarded verbatim on the compressed path (captured before ANSI stripping for byte-faithfulness). Used for `file` and `db` families whose parsers consume only stdout, so warnings/diagnostics on stderr are never silently dropped. The stderr of a failed child always shows, also with `false` (KB-INV-13), and so does the stderr of a silent clean linter (KB-INV-14).
+**`forward_stderr`** — the stderr of a child that passed shows without it (KB-INV-14). With `true` it also shows next to a view that knows stderr, and next to a text of a parser that holds the stderr. The `file` and `db` handlers set it.
 
 **Notice matrix** — `should_emit_compressed_hint(program, code, tier_name) -> bool` (Fix B, #340):
 - Unexpected failure → silent; with `SKIM_DEBUG`, `[skim] {program} exited N; raw output (not compressed).` (stderr)
@@ -434,7 +477,7 @@ run_parsed_command_with_exit(
     move |output, source| {
         let parsed = parse_impl(output, is_nextest);
         let failed = source.failed(|| piped_text_failed(&parsed, TestKind::Cargo, &output.stdout));
-        let shown = raw_unless_failure_is_shown(parsed, failed, || output.stdout.clone());
+        let shown = raw_unless_view_is_proven(parsed, failed, || output.stdout.clone());
         (shown, failed)
     },
 )
@@ -498,19 +541,15 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored
 
 `View` is all that the reader gets of a run with a summary: a notice, the summary, and the failure context below the banner `--- failure context ---`. `run_test_runner` (vitest, jest, playwright, cypress, dotnet, swift), pytest and go use it.
 
-- **The notice** of a failed run is the hint `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` The notice of a run that passed counts the hidden warnings (`hidden_warnings_notice`). pytest has no such line, because it forwards its stderr.
+- **The notice** of a failed run is the hint `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` A view of a passed run goes out only with a proof, so it has no notice.
 - **`View::write`** writes the notice to stderr BEFORE the body, so a harness that shows only the start of a large output still shows it.
 - **`View::is_smaller_than`** compares the whole view with the text of the tool: the notice, the summary and the failure context count together. If the view is not smaller, only the text of the tool shows, one time, without a notice and without an added line end.
 
-Two cases have no failure context:
-
-- Skim serves the own text of the tool.
-- Skim added the JSON flag and `TestResult::replaces_reports` is true: the summary holds each text of the reports.
+A run that passed, and a run with the own text of the tool, have no failure context.
 
 The size comparison has these exceptions:
 
 - **Piped text** has no plain command. In `run_test_runner` only the summary counts there. go and pytest do not compare it.
-- **JSON that skim asked for** (jest, playwright, cypress) is not what the plain command prints. So its size does not count: a summary that KB-INV-10 allows always shows.
 - **pytest** compares only a failed run. Skim adds only `--tb=short`. Do not add `-q`: the child then prints less than the typed command, and that shorter text becomes the raw size in `skim stats`. The recorded size of a failed run is a little low, because its tracebacks are short.
 - **go** compares a run that passed only if skim has its events (`-json`), and not if the summary counts a skipped test and has no coverage lines. Plain `go test` does not name that test.
 
@@ -530,15 +569,9 @@ vitest, jest, playwright and cypress can print more than one JSON report, for ex
 - `complete`: the parser read all, and each counted failure has an entry (`has_each_failure`).
 - `replaces_reports`: `complete`, and each failure has a text. Playwright and Cypress clear it if a report holds a text that the summary does not show. For Playwright, a flaky test, a failed test without an error and printed text also make the summary not complete.
 
-**The report file of vitest (`cmd/test/report_file.rs`).** The JSON report of vitest has no difference of a `toEqual`, no error of a `beforeAll` in a `describe` and no error outside a test. vitest 5 also writes it to a file and prints only the path. So skim adds `--reporter=<text reporter> --reporter=json --outputFile=<file>`, with the file in a private temporary folder (mode 0700). It reads the file after the run and removes the folder (`TestRunnerConfig::report_to_file`). It adds no flag if the user gives a reporter or an output file (`chooses_a_report`). The report gives the counts of a run that passed, and the net-savings guard compares them with the text of vitest. Its result is never complete, so a failed run shows the text of vitest, with no hint and no failure context. The line about the file of skim never shows. Do not use `--outputFile.json=<file>`: one path in `outputFile` of the config wins over it, and vitest 4 and 5 then write the JSON to that path, for example `junit.xml`. A config with `reporters: [['json', { outputFile }]]` wins over the plain flag too: skim gets no report, and the text of vitest shows.
+**vitest and jest get no added argument** (`cmd/test/vitest.rs`). A JSON report of these tools does not hold what a test printed, and a second run is not allowed: tests run code. So skim reads the text of the typed command. A passed run is short only with `passed_text`: each line is the header, a passed or not-run line, a count line or a time line. In jest, a line of a `describe` group counts only before a deeper test line. A `console.` line or another line gives the text of the tool. A JSON report that the user asked for or piped keeps its parser.
 
-**The text reporter of vitest (`text_reporter` in `cmd/test/vitest_reporter.rs`).** If skim adds only the `json` reporter, vitest prints no text of its own. So skim also names the reporter that plain vitest chooses: `agent` in an AI agent, else `default`. `agent` prints the failed tests, each error and the totals, but not what a passed test printed. Skim uses `agent` only if all these conditions are true:
-
-- `in_agent`: the environment shows an agent. `AGENT_VARIABLES` and this function are the rule of `std-env` 4.3, the library that vitest 4.1 and 5 use. Keep them equal to that rule.
-- `has_agent_reporter`: the version is 4.1 to 5.x and no prerelease. An older vitest stops with an error if it gets `agent`. `installed_version` reads the `package.json` of the copy that starts (`node_package_file` in `runner.rs`), and starts no process. An unknown version gives `default`.
-- `config_can_choose` is false: the arguments have no `--root`, `-r`, `--config` or `-c`, and the config file has no text `reporters` or `mergeConfig`. An unreadable config gives `default`. A config that imports its reporters without one of these words still gets `agent`.
-
-A test of this rule must set or remove the variables of an agent, because the test can run in an agent.
+`playwright` and `cypress` get no reporter argument for the same reason. Their short view comes from a JSON report that the user asked for or piped.
 
 The exit code comes from `ExitSource::code` (KB-INV-12). If a runner passes and skim cannot read its report, skim prints the text and exits 0. For a failed child, `raw_output` is stdout only (`text_to_parse`), and its stderr follows on stderr.
 
@@ -574,7 +607,6 @@ Always use these functions — never construct elision notices inline. `elision_
 | table / query result rows  | `"rows"`          |
 | file body / release notes  | `"body lines"`    |
 | release / workflow assets  | `"assets"`        |
-| object keys (JSON/curl)    | `"object keys"`   |
 | generic line output        | `"lines"`         |
 
 ## `CommandRunner` and `ChildGuard` — Execution Layer
@@ -610,8 +642,6 @@ The rewrite of `npx tsc`, `npx eslint`, `npx prettier`, `npx biome` and `npx oxl
 **Hook side.** `hook.rs` builds the check once per hook call with `local_bin_probe(&json)` and passes it to `hook_rewrite`. The check uses `hook_cwd` (the `cwd` field when it is an absolute path that resolves, else the hook process folder; a relative or non-string `cwd` gives `None` and no rewrite) and `local_node_bin`, and it reads the folder only when it is asked. `hook_rewrite` filters the single-command result with it, and passes it to `compound.rs::try_rewrite_compound_with`. There, `npx_tool` is kept for the first segment only, and only when the check says yes. An `npx` segment in any later position, or a first one without its bin, stays as typed. Every other segment still rewrites, so a masking segment keeps its rewrite. When nothing else rewrites, the hook sends no response and writes nothing to stderr, so the command runs as typed. `try_rewrite_compound` (the `skim rewrite` command and `discover`) asks no question and treats the check as always yes. The source of a bare `| cat` pipe is the first segment, so it keeps the requirement.
 
 **`SKIM_PASSTHROUGH=1` and the streaming sink.** On the `run_tool` path the escape hatch streams through `stream_passthrough_raw`, which also goes through `Launch::resolve`, so an npx run still starts the project-local tool. The build `run_parsed_command` has no bypass of its own.
-
-**`RawFallback::resolve` is the one start that skips `Launch`.** It starts the bare program (`self.program`). That is safe only while the `NpxTool` tools use `run_tool` or the build `run_parsed_command`. Only `gh` uses `run_tool_rerunnable` today. Check this again before you move an npx tool onto a rerunnable path.
 
 Tests: `crates/rskim/tests/cli_npx_local_bin.rs` runs the built binary with a stub `npx` on a private `PATH` (handler argv, exit 127, raw npm failure, and the hook probe table for every `NPX_LOCAL_BIN_RULES` rule). Unit tests sit next to `take_via_npx`, `local_node_bin`, `Launch::plan`, `local_bin_probe`, `hook_rewrite` and the compound first-segment rule.
 
@@ -662,12 +692,13 @@ The before-run hook leaves `python3 -m pytest`, `python -m pytest`, `python3 -m 
 The after-run hook can supply a view of their output.
 The before-run hook also leaves all `cargo fmt` commands as typed.
 
+**No rule for a command without a view.** The parsers of `cypress run` (text), `dprint`, `gofmt`, `pip check` and `pip list` without `--outdated` never prove a view, so a rewrite only adds words. If a wrapper needs the flags of such a tool, the row stays with `AFTER_RUN_ONLY` (`gofmt`, `cypress run`, `git fetch`): `skip_flags_for_tool` and `require_flags_for_tool` read the same table.
+
 **`WRAPPER_REINJECTS` allowlist** — only the `python -m` rows, which give an after-run view. Each other rule keeps its flags in `rewrite_to`, because a formatter handler adds no mode flag.
 
 **Affected rules corrected**:
 - `ls -la` → `rewrite_to: ["skim", "ls", "-la"]`
 - `ls -R` → `rewrite_to: ["skim", "ls", "-R"]`
-- `gofmt -d` → `rewrite_to: ["skim", "gofmt", "-d"]`
 - `ruff format --check` → `rewrite_to: ["skim", "ruff", "format", "--check"]`
 - `ruff format` → `rewrite_to: ["skim", "ruff", "format"]`
 
@@ -755,7 +786,7 @@ A fourth rewrite-engine-only bail, added independently of PR #340's Fix A–F (l
 
 The `rendered` field is pre-computed in `BuildResult::new()`. On success it renders as `OK warnings: N errors: 0`; on failure it appends each `error_messages` entry indented with a space. Error messages are only printed on failure — clippy warning code summaries are appended to `error_messages` but silently carried on a successful clippy run.
 
-`BuildResult::render` is a private `fn` in `canonical.rs`. The other canonical types (`LintResult`, `DbResult`, `GitResult`, `PkgResult`) follow the same pattern. As of #214, `DbResult::render` was decomposed into 5 private helper functions — the decomposition pattern is the standard for any canonical type whose render logic grows beyond a single screen.
+`BuildResult::render` is a private `fn` in `canonical.rs`. The other canonical types (`LintResult`, `DbResult`, `GitResult`, `PkgResult`) follow the same pattern. `DbResult::render` writes the names and the rows with TABs, then the row count.
 
 ## Regex Compilation
 
@@ -774,10 +805,9 @@ All build parser tests (and tests across the `cmd` subtree) use the shared helpe
 
 The module was renamed from `test_support` to `test_utils` in PR #126. All ~75 references across `crates/rskim/` were updated. Legacy `test_support` imports will not compile.
 
-The four helpers available:
+The three helpers available:
 - `make_output(stdout: &str) -> CommandOutput` — success case: stderr empty, exit_code Some(0), duration ZERO
 - `make_output_full(stdout, stderr, exit_code: Option<i32>) -> CommandOutput` — full control for non-zero exits, stderr content, signal-kill (None exit code)
-- `make_output_stderr(stderr: &str) -> CommandOutput` — all output on stderr, exit_code Some(0); for tools that default to stderr (wget, curl)
 - `load_fixture(subdir: &str, name: &str) -> String` — loads from `tests/fixtures/cmd/{subdir}/{name}`; both `subdir` and `name` must be single path components validated by a `Component::Normal` check (rejects `/`, `\`, `..`, absolute paths, and drive-relative paths); panics with a clear message if the file cannot be read
 
 The `load_fixture` traversal guard uses `std::path::Path::new(s).components()` and asserts that the path parses to exactly one `Component::Normal(_)` component. This is more robust than character exclusion — it rejects OS-level traversal sequences that don't contain `/` or `\` directly (e.g., Windows drive-relative paths).
@@ -921,9 +951,9 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 - `crates/rskim/src/output/canonical.rs` — `ReportsFailure` (`reports_failure`, `reads_as_failed_run`, `is_complete`, `complete_if`); `BuildResult` (pre-rendered output); `TestResult` (with `context: Option<String>` safety net, `with_context` constructor and `replaces_reports`)
 - `crates/rskim/src/cmd/mod.rs` — coordination point: declares all submodules, re-exports public API; inline helpers: `user_has_flag`, `inject_flag_before_separator`, `extract_show_stats`, `extract_json_flag`, `extract_output_format`, `should_read_stdin` (stdin-eligible when empty args OR `args == ["run"]`, and stdin is no terminal and no silent socket), passthrough checks, resolvers
 - `crates/rskim/src/cmd/stdin_wait.rs` — the 300 ms window: `StdinRead`, `is_silent_socket`, `child_stdin`
-- `crates/rskim/src/output/warnings.rs` — `hidden_warnings`, `hidden_warnings_marker`
+- `crates/rskim/src/output/kept_lines.rs` — `lines_of_view`, `UNKNOWN_LINES_LIMIT`, `ViewOfStderr`
 - `crates/rskim/src/cmd/dispatch.rs` — `dispatch()`, `run_raw_passthrough()`, `run_inherited_passthrough()`, per-tool dispatcher helpers, `strip_session_id_flag` (#350 defense-in-depth for stray `--session-id`), `run_cargo_tests` (shared tail for test/nextest arms with explicit `is_nextest` threading); `dispatch_explicit` and `take_via_npx` (the only reader of `--via-npx`); `run_inherited_passthrough` starts through `Launch`
-- `crates/rskim/src/cmd/execution.rs` — `OutputFormat`, `RunContext`, `ParsedCommandConfig<'_>` (with `expected_exit_codes`, `forward_stderr`, `skip_net_savings_guard`), `ToolRunConfig<'_>`, `run_tool<T>`, `run_parsed_command_with_mode`, `run_parsed_command_with_exit` (#317), `ExitDisposition`, `classify_exit`, `BENIGN_EXIT1_PROGRAMS`, `should_emit_compressed_hint`, `emit_compressed_hint`, `SavingsDecision` (#350), `savings_decision` (#350), `emit_raw_passthrough` (#350), `longest_nonwhitespace_run` (#350), `format_analytics_label`, `combine_output`, `obtain_output`, `render_output<T>`, `record_and_report`, `passthrough_raw`; `obtain_output` returns `ControlFlow<ExitCode, (CommandOutput, ExitSource)>`; `ExitSource`, `exit_code_from_status`, `raw_unless_failure_is_shown`, `own_failure_text`, `parser_input`, `emit_signal_notice_if_due`, `emit_hidden_warnings_if_due`; `RawFallback::resolve` (bare program, no `Launch`); `stream_passthrough_raw`
+- `crates/rskim/src/cmd/execution.rs` — `OutputFormat`, `RunContext`, `ParsedCommandConfig<'_>` (with `expected_exit_codes`, `forward_stderr`, `skip_net_savings_guard`), `ToolRunConfig<'_>`, `run_tool<T>`, `run_parsed_command_with_mode`, `run_parsed_command_with_exit` (#317), `ExitDisposition`, `classify_exit`, `BENIGN_EXIT1_PROGRAMS`, `should_emit_compressed_hint`, `emit_compressed_hint`, `SavingsDecision` (#350), `savings_decision` (#350), `emit_raw_passthrough` (#350), `longest_nonwhitespace_run` (#350), `format_analytics_label`, `combine_output`, `obtain_output`, `render_output<T>`, `record_and_report`, `passthrough_raw`; `obtain_output` returns `ControlFlow<ExitCode, (CommandOutput, ExitSource)>`; `ExitSource`, `exit_code_from_status`, `raw_unless_view_is_proven`, `own_failure_text`, `parser_input`, `emit_signal_notice_if_due`; `stream_passthrough_raw`
 - `crates/rskim/src/cmd/security.rs` — `sanitize_for_display`, `scrub_db_args`, `scrub_infra_args`
 - `crates/rskim/src/cmd/registry.rs` — `KNOWN_SUBCOMMANDS` (sorted, binary-searchable via `binary_search`), `is_known_subcommand`, `is_meta_subcommand`, `wrapper_targets`
 - `crates/rskim/src/cmd/test_utils.rs` — standalone test helper module (compiled under `#[cfg(test)]` gate): `make_output`, `make_output_full`, `make_output_stderr`, `load_fixture` (with `Component::Normal` traversal guard); import as `crate::cmd::test_utils`; renamed from `test_support` in PR #126
@@ -936,7 +966,6 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 - `crates/rskim/src/cmd/rewrite/hook.rs` — `run_hook_mode`, `parse_agent_flag`, `audit_hook`; `inject_session_id_into_parts` removed (#350); session attribution via `write_session_id` sidecar only; `hook_cwd`, `local_bin_probe` and `hook_rewrite` (the npx probe, applied to the rewrite before the auto-mode withhold arm in the response `match`)
 - `crates/rskim/src/cmd/test/cargo.rs` — `run(args, is_nextest, show_stats, rec)` for `skim cargo test` and `skim cargo nextest run`; `build_cargo_args(args, is_nextest)` and `cargo_expected_exit_codes(is_nextest)` as pure extracted helpers (#367); `parse_failure_details` state machine for stable-toolchain `---- name stdout/stderr ----` blocks (#317)
 - `crates/rskim/src/cmd/test/shared.rs` — `run_test_runner`, `scrape_failures`, `failure_context_body` (#317), `View`, `context_shows_the_rest`, `json_reports`, `result_of_reports`, `piped_text_failed`, `text_to_parse`, `try_read_stdin`, `run_passthrough`, `TestKind`, `ArgPreparation`, `TestRunnerConfig`; net-savings guard applied in `run_test_runner` (#350)
-- `crates/rskim/src/cmd/test/vitest_reporter.rs` — `text_reporter` (the reporter that plain vitest chooses), `AGENT_VARIABLES`
 - `crates/rskim/tests/fixtures/cmd/build/` — fixture files: `cargo_build_fail.json`, `cargo_build_ok.json`, `clippy_fail.json`, `clippy_warnings.json`, `make_errors.txt`, `make_nothing.txt`, `make_recursive.txt`, `make_success.txt`, `make_warnings_only.txt`, `tsc_errors.txt`
 - `crates/rskim/tests/fixtures/cmd/test/` — fixture files: `cargo_pass.json`, `cargo_fail.json`, `cargo_panic_char_boundary.txt` (regression for Addendum 2 char-boundary panic)
 

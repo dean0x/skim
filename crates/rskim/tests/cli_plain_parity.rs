@@ -215,10 +215,9 @@ fn libtest(passed: usize, failed: usize) -> String {
     text
 }
 
-/// The stderr of a failed run shows, so no warning is hidden there.
+/// The stderr of a run shows next to its view if it holds more than steps of cargo.
 #[test]
-fn cargo_test_names_the_hidden_compiler_warnings() {
-    let notice = "[skim] cargo: 2 warnings not shown \u{2014} SKIM_PASSTHROUGH=1 for full output";
+fn cargo_test_shows_the_compiler_warnings_one_time() {
     let warnings = read("cargo_warnings.stderr");
     for (failed, code) in [(0, 0), (1, 101)] {
         let tools = Tools::new();
@@ -229,9 +228,8 @@ fn cargo_test_names_the_hidden_compiler_warnings() {
 
         assert_eq!(run.code, Some(code));
         assert!(run.stdout.starts_with("pass: 20"), "{}", run.stdout);
-        let shown = [notice, warnings.trim()].map(|text| run.stderr.matches(text).count());
-        let expected = if code == 0 { [1, 0] } else { [0, 1] };
-        assert_eq!(shown, expected, "exit {code}: {}", run.stderr);
+        let shown = run.stderr.matches(warnings.trim()).count();
+        assert_eq!(shown, 1, "exit {code}: {}", run.stderr);
         assert_not_longer(&run, &tools.plain(&["cargo", "test"]));
     }
 }
@@ -240,7 +238,8 @@ fn cargo_test_names_the_hidden_compiler_warnings() {
 fn cargo_test_without_warnings_prints_no_notice() {
     let tools = Tools::new();
     let out = libtest(20, 0);
-    let progress = "   Compiling demo v0.1.0 (/tmp/demo)\n    Finished `test` profile in 0.10s\n";
+    let progress = "   Compiling demo v0.1.0 (/tmp/demo)\n    \
+                    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s\n";
     tools.stub("cargo", CARGO_JSON, (&out, progress), (&out, progress), 0);
 
     let run = tools.skim(&["cargo", "test"]);
@@ -330,27 +329,22 @@ fn passthrough_reaches_the_build_tools_without_a_terminal() {
 }
 
 #[test]
-fn build_notice_names_the_way_that_works() {
+fn a_passed_build_with_warnings_shows_the_text_of_cargo() {
     let tools = Tools::new();
     let (json, plain) = (read("cargo_warnings.json"), read("cargo_warnings.stderr"));
     tools.stub("cargo", CARGO_JSON, (&json, ""), ("", &plain), 0);
 
     let run = tools.skim(&["cargo", "check"]);
 
-    assert!(run.stdout.contains("warnings: 2"), "{}", run.stdout);
-    assert!(
-        run.stderr.contains("2 diagnostics summarised")
-            && run.stderr.contains("SKIM_PASSTHROUGH=1 for full output"),
-        "{}",
-        run.stderr
-    );
-    assert!(!run.stderr.contains("directly"), "{}", run.stderr);
-    assert_not_longer(&run, &tools.plain(&["cargo", "check"]));
+    assert_eq!(run.stdout, "");
+    let helps = "help: if this is intentional";
+    assert!(run.stderr.contains(helps), "{}", run.stderr);
+    assert!(plain.contains(helps));
 }
 
 /// A warning of cargo itself is on stderr, and no summary has it.
 #[test]
-fn a_good_cargo_build_counts_the_warnings_of_cargo_that_it_hides() {
+fn a_good_cargo_build_keeps_the_warnings_of_cargo() {
     let tools = Tools::new();
     let finished = "{\"reason\":\"build-finished\",\"success\":true}\n";
     let progress = "   Compiling demo v0.1.0 (/tmp/demo)\n".repeat(20);
@@ -359,8 +353,11 @@ fn a_good_cargo_build_counts_the_warnings_of_cargo_that_it_hides() {
 
     let run = tools.skim(&["cargo", "build"]);
 
-    assert_eq!(run.stdout, "OK warnings: 0 errors: 0\n");
-    assert_eq!(run.stderr, not_shown("cargo", "1 warning"));
+    assert_eq!(
+        run.stdout,
+        "OK warnings: 0 errors: 0\n warning: unused manifest key: package.nme\n"
+    );
+    assert_eq!(run.stderr, "");
 }
 
 /// With `--all-targets`, cargo gives the JSON of a message for the library and for its
@@ -383,15 +380,14 @@ fn cargo_shows_a_message_of_two_targets_once() {
     let run = tools.skim(&argv);
     assert_eq!((run.stdout.as_str(), run.stderr), ("", plain));
 
-    // The summary is shorter.
+    // A warning has no short view.
     let tools = Tools::new();
     let (json, plain) = (read("cargo_warnings.json"), read("cargo_warnings.stderr"));
     tools.stub("cargo", CARGO_JSON, (&twice(&json), ""), ("", &plain), 0);
     let run = tools.skim(&argv);
-    assert!(run.stdout.contains("warnings: 2 "), "{}", run.stdout);
-    assert_eq!(run.stdout.matches("left_over").count(), 1, "{}", run.stdout);
-    assert!(run.stderr.contains(" 2 diagnostics "), "{}", run.stderr);
-    assert_not_longer(&run, &tools.plain(&argv));
+    assert_eq!(run.stdout, "");
+    let once = run.stderr.matches("let left_over = 1;").count();
+    assert_eq!((once, plain.matches("let left_over = 1;").count()), (1, 1));
 }
 
 /// Run skim, and check that the recorded run saved nothing: the reader got the text of
@@ -472,10 +468,10 @@ fn a_build_tool_gets_the_piped_text() {
     }
 }
 
-/// The summary of a good make run has only the count of the warnings. The stderr of a
-/// failed run shows next to its summary or its text, so no warning is hidden there.
+/// The view of a good make run holds each warning. The stderr of a failed run shows next
+/// to its summary or its text. So each warning shows one time, and no line counts it.
 #[test]
-fn a_build_tool_counts_only_the_warnings_that_it_hides() {
+fn a_build_tool_shows_each_warning_one_time() {
     let steps = "cc -O2 -c src/a.c -o build/a.o\n".repeat(20);
     let errors: String = (1..=40)
         .map(|line| format!("src/a.ts({line},5): error TS2304: Cannot find name 'user'.\n"))
@@ -483,7 +479,7 @@ fn a_build_tool_counts_only_the_warnings_that_it_hides() {
     let warnings = "src/a.c:3:1: warning: unused variable 'x' [-Wunused-variable]\n\
                     Makefile:5: warning: overriding commands for target 'clean'\n";
     for (tool, out, code, start) in [
-        ("make", &steps, 0, "OK warnings: 1 errors: 0\n"),
+        ("make", &steps, 0, "OK warnings: 2 errors: 0\n"),
         ("make", &steps, 2, "cc -O2"),
         ("tsc", &errors, 2, "FAILED warnings: 0 errors: 40\n"),
     ] {
@@ -494,11 +490,11 @@ fn a_build_tool_counts_only_the_warnings_that_it_hides() {
 
         assert_eq!(run.code, Some(code));
         assert!(run.stdout.starts_with(start), "{}", run.stdout);
-        let hidden = usize::from(code == 0);
-        let line = not_shown(tool, "2 warnings");
-        assert_eq!(run.stderr.matches(&line).count(), hidden, "{}", run.stderr);
-        assert_eq!(run.stderr.matches("not shown").count(), hidden);
-        assert_eq!(run.stderr.matches(warnings).count(), 1 - hidden);
+        for warning in warnings.lines() {
+            let shown = [&run.stdout, &run.stderr].map(|text| text.matches(warning).count());
+            assert_eq!(shown[0] + shown[1], 1, "{}{}", run.stdout, run.stderr);
+        }
+        assert!(!run.stderr.contains("not shown"), "{}", run.stderr);
         assert_not_longer(&run, &tools.plain(&[tool]));
     }
 }
@@ -619,19 +615,18 @@ fn go_test_of_the_current_folder_shows_the_coverage() {
 const VITEST_FAIL: &str = include_str!("fixtures/cmd/test/vitest_fail.json");
 
 #[test]
-fn a_failed_jest_run_shows_no_json_report() {
+fn a_piped_jest_report_shows_the_summary() {
     let tools = Tools::new();
-    let noise = "stderr | a.test.js\nconsole noise of a failing test\n";
-    tools.stub("jest", "--json", (VITEST_FAIL, noise), ("", ""), 1);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, VITEST_FAIL).unwrap();
 
-    let run = tools.skim(&["jest", "run"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["jest"], &[], report);
 
     assert_eq!(run.code, Some(1));
-    assert_eq!(
-        run.stdout,
-        "pass: 1 fail: 1 skip: 1\n FAIL: math > divides\n  Expected 0, received Infinity\n"
-    );
-    assert!(run.stderr.ends_with(noise), "{}", run.stderr);
+    let summary =
+        "pass: 1 fail: 1 skip: 1\n FAIL: math > divides\n  Expected 0, received Infinity\n";
+    assert!(run.stdout.starts_with(summary), "{}", run.stdout);
 }
 
 /// Skim adds nothing to a failed vitest run: no summary, no report and no line
@@ -683,12 +678,14 @@ fn a_json_report_that_the_caller_asked_for_stays() {
 }
 
 #[test]
-fn a_json_report_next_to_an_unknown_line_stays() {
+fn a_piped_report_next_to_an_unknown_line_stays() {
     let tools = Tools::new();
     let out = format!("the database is not there\n{VITEST_FAIL}");
-    tools.stub("jest", "--json", (&out, ""), ("", ""), 1);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, &out).unwrap();
 
-    let run = tools.skim(&["jest", "run"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["jest"], &[], report);
 
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.contains("FAIL: math"), "{}", run.stdout);
@@ -703,19 +700,20 @@ fn a_jest_file_that_does_not_load_keeps_its_error() {
         {\"status\":\"passed\",\"fullName\":\"ok\",\"failureMessages\":[]}]},\
         {\"name\":\"/w/a.test.js\",\"status\":\"failed\",\"message\":\"Failed to load url ./nope.js\",\
         \"assertionResults\":[]}]}";
-    tools.stub("jest", "--json", (json, ""), ("", ""), 1);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, json).unwrap();
 
-    let run = tools.skim(&["jest", "run"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["jest"], &[], report);
 
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.starts_with("pass: 1 fail: 1"), "{}", run.stdout);
     assert!(run.stdout.contains("FAIL: /w/a.test.js"), "{}", run.stdout);
     assert!(run.stdout.contains("Failed to load url ./nope.js"));
-    assert!(!run.stdout.contains("testResults"), "{}", run.stdout);
 }
 
 #[test]
-fn a_failed_playwright_run_shows_the_errors_outside_the_tests() {
+fn a_piped_playwright_report_shows_the_errors_outside_the_tests() {
     let tools = Tools::new();
     let json = r#"{
   "suites": [{"title": "a.spec.ts", "specs": [
@@ -725,15 +723,16 @@ fn a_failed_playwright_run_shows_the_errors_outside_the_tests() {
   "stats": {"expected": 0, "unexpected": 1, "flaky": 0, "skipped": 0, "duration": 12.0}
 }
 "#;
-    tools.stub("playwright", "--reporter=json", (json, ""), ("", ""), 1);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, json).unwrap();
 
-    let run = tools.skim(&["playwright", "test"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["playwright", "test"], &[], report);
 
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.contains("FAIL: logs in"), "{}", run.stdout);
     assert!(run.stdout.contains("expected 1 to be 2"));
     assert!(run.stdout.contains("SyntaxError: b.spec.ts"));
-    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
 }
 
 #[test]
@@ -748,11 +747,13 @@ fn cypress_counts_and_shows_the_failures_of_each_spec() {
         )
     };
     let json = format!("{}{}", spec("login", 2), spec("cart", 3));
-    tools.stub("cypress", "json", (&json, ""), ("", ""), 2);
+    let path = tools.0.path().join("report.json");
+    std::fs::write(&path, &json).unwrap();
 
-    let run = tools.skim(&["cypress", "run"]);
+    let report = std::fs::File::open(path).unwrap();
+    let run = tools.skim_with_stdin(&["cypress", "run"], &[], report);
 
-    assert_eq!(run.code, Some(2));
+    assert_eq!(run.code, Some(1));
     assert!(run.stdout.starts_with("pass: 5 fail: 4"), "{}", run.stdout);
     for text in [
         "login broke",
@@ -762,7 +763,6 @@ fn cypress_counts_and_shows_the_failures_of_each_spec() {
     ] {
         assert!(run.stdout.contains(text), "{text}: {}", run.stdout);
     }
-    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
 }
 
 // ============================================================================
@@ -804,7 +804,7 @@ fn a_failed_linter_without_an_issue_prints_no_json() {
 }
 
 #[test]
-fn a_linter_names_the_hidden_warnings_of_its_stderr() {
+fn a_linter_shows_the_warnings_of_its_stderr() {
     let tools = Tools::new();
     let warning = "warning: `one-blank-line-before-class` (D203) and `no-blank-line-before-class` are incompatible.\n";
     tools.stub(
@@ -818,21 +818,13 @@ fn a_linter_names_the_hidden_warnings_of_its_stderr() {
     let run = tools.skim(&["ruff", "check", "."]);
 
     assert_eq!(run.stdout, "ruff OK 0 issues\n");
-    assert_eq!(
-        run.stderr,
-        "[skim] ruff: 1 warning not shown \u{2014} SKIM_PASSTHROUGH=1 for full output\n"
-    );
+    assert_eq!(run.stderr, warning);
     assert_not_longer(&run, &tools.plain(&["ruff", "check", "."]));
 }
 
 // ============================================================================
 // Runs that pass: exact stdout, stderr and exit code
 // ============================================================================
-
-/// The one line about warnings that the view does not show.
-fn not_shown(tool: &str, warnings: &str) -> String {
-    format!("[skim] {tool}: {warnings} not shown \u{2014} SKIM_PASSTHROUGH=1 for full output\n")
-}
 
 /// Run `argv` over a stub that prints `tool` as (stdout, stderr) and exits with 0,
 /// and compare what skim shows with `expected`, also as (stdout, stderr).
@@ -923,10 +915,10 @@ fn a_silent_linter_run_shows_the_stderr_of_the_tool_as_it_is() {
             assert_eq!(outcome(&run), ("", error, 0), "{argv:?}");
         }
 
-        // A program that reads the JSON view gets the data and at most a count.
+        // A program that reads the JSON view gets the data, and the stderr apart from it.
         let json = tools.skim(&[argv[0], argv[1], "--json"]);
         assert!(json.stdout.contains(r#""errors":0"#), "{}", json.stdout);
-        assert!(!json.stderr.contains(error), "{}", json.stderr);
+        assert!(json.stderr.ends_with(error), "{}", json.stderr);
     }
 }
 
@@ -1193,43 +1185,21 @@ fn a_short_failed_test_run_shows_the_text_of_the_tool_once() {
     }
 }
 
-/// Only skim asked for the JSON report. It does not show, also if it is so short that the
-/// summary with its hint is longer.
+/// vitest gets no added argument, so its text shows.
 #[test]
-fn a_short_json_report_that_only_skim_asked_for_does_not_show() {
-    let jest =
+fn a_short_failed_vitest_run_shows_its_text() {
+    let report =
         r#"{"numFailedTests":0,"testResults":[{"name":"t","status":"failed","message":"no"}]}"#;
-    let playwright = r#"{"stats":{"unexpected":1},"suites":[{"specs":[{"title":"t","ok":false,"tests":[{"results":[{"status":"failed","error":{"message":"no"}}]}]}]}]}"#;
-    let cypress =
-        r#"{"stats":{"failures":1},"failures":[{"fullTitle":"t","err":{"message":"no"}}]}"#;
-    for (argv, json) in [
-        (["jest", "a.test.js"], jest),
-        (["playwright", "test"], playwright),
-        (["cypress", "run"], cypress),
-    ] {
-        let tools = Tools::new();
-        tools.stub(argv[0], "*json", (json, ""), ("", ""), 1);
-
-        let run = tools.skim(&argv);
-
-        let (code, all) = (run.code, run.all());
-        assert_eq!(code, Some(1), "{argv:?}: {all}");
-        assert!(run.stdout.starts_with("pass: 0 fail: 1"), "{argv:?}: {all}");
-        assert!(run.stdout.contains("FAIL: t\n"), "{argv:?}: {all}");
-        assert!(run.stdout.trim_end().ends_with("no"), "{argv:?}: {all}");
-        assert!(!all.contains('{'), "{argv:?}: {all}");
-    }
-
     let tools = Tools::new();
     let text = " FAIL  a.test.js > t\nno\n";
-    common::make_vitest_stub(tools.0.path(), text, "", jest, 1);
+    common::make_vitest_stub(tools.0.path(), text, "", report, 1);
     let run = tools.skim(&["vitest", "run"]);
     assert_eq!(outcome(&run), (text, "", 1));
 }
 
-/// A test can write a warning on the stderr of vitest.
+/// A test can write a warning on the stderr of vitest. The view holds it.
 #[test]
-fn a_vitest_run_that_passes_counts_the_warnings_that_it_hides() {
+fn a_vitest_run_that_passes_shows_a_warning_of_its_stderr() {
     let tools = Tools::new();
     let (out, _, report) = common::vitest_run("pass");
     let warning = "\u{1b}[33mwarning\u{1b}[39m: a timer is open\n";
@@ -1238,15 +1208,19 @@ fn a_vitest_run_that_passes_counts_the_warnings_that_it_hides() {
     let run = tools.skim(&["vitest", "run"]);
 
     assert_eq!(run.code, Some(0));
-    assert_eq!(run.stdout, "pass: 1 fail: 0 skip: 1\n");
-    assert_eq!(run.stderr, not_shown("vitest", "1 warning"));
+    assert_eq!(
+        run.stdout,
+        "pass: 1 fail: 0 skip: 1\nwarning: a timer is open\n"
+    );
+    assert_eq!(run.stderr, "");
 }
 
+/// The stderr of each tool shows as it is, next to its view.
 #[test]
-fn a_run_that_passes_counts_the_warnings_that_it_hides() {
+fn a_run_that_passes_shows_the_warnings_of_its_stderr() {
     let npm = "\nadded 5 packages, removed 1 package, and audited 60 packages in 1s\n\n\
                12 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
-    for (argv, tool, view, notice) in [
+    for (argv, tool, view) in [
         (
             &["golangci-lint", "run", "--out-format", "json"][..],
             (
@@ -1255,7 +1229,6 @@ fn a_run_that_passes_counts_the_warnings_that_it_hides() {
                  level=info msg=\"[runner] level=warning hides nothing here\"\n",
             ),
             "golangci-lint OK 0 issues\n",
-            not_shown("golangci-lint", "1 warning"),
         ),
         // The form of Node, and its hint on the next line.
         (
@@ -1266,7 +1239,6 @@ fn a_run_that_passes_counts_the_warnings_that_it_hides() {
                  (Use `node --trace-warnings ...` to show where the warning was created)\n",
             ),
             "eslint OK 0 issues\n",
-            not_shown("eslint", "1 warning"),
         ),
         (
             &["npm", "install"],
@@ -1274,53 +1246,26 @@ fn a_run_that_passes_counts_the_warnings_that_it_hides() {
                 npm,
                 "npm warn deprecated glob@7.2.3: old\nnpm warn deprecated rimraf@3.0.2: old\n",
             ),
-            "npm install added: 5 removed: 1 changed: 0 warnings: 0\n",
-            not_shown("npm", "2 warnings"),
+            "npm install added: 5 removed: 1 changed: 0 warning lines: 2\n",
         ),
-        // The stderr of pytest shows as it is.
         (
             &["pytest"],
             ("5 passed in 0.10s\n", "warning: a plugin is old\n"),
             "pass: 5 fail: 0 skip: 0 100ms\n",
-            "warning: a plugin is old\n".to_string(),
         ),
     ] {
-        assert_shows(argv, tool, (view, &notice));
+        assert_shows(argv, tool, (view, tool.1));
     }
 }
 
-/// The parser reads these warnings from stderr, and the view shows each one by its
-/// place or by its text. Only a warning that has neither in the view is hidden.
+/// The findings are on stderr here, next to a warning about the run. A list by rule has
+/// no place for that warning, so the text of the tool shows.
 #[test]
-fn a_warning_that_the_view_shows_in_another_form_is_not_hidden() {
-    let swiftlint = "swiftlint 0 errors, 1 warnings\n line_length (1 warning):\n  a.swift:1\n";
+fn a_finding_and_a_warning_of_swiftlint_on_stderr_stay() {
     let issue = "a.swift:1:2: warning: Line is too long (line_length)\n";
-    let docker = "Sending build context to Docker daemon  2.048kB\n\
-                  Step 1/2 : FROM python:3.12\n ---> 5c6d7e8f9a0b\n\
-                  Step 2/2 : RUN pip install a\n ---> Running in 1a2b3c4d5e6f\n\
-                  Collecting a\nInstalling collected packages: a\nSuccessfully installed a-1.0\n\
-                  WARNING: Running pip as the 'root' user can break permissions\n\
-                  Successfully built 0123456789ab\nSuccessfully tagged demo:latest\n";
-    let docker_view = "docker build 2 steps (legacy)\n step 1: Step 1/2: FROM python:3.12\n \
-                       step 2: Step 2/2: RUN pip install a\n image: 0123456789ab\n \
-                       warning: Running pip as the 'root' user can break permissions\n";
     let mixed = format!("warning: rule 'x' is not known\n{issue}");
-    for (argv, stderr, view, notice) in [
-        (&["swiftlint"][..], issue, swiftlint, String::new()),
-        (
-            &["swiftlint"],
-            &mixed,
-            swiftlint,
-            not_shown("swiftlint", "1 warning"),
-        ),
-        (
-            &["docker", "build", "."],
-            docker,
-            docker_view,
-            String::new(),
-        ),
-    ] {
-        assert_shows(argv, ("", stderr), (view, &notice));
+    for stderr in [issue, &mixed] {
+        assert_shows(&["swiftlint"], ("", stderr), ("", stderr));
     }
 }
 
@@ -1683,18 +1628,6 @@ fn golangci_lint_2_gives_the_answer_of_the_typed_command() {
     assert_eq!((&view["raw"], json.code), (&issue.into(), Some(1)));
 
     skim_records_no_saving(&tools, &["golangci-lint", "run"]);
-}
-
-/// The second run of gh is the answer, so the text of its failure is what skim records.
-#[test]
-fn a_failed_second_run_of_gh_records_no_saving() {
-    let json = r#"{"number":93,"state":"OPEN","title":"Test","body":"","labels":[],"assignees":[],"comments":[]}"#;
-    let tools = logged("gh", "--json", (json, "", 0), ("a part\n", "HTTP 502\n", 1));
-
-    let run = skim_records_no_saving(&tools, &["gh", "issue", "view", "93"]);
-
-    assert_eq!(outcome(&run), ("a part\n", "HTTP 502\n", 1));
-    assert_eq!(starts(&tools).len(), 2);
 }
 
 /// The second run is the last one, whatever it prints.
@@ -2267,8 +2200,7 @@ fn a_biome_run_that_passes_shows_its_warnings_and_no_json() {
         r#""errors":0,"warnings":1,"infos":0"#,
         r#"{"severity":"warning","message":"The size of the file is 1.6 MiB, which exceeds the configured maximum of 1.0 MiB for this project.","category":"check","location":{"path":"src/a.ts","start":{"line":0,"column":0},"end":{"line":0,"column":0}},"advices":[]}"#,
     );
-    let shown = format!("{too_large}\n");
-    assert_shows(argv, (&too_large, note), (&shown, ""));
+    assert_shows(argv, (&too_large, note), (&too_large, ""));
 
     let deprecated = "biome.json:1:14 deserialize  DEPRECATED  \u{2501}\u{2501}\n\n  \
                       ! The property experimentalScannerIgnores is deprecated.\n  \n";
@@ -2278,14 +2210,14 @@ fn a_biome_run_that_passes_shows_its_warnings_and_no_json() {
             &report(r#""errors":0,"warnings":0,"infos":0"#, ""),
             &format!("{deprecated}\n{note}"),
         ),
-        ("biome OK 0 issues\n", &not_shown("biome", "1 warning")),
+        ("biome OK 0 issues\n", &format!("{deprecated}\n")),
     );
 }
 
-/// biome marks a warning with `!`, on each surface. The same line of another tool is
-/// not a warning.
+/// biome marks a warning with `!`. It shows on each surface, and so does the same line of
+/// another tool.
 #[test]
-fn only_biome_has_warnings_with_a_mark() {
+fn a_line_with_the_warning_mark_of_biome_shows() {
     let line = "  ! The property experimentalScannerIgnores is deprecated.\n";
     let clean = r#"{"summary":{"changed":0,"unchanged":1,"matches":0,"duration":1692792,"errors":0,"warnings":0,"infos":0,"skipped":0,"suggestedFixesSkipped":0,"diagnosticsNotPrinted":0,"scannerDuration":264500},"diagnostics":[],"command":"check"}"#;
     let on_path = Tools::new();
@@ -2302,7 +2234,7 @@ fn only_biome_has_warnings_with_a_mark() {
         in_project.skim(&["biome", "check", "--via-npx", "src"]),
     ] {
         assert_eq!(run.stdout, "biome OK 0 issues\n", "{}", run.stderr);
-        assert_eq!(run.stderr, not_shown("biome", "1 warning"));
+        assert_eq!(run.stderr, line);
         assert_eq!(run.code, Some(0));
     }
 
@@ -2310,7 +2242,7 @@ fn only_biome_has_warnings_with_a_mark() {
     assert_shows(
         &["eslint", "--format", "json", "."],
         (ESLINT_CLEAN, eslint),
-        ("eslint OK 0 issues\n", ""),
+        ("eslint OK 0 issues\n", eslint),
     );
 }
 
@@ -2453,10 +2385,7 @@ fn a_biome_run_that_writes_names_the_changed_files_and_the_skipped_fixes() {
     let answer = (biome.answer)(&[]);
     let report = answer.json.0.replace("\"changed\":0", "\"changed\":3");
     let tools = logged("biome", "*json*", (&report, "a reason\n", 1), ("", "", 1));
-    assert_eq!(
-        outcome(&tools.skim(&argv)),
-        (&*format!("{report}\n"), "a reason\n", 1)
-    );
+    assert_eq!(outcome(&tools.skim(&argv)), (&*report, "a reason\n", 1));
 }
 
 /// The caller asked for JSON, so the line of biome about it stays.

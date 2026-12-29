@@ -200,47 +200,24 @@ impl Rig {
 /// Output flags may change the representation, not the requested operation.
 fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
     match command {
-        ["aws", ..] | ["mypy", ..] => &[&["--output", "json"]],
+        ["mypy", ..] => &[&["--output", "json"]],
         ["biome", ..] => &[&["--reporter=json"]],
         ["cargo", "build" | "check" | "clippy", ..] => &[&["--message-format=json"]],
         ["cypress", ..] | ["swiftlint", ..] => &[&["--reporter", "json"]],
-        ["docker", "images" | "ps", ..] | ["eslint" | "rubocop", ..] => &[&["--format", "json"]],
+        ["eslint" | "rubocop", ..] => &[&["--format", "json"]],
         ["dotnet", "test", ..] => &[&["--logger", "trx"]],
         ["dprint", ..] => &[&["--list-different"]],
-        ["gh", "issue", "list", ..] => &[&["--json", "number,title,state,labels"]],
-        ["gh", "issue", "view", ..] => &[&[
-            "--json",
-            "number,title,state,body,labels,assignees,author,milestone,comments",
-        ]],
-        ["gh", "pr", "list", ..] => &[&["--json", "number,title,state,author"]],
-        ["gh", "pr", "view", ..] => &[&[
-            "--json",
-            "number,title,state,body,labels,assignees,author,headRefName,baseRefName,additions,deletions,changedFiles,comments,isDraft,mergeable,statusCheckRollup",
-        ]],
-        ["gh", "release", "view", ..] => &[&[
-            "--json",
-            "tagName,name,body,isDraft,isPrerelease,publishedAt,assets,author",
-        ]],
-        ["gh", "run", "list", ..] => &[&[
-            "--json",
-            "databaseId,displayTitle,status,conclusion,workflowName,headBranch,event,startedAt,updatedAt",
-        ]],
-        ["gh", "run", "view", ..] => &[&["--json", "name,status,conclusion,event,jobs,databaseId"]],
         ["git", "diff" | "show", ..] => &[&["--no-color"]],
-        ["git", "log", ..] => {
-            &[&["--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00%H%n%p%n%aN <%aE>%n%ad%n%B%x00"]]
-        }
-        ["git", "push", ..] => &[&["--porcelain"]],
+        ["git", "log", ..] => &[&[
+            "--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00%<(2,trunc)%N%x00%H%n%p%n%aN <%aE>%n%ad%n%B%x00",
+        ]],
         ["go", "test", ..] => &[&["-json"]],
         ["golangci-lint", ..] => &[&["--out-format", "json"]],
         ["jest", ..] => &[&["--json"]],
-        ["kubectl", "get", ..] => &[&["-o", "json"]],
         ["oxlint", ..] => &[&["--format=json"]],
         ["playwright", ..] => &[&["--reporter=json"]],
         ["pytest", ..] => &[&["--tb=short"]],
         ["ruff", ..] => &[&["--output-format", "json"]],
-        ["sqlite3", ..] => &[&["-header"], &["-separator", "|"]],
-        ["tree", ..] => &[&["--charset=ascii"]],
         _ => &[],
     }
 }
@@ -270,16 +247,17 @@ fn matches_with_flags(typed: &[&str], actual: &[&str]) -> bool {
 fn exact_call(typed: &[&str], calls: &[Vec<String>]) -> bool {
     let mut typed = typed.to_vec();
     typed[0] = typed[0].strip_prefix("./").unwrap_or(typed[0]);
-    let args = |index: usize| calls[index].iter().map(String::as_str).collect::<Vec<_>>();
-    if typed.starts_with(&["git", "status"]) && calls.len() == 2 {
-        let mut query = vec!["git", "status", "--porcelain=v2", "--branch"];
-        query.extend(&typed[2..]);
-        return args(0) == typed && args(1) == query;
-    }
-    if calls.len() != 1 {
+    // `git log` asks the config whether the typed command shows ref names.
+    let query = ["git", "config", "--get", "log.decorate"];
+    let runs: Vec<Vec<&str>> = calls
+        .iter()
+        .map(|call| call.iter().map(String::as_str).collect())
+        .filter(|call: &Vec<&str>| !(typed.starts_with(&["git", "log"]) && call[..] == query))
+        .collect();
+    let [actual] = runs.as_slice() else {
         return false;
-    }
-    let actual = args(0);
+    };
+    let actual = actual.clone();
     if let (["npx", tool, tail @ ..], ["npx", "--no-install", actual_tool, actual_tail @ ..]) =
         (typed.as_slice(), actual.as_slice())
     {
@@ -423,7 +401,8 @@ fn hook_requires_an_explicit_parsed_lint_subcommand() {
         (true, "biome format src"),
         (true, "biome ci src"),
         (true, "npx biome ci src"),
-        (true, "dprint check src"),
+        // skim has no view of the text of dprint.
+        (false, "dprint check src"),
     ] {
         let answer = rig.hook(&command.split_ascii_whitespace().collect::<Vec<_>>());
         if answer.is_some() != accept {
@@ -685,11 +664,6 @@ fn wrapper_skip_flags_preserve_tool_streams() {
             "HTTP request sent, awaiting response... 200 OK\nSaving to: 'sample'\n'sample' saved [10/10]\n",
         ),
         (
-            "docker",
-            &["build --push", "build --load", "build --debug"],
-            "Step 1/1 : FROM scratch\nSuccessfully built abc123\nSuccessfully tagged example:latest\n",
-        ),
-        (
             "terraform",
             &["apply -auto-approve", "apply -destroy"],
             "Apply complete! Resources: 1 added, 0 changed, 0 destroyed.\n",
@@ -865,7 +839,6 @@ const MUTATING_COMMANDS: &[&str] = &[
     "terraform apply",
     "terraform plan -out plan",
     "terraform plan -out=plan",
-    "docker build .",
     "wget example.invalid",
     "gh api route -X POST",
     "gh api route -XPOST",
@@ -1111,17 +1084,30 @@ fn hook_changes_a_formatter_only_with_a_typed_check_mode() {
     assert_hook_choice(
         &commands,
         &[
-            "gofmt -l .",
-            "gofmt -s -l .",
-            "gofmt -d a.go",
             "rustfmt --check a.rs",
             "prettier --check a.js",
             "black --check a.py",
             "ruff format --check a.py",
             "biome format a.js",
-            "dprint check",
         ],
     );
+}
+
+/// Skim gives the text of these tools as it is, so a change would only add words.
+#[test]
+fn hook_leaves_a_command_that_has_no_short_view() {
+    let commands = [
+        "gofmt -l .",
+        "gofmt -s -l .",
+        "gofmt -d a.go",
+        "dprint check",
+        "cypress run",
+        "pip check",
+        "pip list",
+        "pip list --user",
+    ]
+    .map(str::to_string);
+    assert_hook_choice(&commands, &["pip list --outdated"]);
 }
 
 #[test]
@@ -1157,8 +1143,6 @@ fn mutating_commands_have_no_before_run_change() {
         "black --check src",
         "eslint .",
         "aws s3 ls",
-        "gh api route",
-        "gh api route -XGET",
         "eslint --fix-dry-run src",
     ] {
         if rig.before_run(command).stdout.is_empty() {

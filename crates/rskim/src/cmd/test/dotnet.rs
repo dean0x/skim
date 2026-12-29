@@ -17,6 +17,7 @@ use regex::Regex;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::kept_lines::{Line, lines_of_view};
 
 use super::shared::{
     ArgPreparation, TestKind, TestRunnerConfig, has_each_failure, run_test_runner,
@@ -64,6 +65,12 @@ static RE_DOTNET_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
+/// A compiler warning, or a line that names a skipped test. A run that passed has no
+/// failure context that shows it.
+static RE_DOTNET_NEEDS_A_READER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m): warning [A-Z]+\d*: |\[SKIP\]\r?$|^\s*Skipped \S.*\[").expect("valid regex")
+});
+
 /// The start of a project: `Test run for /a/P1.dll (.NETCoreApp,Version=v8.0)`.
 static RE_DOTNET_PROJECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Test run for (.+) \(").expect("valid regex"));
@@ -105,7 +112,6 @@ pub(crate) fn run(
         install_hint: "Install .NET SDK from https://dotnet.microsoft.com/download",
         node_fallback: false,
         env_overrides: &[("DOTNET_CLI_UI_LANGUAGE", "en-US")],
-        report_to_file: None,
     };
 
     run_test_runner(
@@ -268,23 +274,63 @@ fn parse(raw: &str, trx: &[String]) -> ParseResult<TestResult> {
     let files = try_parse_trx(raw, trx).filter(has_a_test);
     let console =
         try_parse_regex(&cleaned, projects.saturating_sub(without_test)).filter(has_a_test);
+    let proven = |report: TestResult| {
+        // `TreatNoTestsAsError` fails a run for a project without a test.
+        let base = without_test == 0 && has_each_failure(&report.summary, &report.entries);
+        if report.summary.fail > 0 {
+            return report.complete_if(base && text_adds_no_cause(&cleaned));
+        }
+        let other = lines_of_view(cleaned.lines(), |line| {
+            match RE_DOTNET_NO_CAUSE.is_match(line) {
+                true => Line::Known,
+                false => Line::Unknown,
+            }
+        });
+        let complete = base && other.is_some() && !RE_DOTNET_NEEDS_A_READER.is_match(&cleaned);
+        report
+            .with_lines(&other.unwrap_or_default().join("\n"))
+            .complete_if(complete)
+    };
     match (files, console) {
         // Tier 1: TRX XML. The console lines, when present, must agree.
         (Some(files), Some(console)) if same_counts(&files.summary, &console.summary) => {
-            // `TreatNoTestsAsError` fails a run for a project without a test.
-            let complete = without_test == 0
-                && has_each_failure(&files.summary, &files.entries)
-                && text_adds_no_cause(&cleaned);
-            ParseResult::Full(files.complete_if(complete))
+            ParseResult::Full(proven(files))
         }
-        (Some(files), None) if trx.len() >= projects => ParseResult::Full(files),
+        (Some(files), None) if trx.len() >= projects => ParseResult::Full(proven(files)),
         // Tier 2: the summary lines on the console.
-        (_, Some(console)) => ParseResult::Degraded(
-            console,
-            vec!["dotnet: TRX parse failed, using regex".to_string()],
-        ),
+        (files, Some(console)) => {
+            let is_whole = files.is_none() && console_proves_a_pass(&cleaned, projects);
+            ParseResult::Degraded(
+                if is_whole { proven(console) } else { console },
+                vec!["dotnet: TRX parse failed, using regex".to_string()],
+            )
+        }
         _ => own_text(),
     }
+}
+
+/// Whether the console text alone proves the counts of a run that passed: it names no
+/// result file, and each project has one summary line whose numbers add up.
+///
+/// A named result file that skim could not read, or that has other counts, can hold a
+/// result that the console does not show.
+fn console_proves_a_pass(cleaned: &str, projects: usize) -> bool {
+    let passed: Vec<bool> = cleaned
+        .lines()
+        .filter_map(|line| RE_DOTNET_SUMMARY.captures(line).map(|caps| (line, caps)))
+        .map(|(line, caps)| {
+            let count = |group: usize| -> Option<usize> {
+                caps.get(group).map_or(Some(0), |m| m.as_str().parse().ok())
+            };
+            RE_DOTNET_NO_CAUSE.is_match(line)
+                && count(1) == Some(0)
+                && count(2).zip(count(3)).map(|(pass, skip)| pass + skip) == count(4)
+        })
+        .collect();
+    !RE_TRX_PATH.is_match(cleaned)
+        && projects > 0
+        && passed.len() == projects
+        && passed.into_iter().all(|proven| proven)
 }
 
 /// The number of projects of this run that the text names as projects without a
@@ -724,6 +770,57 @@ mod tests {
             "Expected Full when trx content provided explicitly, got {}",
             result.tier_name()
         );
+    }
+
+    #[test]
+    fn a_passed_run_with_a_warning_or_a_named_skip_is_not_complete() {
+        let console = "Test run for /bin/MyProject.dll (.NETCoreApp,Version=v8.0)\nPassed! - Failed: 0, Passed: 3, Skipped: 0, Total: 3, Duration: 2s - MyProject.dll (net8.0)\n";
+        let warning = "/w/A.cs(3,9): warning CS0168: The variable 'x' is declared but never used\n";
+        let is_complete = |text: String| match parse(&text, &[TRX_PASS.to_string()]) {
+            ParseResult::Full(report) => report.is_complete(),
+            other => panic!("expected Full, got {}", other.tier_name()),
+        };
+
+        assert!(is_complete(console.to_string()));
+        assert!(!is_complete(format!("{warning}{console}")));
+        assert!(!is_complete(format!(
+            "  Skipped MyTests.TestOld [1 ms]\n{console}"
+        )));
+    }
+
+    /// The console text of piped input is the only source, so it can be the proof.
+    #[test]
+    fn a_passed_console_text_is_complete_only_with_the_counts_of_each_project() {
+        let project = "Test run for /bin/A.dll (.NETCoreApp,Version=v8.0)\n";
+        let counts = "Passed!  - Failed: 0, Passed: 3, Skipped: 1, Total: 4, Duration: 2 s - A.dll (net8.0)\n";
+        let view = |text: &str| match parse(text, &[]) {
+            ParseResult::Degraded(report, _) => (report.is_complete(), report.to_string()),
+            other => panic!("expected Degraded, got {}", other.tier_name()),
+        };
+        let run = format!("{project}{counts}");
+
+        assert_eq!(view(&run), (true, "pass: 3 fail: 0 skip: 1".to_string()));
+        // A line without a known form stays in the view.
+        let (complete, shown) = view(&format!("{run}a printed line\n"));
+        assert!(complete && shown.ends_with("\na printed line"), "{shown}");
+
+        for text in [
+            // The numbers do not add up.
+            run.replace("Total: 4", "Total: 5"),
+            // A test printed the second summary line.
+            format!("{run}{counts}"),
+            format!("{project}log: Failed: 0, Passed: 3, Total: 3\n"),
+            // skim could not read the result file.
+            format!("Results File: /w/TestResults/a.trx\n{run}"),
+            // No line names the project.
+            counts.to_string(),
+            format!("/w/A.cs(3,9): warning CS0168: The variable 'x' is not used\n{run}"),
+            format!("  Skipped A.Old [1 ms]\n{run}"),
+            run.replace("Failed: 0", "Failed: 1")
+                .replace("Total: 4", "Total: 5"),
+        ] {
+            assert!(!view(&text).0, "{text}");
+        }
     }
 
     // --- a run with more than one project ---

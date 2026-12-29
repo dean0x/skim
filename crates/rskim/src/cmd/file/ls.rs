@@ -14,23 +14,19 @@
 //! lossless-degrade contract.  We therefore emit native output byte-faithfully
 //! (ADR-009), exactly as grep and rg do.
 //!
-//! ## tree — structured compression
+//! ## tree — depth and count limit
 //!
-//! `tree` genuinely compresses because its JSON / box-drawing output is large
-//! and reducible to a summary (dirs + files counts, depth-capped entry list).
-//!
-//! **tree tiers:**
-//! - **Tier 1 (Full)**: Parse `tree -J` JSON output
-//! - **Tier 2 (Degraded)**: Regex on box-drawing text, capture summary line
-//! - **Tier 3 (Passthrough)**: Raw output
+//! The view leaves out names: those deeper than [`MAX_TREE_DEPTH`] and those
+//! past [`MAX_DISPLAY_ENTRIES`]. A marker gives their exact count. Each other
+//! line stays as `tree` printed it. With no name to leave out, and for `-J`,
+//! `-X` or `-H`, the reader gets the text of `tree`. skim adds no argument.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
-use crate::output::ParseResult;
 use crate::output::canonical::FileResult;
+use crate::output::{ParseResult, elision_marker};
 use crate::runner::CommandOutput;
 
 use super::{MAX_DISPLAY_ENTRIES, MAX_INPUT_LINES};
@@ -38,26 +34,17 @@ use super::{StdinRead, ToolRoute, run_tool_inner};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
-/// Maximum byte length of JSON input accepted for Tier 1 tree JSON parsing.
-///
-/// Inputs larger than this are skipped and fall through to the regex tier,
-/// preventing unbounded allocation on pathological or adversarial responses.
-const MAX_JSON_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
+/// The deepest level of `tree` that the view shows. Level 0 is below a root.
+const MAX_TREE_DEPTH: usize = 3;
 
 const CONFIG_TREE: ToolRunConfig<'static> = ToolRunConfig {
     program: "tree",
     env_overrides: &[],
     install_hint: "Install tree via your package manager (e.g., brew install tree)",
     family: "file",
-    // skip_ansi_strip: false — tree GENUINELY PARSES its output: RE_TREE_ENTRY
-    // matches box-drawing characters at the start of each line, and an ANSI
-    // prefix (`\x1b[...m`) ahead of the box-drawing character would prevent the
-    // regex from matching, silently dropping the line.  Keeping false is the
-    // correct trade-off here (unlike the ls passthrough arm in `run()`, where no parser runs).
-    // This asymmetry is DELIBERATE — do not change it to true without also
-    // confirming that try_parse_tree_text handles ANSI-prefixed box-drawing lines.
-    // The unit test below asserts CONFIG_TREE.skip_ansi_strip == false to make
-    // this asymmetry visible and prevent accidental homogenisation.
+    // skip_ansi_strip: false — RE_TREE_ENTRY matches the drawing at the start of
+    // a line, so color codes must go first. The `ls` arm in `run()` has no
+    // parser and keeps the strip off for its own reason.
     skip_ansi_strip: false,
     command_type: CommandType::FileOps,
     expected_exit_codes: &[],
@@ -68,14 +55,12 @@ const CONFIG_TREE: ToolRunConfig<'static> = ToolRunConfig {
     never_passthrough: false,
 };
 
-/// Matches tree summary line: `N directories, M files`
-static RE_TREE_SUMMARY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(\d+) director(?:y|ies),\s*(\d+) files?").unwrap());
-
-/// Matches tree box-drawing lines (both Unicode and ASCII).
-/// Unicode: `├── ` / `└── ` / `│   ` ; ASCII: `|-- ` / `+-- ` / `\-- `
-static RE_TREE_ENTRY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\|\+\\\u{251C}\u{2514}\u{2502}\s]").unwrap());
+/// Matches a tree line with a name below a root. Each group before the branch
+/// is one level. Unicode: `│   ├── `; ASCII: `|   |-- ` and `` `-- ``.
+static RE_TREE_ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^((?:[│|][ \x{a0}]{3}| {4})*)(?:├── |└── |\|-- |`-- |\+-- |\\-- )")
+        .expect("valid tree regex")
+});
 
 /// Run `skim ls [args...]` or `skim tree [args...]`.
 ///
@@ -90,7 +75,7 @@ pub(crate) fn run(
             CONFIG_TREE,
             args,
             ctx,
-            prepare_tree_args,
+            |_| {},
             |output, source| ((parse_tree(output), false), source.failed(|| false)),
             ToolRoute::Query(StdinRead::IfReady.for_args(args).into()),
         ),
@@ -129,167 +114,57 @@ fn parse_ls_impl(output: &CommandOutput) -> ParseResult<FileResult> {
 }
 
 // ============================================================================
-// tree: prepare args
-// ============================================================================
-
-/// Inject `--charset=ascii` if no charset flag is present (normalize box-drawing).
-fn prepare_tree_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["--charset"]) {
-        cmd_args.push("--charset=ascii".to_string());
-    }
-}
-
-// ============================================================================
 // tree: parse
 // ============================================================================
 
 fn parse_tree(output: &CommandOutput) -> ParseResult<FileResult> {
-    if output.stdout.trim().is_empty() {
-        return ParseResult::Passthrough(output.stdout.clone());
+    match tree_view(&output.stdout) {
+        Some(result) => ParseResult::Full(result),
+        None => ParseResult::Passthrough(output.stdout.clone()),
     }
-
-    // Tier 1: JSON output (user passed -J or we injected it — we don't inject -J so this
-    // only fires if user explicitly uses -J)
-    if let Some(result) = try_parse_tree_json(&output.stdout) {
-        return ParseResult::Full(result);
-    }
-
-    // Tier 2: text output with box-drawing lines
-    if let Some(result) = try_parse_tree_text(&output.stdout) {
-        return ParseResult::Degraded(
-            result,
-            vec!["tree: structured parse failed, using regex".to_string()],
-        );
-    }
-
-    ParseResult::Passthrough(output.stdout.clone())
 }
 
-/// Tier 1: parse `tree -J` JSON output.
-fn try_parse_tree_json(stdout: &str) -> Option<FileResult> {
-    let trimmed = stdout.trim();
-    if !trimmed.starts_with('[') && !trimmed.starts_with('{') {
-        return None;
-    }
-    if trimmed.len() > MAX_JSON_BYTES {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+/// The view of a `tree` listing, or `None` if it leaves out no name.
+///
+/// A line that is no plain name stays: a root, the report line, and a name with
+/// a note such as `[error opening dir]`.
+fn tree_view(stdout: &str) -> Option<FileResult> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut shown = 0usize;
+    let mut total = 0usize;
 
-    // tree -J emits an array of report objects; extract file/directory counts from
-    // the last element which is the summary object `{"type":"report","directories":N,"files":M}`
-    let arr = json.as_array()?;
-    let report = arr.last()?;
-    if report.get("type")?.as_str() != Some("report") {
-        return None;
+    for (at, line) in stdout.lines().enumerate() {
+        // Never a cut: a longer listing is served as it is.
+        if at == MAX_INPUT_LINES {
+            return None;
+        }
+        let Some(depth) = tree_depth(line) else {
+            lines.push(line.to_string());
+            continue;
+        };
+        total += 1;
+        let has_note = line.ends_with(']');
+        if has_note || (depth <= MAX_TREE_DEPTH && shown < MAX_DISPLAY_ENTRIES) {
+            shown += 1;
+            lines.push(line.to_string());
+        }
     }
-    let dirs = report.get("directories")?.as_u64().unwrap_or(0) as usize;
-    let files = report.get("files")?.as_u64().unwrap_or(0) as usize;
-    let total = dirs + files;
 
-    let entries = vec![format!("{dirs} directories, {files} files")];
-
+    // The marker comes first: a harness can hide the end of a large output.
+    lines.insert(0, elision_marker(shown, total, "entries")?);
     Some(FileResult::new(
         "tree".to_string(),
         total,
-        entries.len(),
-        entries,
+        shown,
+        lines,
         None,
     ))
 }
 
-/// Tier 2: regex on tree text output.
-///
-/// Entries deeper than `MAX_DEPTH` are elided to cap output size. The count of
-/// elided entries is surfaced in the footer as `(N deeper entries hidden)` so
-/// agents know the tree was truncated rather than inferring the directory is flat.
-fn try_parse_tree_text(stdout: &str) -> Option<FileResult> {
-    const MAX_DEPTH: usize = 3;
-    let mut entries: Vec<String> = Vec::with_capacity(MAX_DISPLAY_ENTRIES);
-    let mut total_count = 0usize;
-    let mut summary: Option<String> = None;
-    let mut depth_hidden: usize = 0;
-
-    for line in stdout.lines().take(MAX_INPUT_LINES) {
-        if let Some((dirs, files)) = parse_tree_summary_line(line) {
-            total_count = dirs + files;
-            summary = Some(format!("{dirs} dirs, {files} files"));
-            continue;
-        }
-        if !RE_TREE_ENTRY.is_match(line) {
-            if !line.is_empty() && entries.len() < MAX_DISPLAY_ENTRIES {
-                entries.push(line.to_string());
-            }
-            continue;
-        }
-        let depth = count_tree_depth(line);
-        if depth > MAX_DEPTH {
-            depth_hidden += 1;
-            continue;
-        }
-        if entries.len() < MAX_DISPLAY_ENTRIES {
-            entries.push(line.to_string());
-        }
-    }
-
-    if entries.is_empty() && summary.is_none() {
-        return None;
-    }
-
-    let shown_count = entries.len();
-    let footer = build_tree_footer(depth_hidden, summary.as_deref());
-    if total_count == 0 {
-        total_count = shown_count;
-    }
-    Some(FileResult::new(
-        "tree".to_string(),
-        total_count,
-        shown_count,
-        entries,
-        footer,
-    ))
-}
-
-/// Parse a tree summary line (`N directories, M files`) and return `(dirs, files)`.
-///
-/// Returns `None` if the line does not match the summary pattern.
-fn parse_tree_summary_line(line: &str) -> Option<(usize, usize)> {
-    let caps = RE_TREE_SUMMARY.captures(line)?;
-    let dirs: usize = caps[1].parse().unwrap_or(0);
-    let files: usize = caps[2].parse().unwrap_or(0);
-    Some((dirs, files))
-}
-
-/// Assemble the tree footer from depth-hidden count and summary parts.
-///
-/// When `depth_hidden > 0`, adds `"(N deeper entries hidden)"` so agents
-/// know the tree was truncated at `MAX_DEPTH` rather than assuming the
-/// displayed entries are exhaustive.
-///
-/// Returns `None` when neither part is present.
-fn build_tree_footer(depth_hidden: usize, summary: Option<&str>) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    if depth_hidden > 0 {
-        parts.push(format!("({depth_hidden} deeper entries hidden)"));
-    }
-    if let Some(s) = summary {
-        parts.push(s.to_string());
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" — "))
-    }
-}
-
-/// Count indentation depth of a tree line by counting leading whitespace/pipe pairs.
-fn count_tree_depth(line: &str) -> usize {
-    // Each tree depth level is typically 4 chars ("|   " or "    ")
-    let leading: usize = line
-        .chars()
-        .take_while(|c| matches!(c, ' ' | '\t' | '|' | '+' | '\\'))
-        .count();
-    leading / 4
+/// The level of a line with a name below a root, or `None` for another line.
+fn tree_depth(line: &str) -> Option<usize> {
+    let levels = RE_TREE_ENTRY.captures(line)?.get(1)?.as_str();
+    Some(levels.chars().count() / 4)
 }
 
 // ============================================================================
@@ -370,128 +245,42 @@ mod tests {
     // ========================================================================
 
     #[test]
-    fn test_tier2_tree_basic() {
-        let input = load_fixture("file", "tree_basic.txt");
-        let result = try_parse_tree_text(&input);
-        assert!(result.is_some(), "Expected Tier 2 tree parse to succeed");
-        let result = result.unwrap();
-        assert!(result.total_count > 0);
-    }
-
-    #[test]
-    fn test_parse_tree_impl_produces_result() {
-        let input = load_fixture("file", "tree_basic.txt");
-        let output = make_output(&input);
-        let result = parse_tree(&output);
-        assert!(
-            result.is_degraded() || result.is_full(),
-            "Tree text output should degrade gracefully, got {}",
-            result.tier_name()
-        );
-    }
-
-    /// Degradation marker for `parse_tree` must use "tree:" prefix, not "ls:".
-    /// Regression for copy-paste bug where parse_tree emitted the sibling
-    /// parse_ls marker, violating the cross-handler tool-name contract
-    /// established in v2.3.0 (CHANGELOG consistency review HIGH-2).
-    #[test]
-    fn test_parse_tree_degradation_marker_uses_tree_prefix() {
-        let input = load_fixture("file", "tree_basic.txt");
-        let output = make_output(&input);
-        let result = parse_tree(&output);
-        if let ParseResult::Degraded(_, markers) = result {
-            let joined = markers.join(" ");
-            assert!(
-                joined.contains("tree:"),
-                "parse_tree degradation marker must start with 'tree:' but got: {joined}"
-            );
-            assert!(
-                !joined.contains("ls:"),
-                "parse_tree degradation marker must NOT contain 'ls:' but got: {joined}"
-            );
+    fn a_listing_with_nothing_to_leave_out_is_passthrough() {
+        for input in ["", &load_fixture("file", "tree_basic.txt")] {
+            assert!(parse_tree(&make_output(input)).is_passthrough());
         }
-        // If Full or Passthrough, the marker contract is not exercised — that's OK.
     }
 
     #[test]
-    fn test_empty_output_passthrough() {
-        let output = make_output("");
-        let tree_result = parse_tree(&output);
-        assert!(
-            tree_result.is_passthrough(),
-            "Empty tree output should be Passthrough"
+    fn each_drawing_gives_the_level_of_a_name() {
+        assert_eq!(tree_depth("|-- src"), Some(0));
+        assert_eq!(tree_depth("`-- src"), Some(0));
+        assert_eq!(tree_depth("|   |-- lib.rs"), Some(1));
+        assert_eq!(tree_depth("│\u{a0}\u{a0}     └── lib.rs"), Some(2));
+        for other in [".", "src", "", "3 directories, 2 files"] {
+            assert_eq!(tree_depth(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_marker_counts_each_name_that_the_view_leaves_out() {
+        let mut input = String::from(".\n");
+        for i in 0..MAX_DISPLAY_ENTRIES + 5 {
+            input.push_str(&format!("|-- f{i}\n"));
+        }
+        input.push_str("|   |   |   |   |-- deep\n|   |   |   |   |-- d [error opening dir]\n");
+        let view = tree_view(&input).expect("names are left out");
+
+        let (shown, total) = (MAX_DISPLAY_ENTRIES + 1, MAX_DISPLAY_ENTRIES + 7);
+        assert_eq!((view.shown_count, view.total_count), (shown, total));
+        assert_eq!(
+            view.entries[0],
+            elision_marker(shown, total, "entries").expect("marker")
         );
-    }
-
-    #[test]
-    fn test_prepare_tree_args_injects_charset() {
-        let mut args: Vec<String> = vec!["src/".to_string()];
-        prepare_tree_args(&mut args);
         assert!(
-            args.contains(&"--charset=ascii".to_string()),
-            "Should inject --charset=ascii"
-        );
-    }
-
-    #[test]
-    fn test_prepare_tree_args_no_inject_when_present() {
-        let mut args: Vec<String> = vec!["src/".to_string(), "--charset=unicode".to_string()];
-        prepare_tree_args(&mut args);
-        // Should not double-inject
-        let count = args.iter().filter(|a| a.starts_with("--charset")).count();
-        assert_eq!(count, 1, "Should not inject when charset already present");
-    }
-
-    #[test]
-    fn test_count_tree_depth_root() {
-        assert_eq!(count_tree_depth("|-- src"), 0);
-    }
-
-    #[test]
-    fn test_count_tree_depth_nested() {
-        assert_eq!(count_tree_depth("|   |-- lib.rs"), 1);
-    }
-
-    /// build_tree_footer must include count of depth-hidden entries when > 0.
-    #[test]
-    fn test_build_tree_footer_depth_hidden_count() {
-        let footer = build_tree_footer(7, None);
-        assert!(
-            footer.is_some(),
-            "Footer must be Some when depth_hidden > 0"
-        );
-        let footer = footer.unwrap();
-        assert!(
-            footer.contains("7 deeper entries hidden"),
-            "Footer must include count: {footer}"
-        );
-    }
-
-    /// build_tree_footer with depth_hidden == 0 and no summary returns None.
-    #[test]
-    fn test_build_tree_footer_no_hidden_no_summary() {
-        let footer = build_tree_footer(0, None);
-        assert!(
-            footer.is_none(),
-            "Footer must be None when nothing to report"
-        );
-    }
-
-    /// tree text with deeply nested entries must report count of hidden entries.
-    #[test]
-    fn test_tree_text_depth_cap_reports_count() {
-        // 4 levels deep (depth 3 is the max; depth 4 triggers elision)
-        let text = "|-- src\n\
-                    |   |-- lib.rs\n\
-                    |   |   |-- deep.rs\n\
-                    |   |   |   |-- very_deep.rs\n\
-                    |   |   |   |   |-- too_deep.rs\n\
-                    0 directories, 5 files\n";
-        let result = try_parse_tree_text(text).expect("must parse");
-        let footer = result.footer.as_deref().unwrap_or("");
-        assert!(
-            footer.contains("deeper entries hidden"),
-            "Footer must mention hidden entries when depth cap is hit: {footer}"
+            view.entries
+                .iter()
+                .any(|l| l.ends_with("[error opening dir]"))
         );
     }
 }

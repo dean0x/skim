@@ -431,7 +431,7 @@ fn vitest_failure_hint_comes_before_the_summary() {
 
 #[cfg(unix)]
 #[test]
-fn the_line_about_hidden_warnings_of_a_test_run_comes_before_the_summary() {
+fn a_test_run_with_a_warning_hides_nothing_and_prints_no_notice() {
     let (vitest, _, report) = common::vitest_run("pass");
     let go: String = (0..9)
         .map(|i| {
@@ -464,8 +464,9 @@ fn the_line_about_hidden_warnings_of_a_test_run_comes_before_the_summary() {
         );
         assert_eq!(runs.code, Some(0), "{args:?}");
         assert!(runs.stdout.starts_with(view), "{args:?}: {}", runs.stdout);
-        assert_notice_first(&runs);
-        assert_line_first(&runs, "1 warning not shown");
+        let both = format!("{}{}", runs.stdout, runs.stderr);
+        assert_eq!(both.matches(warning).count(), 1, "{args:?}: {both}");
+        assert!(!both.contains("not shown"), "{args:?}: {both}");
     }
 }
 

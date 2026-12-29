@@ -44,14 +44,15 @@ fn skim_cmd() -> Command {
 //
 // Input: standard timestamped log with duplicates and debug lines.
 // No traceback headers, no continuation lines, no chained-exception separators.
-// This output must stay byte-identical through ALL passes of #427.
+// This output must stay byte-identical.
 // ============================================================================
 
 const STABLE_INPUT: &str = include_str!("fixtures/cmd/log/plaintext_mixed.txt");
 
-/// Captured from `./target/debug/skim log < plaintext_mixed.txt` on 2026-07-11.
-/// Pinned against: rskim-compress::log at wave/l3-wave2 HEAD c6585948.
-const GOLDEN_STABLE: &str = "12 lines \u{2192} 7 unique (3 duplicates removed)\n\
+/// Captured from `./target/debug/skim log < plaintext_mixed.txt`. Each line of
+/// the input has a time, so the first line says that the view left them out.
+const GOLDEN_STABLE: &str = "12 lines \u{2192} 7 unique (3 duplicates removed); \
+times left out (--keep-timestamps keeps them)\n\
 2 debug lines hidden (skim log --debug-only)\n \
 INFO: server starting on port 8080\n \
 INFO: database connected to localhost:5432\n \

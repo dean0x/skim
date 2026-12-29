@@ -686,3 +686,182 @@ fn an_old_gemini_policy_in_the_default_folder_goes_at_uninstall() {
     );
     assert!(!sandbox.path(".gemini/policies/skim.toml").exists());
 }
+
+/// The guide that skim writes in a project for each agent.
+const PROJECT_GUIDES: [(&str, &str); 6] = [
+    ("claude-code", "CLAUDE.md"),
+    ("cursor", ".cursor/rules/skim.mdc"),
+    ("codex", "AGENTS.md"),
+    ("gemini", "GEMINI.md"),
+    ("copilot", ".github/copilot-instructions.md"),
+    ("crush", "AGENTS.md"),
+];
+
+const UNINSTALL_PROJECT: [&str; 4] = ["init", "--uninstall", "--project", "--yes"];
+
+#[test]
+fn a_project_uninstall_removes_each_guide_without_an_agent_folder_in_the_home() {
+    for (agent, file) in PROJECT_GUIDES {
+        let sandbox = Sandbox::new();
+        sandbox.succeeds(&[], &["init", "--project", "--yes", "--agent", agent]);
+        let guide = format!("proj/{file}");
+        assert!(sandbox.read(&guide).contains("skim-start"), "{agent}");
+        let removes = format!("Removed guidance from {file}");
+
+        let preview = sandbox.succeeds(&[], &["init", "--uninstall", "--project", "--dry-run"]);
+        assert!(
+            preview.contains(&format!("Would remove guidance from {file}")),
+            "{agent}: {preview}"
+        );
+        assert!(sandbox.read(&guide).contains("skim-start"), "{agent}");
+
+        let stdout = sandbox.succeeds(&[], &UNINSTALL_PROJECT);
+        assert!(stdout.contains(&removes), "{agent}: {stdout}");
+        assert!(
+            !stdout.contains("Nothing to uninstall"),
+            "{agent}: {stdout}"
+        );
+        assert!(!sandbox.path(&guide).exists(), "{agent}: {stdout}");
+    }
+}
+
+#[test]
+fn a_project_uninstall_removes_the_guide_of_an_agent_that_the_home_does_not_show() {
+    let sandbox = Sandbox::new();
+    sandbox.succeeds(&[], &["init", "--project", "--yes", "--agent", "copilot"]);
+    sandbox.mkdir(".claude");
+
+    let stdout = sandbox.succeeds(&[], &UNINSTALL_PROJECT);
+
+    assert!(
+        stdout.contains("Removed guidance from .github/copilot-instructions.md"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Nothing to uninstall"), "{stdout}");
+    assert!(
+        !sandbox
+            .path("proj/.github/copilot-instructions.md")
+            .exists()
+    );
+}
+
+#[test]
+fn a_project_uninstall_lists_each_guide_before_it_asks() {
+    let sandbox = Sandbox::new();
+    sandbox.succeeds(&[], &["init", "--project", "--yes", "--agent", "copilot"]);
+
+    // No terminal and no answer: skim prints the list and cancels.
+    let stdout = sandbox.succeeds(&[], &["init", "--uninstall", "--project"]);
+
+    assert!(
+        stdout.contains("Remove guidance from .github/copilot-instructions.md"),
+        "{stdout}"
+    );
+    assert!(
+        sandbox
+            .path("proj/.github/copilot-instructions.md")
+            .exists()
+    );
+}
+
+#[test]
+fn a_project_uninstall_removes_only_the_text_of_skim() {
+    const PLAIN_GUIDE: &str = "my rule\n";
+    let sandbox = Sandbox::new();
+    for (_, file) in PROJECT_GUIDES {
+        sandbox.write(&format!("proj/{file}"), PLAIN_GUIDE);
+    }
+    // A file of the user at the path that skim uses for its own Cursor rules.
+    let without_block = sandbox.files();
+    let stdout = sandbox.succeeds(&[], &UNINSTALL_PROJECT);
+    assert!(stdout.contains("Nothing to uninstall"), "{stdout}");
+    assert_eq!(sandbox.files(), without_block);
+
+    for (agent, _) in PROJECT_GUIDES {
+        sandbox.succeeds(&[], &["init", "--project", "--yes", "--agent", agent]);
+    }
+    sandbox.succeeds(&[], &UNINSTALL_PROJECT);
+
+    for (agent, file) in PROJECT_GUIDES {
+        let left = sandbox.read(&format!("proj/{file}"));
+        assert!(!left.contains("skim-start"), "{agent}: {left}");
+        assert_eq!(left.trim_end(), PLAIN_GUIDE.trim_end(), "{agent}");
+    }
+}
+
+const CODEX_PROJECT_NOTE: &str =
+    "Codex does not read AGENTS.md because AGENTS.override.md is not empty.";
+
+#[test]
+fn a_project_codex_setup_names_the_override_of_the_project() {
+    for args in [
+        &["init", "--project", "--yes", "--agent", "codex"][..],
+        &["init", "--project", "--dry-run", "--agent", "codex"],
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.write("proj/AGENTS.override.md", "user override\n");
+
+        let stdout = sandbox.succeeds(&[], args);
+
+        assert_eq!(
+            stdout.matches(CODEX_PROJECT_NOTE).count(),
+            1,
+            "{args:?}: {stdout}"
+        );
+        assert!(
+            stdout.contains("move its text to AGENTS.md"),
+            "{args:?}: {stdout}"
+        );
+        assert_eq!(sandbox.read("proj/AGENTS.override.md"), "user override\n");
+    }
+}
+
+#[test]
+fn a_project_codex_setup_gives_no_note_for_an_empty_override() {
+    let sandbox = Sandbox::new();
+    sandbox.write("proj/AGENTS.override.md", "");
+
+    let stdout = sandbox.succeeds(&[], &["init", "--project", "--yes", "--agent", "codex"]);
+
+    assert!(!stdout.contains("AGENTS.override.md"), "{stdout}");
+    assert_eq!(sandbox.read("proj/AGENTS.override.md"), "");
+}
+
+#[test]
+fn a_project_uninstall_keeps_a_file_outside_the_project_and_says_so() {
+    let sandbox = Sandbox::new();
+    sandbox.write("elsewhere/CLAUDE.md", USER_GUIDE);
+    symlink(
+        sandbox.path("elsewhere/CLAUDE.md"),
+        sandbox.path("proj/CLAUDE.md"),
+    )
+    .unwrap();
+
+    let stdout = sandbox.succeeds(&[], &UNINSTALL_PROJECT);
+
+    assert!(
+        stdout.contains("CLAUDE.md leads outside this project folder"),
+        "{stdout}"
+    );
+    assert_eq!(sandbox.read("elsewhere/CLAUDE.md"), USER_GUIDE);
+}
+
+#[test]
+fn a_project_uninstall_goes_on_after_a_hook_folder_that_leaves_the_project() {
+    let sandbox = Sandbox::new();
+    sandbox.succeeds(&[], &["init", "--project", "--yes", "--agent", "copilot"]);
+    sandbox.mkdir("elsewhere");
+    symlink(sandbox.path("elsewhere"), sandbox.path("proj/.gemini")).unwrap();
+
+    let output = sandbox.run(&[], &UNINSTALL_PROJECT);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Gemini CLI"), "{stderr}");
+    assert!(
+        !sandbox
+            .path("proj/.github/copilot-instructions.md")
+            .exists()
+    );
+    assert_eq!(fs::read_dir(sandbox.path("elsewhere")).unwrap().count(), 0);
+}

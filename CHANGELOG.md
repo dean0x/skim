@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.18.2] - 2026-12-29
+
+A short view no longer hides the cause of a problem in a run that passed.
+Skim shows a view only if it knows each line that the view leaves out. In all other cases, you get the text of the tool.
+This is true for `skim <command>` and for the views in auto mode of Claude Code.
+
+**Read this before you upgrade:**
+
+- **Some output gets longer.** Correct wins over short. You see it most in three commands:
+  - `terraform plan` shows the whole plan, without the progress lines.
+  - `gh pr list` and all other `gh` commands except `gh run watch` print what `gh` prints.
+  - `docker ps` and `kubectl get` print the table of the tool.
+- **`cargo build`, `cargo check` and `cargo clippy` with compiler warnings show the whole text of cargo.** A clean build still gives one line.
+- **`mysql`, `sqlite3` and `nslookup` have no view now.** Skim does not change these commands.
+- **The hook leaves more commands as you typed them.** `cypress run`, `dprint check`, `gofmt`, `pip check`, and `pip list` without `--outdated` have no shorter form.
+
+### Changed
+
+- `docker` and `kubectl`: only logs get a shorter view. `ps`, `images`, `inspect`, `compose ps`, `build`, `get` and `describe` print their own output.
+- `gh`: only `gh run watch` has a shorter view. It shows the last screen in full and keeps annotations, unknown lines and stderr.
+- `git commit`, `git fetch` and `git push` print the output of git.
+- `vitest`, `jest`, `playwright` and `cypress` run as you typed them. Skim adds no reporter.
+- `make -n` and `make -p` print their own output.
+- Auto mode: a text report with warnings from `ruff`, `mypy`, `golangci-lint`, `rubocop`, `oxlint` or `biome` stays as it is.
+  The old view did not have each message. `eslint` and `swiftlint` keep their short view: it names the rule, the file and the line of each finding, not its message.
+
+### Fixed
+
+- The stderr of a run that passed shows in full. Before, skim showed only a count of the warnings, or nothing.
+- Views of tests, builds, linters and installs keep each line that skim does not know. With more than 10 such lines, the text of the tool shows.
+- `mvn` keeps the test count and the time. `pip install` and `pnpm install` keep the names and versions of the new packages. These views are a little longer.
+- `make`, `gradle` and `mvn` keep their warnings. `yarn install` no longer shows a wrong count.
+- `skim yarn audit --json` names each finding with its version and path. If the report holds more than the view can show, it prints as it is.
+- Views of test runs name each skipped test that the tool names. A flaky test in `playwright` shows the text of the tool.
+- `vitest` names each test that passed only after a retry. A `vitest` or `jest` report with a total above its counts prints as it is.
+  The count of skipped files shows.
+- `go test -v` shows a package with no test to run.
+- `gradle` names each task that it skipped and each test task without tests, and keeps the task name above a printed text.
+  A test task that is up to date or comes from the cache does not show.
+- `pip install` shows each version that it replaces. The first line of an install also counts the warning lines on stderr.
+- `skim yarn outdated --json` shows each value of each package. Without `--json`, it prints the text of yarn.
+- Log views keep all JSON fields, the first stack frames and the newest line. They say when they leave out times.
+  They also keep the indent of a line without a level, with or without a time.
+  A log of more than 100,000 lines prints as it is. `skim log` keeps a debug record that has a stack trace.
+- `git status` shows an open rebase, merge or other operation, conflicts, a detached HEAD, the stash, a sparse checkout and submodule changes.
+- `git log` counts hidden notes and merge parents, and keeps ref names and warnings.
+- `git diff` and `git show` print the output of git when a view cannot hold a line. `git show` has the commit date.
+- `tree` gives an exact count of hidden names, and the way to see them.
+- `terraform plan` and `terraform apply` keep each line except progress lines and the legend.
+- `aws` and `curl` keep each body. A JSON body loses only whitespace. `wget` keeps the body and the log, except dot progress lines.
+- `skim curl` shows `***` for the values of credential headers, also with more than one address. An example answer in a body stays, unless its lines end with CRLF.
+- `psql` views keep each value. `dig` has a view only for a `NOERROR` answer.
+- `skim init --uninstall --project` removes the skim guide of each agent from the project, also when your home folder has no folder for that agent.
+- `skim init --agent codex --project` tells you when `AGENTS.override.md` hides the guide.
+- Folder reads and searches obey `GIT_CONFIG_GLOBAL` and the system git config for the global ignore file.
+  If you have such a file, you can see fewer files.
+
 ## [3.18.1] - 2026-12-29
 
 `skim init` now sets up Codex, Copilot, Gemini, Crush, Cursor, Kiro and Cline in the folders that these agents read.

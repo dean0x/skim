@@ -10,8 +10,7 @@
 //!     `error[E\d+]` patterns when JSON parsing is unavailable.
 //!   - **Tier 3 (passthrough):** Return raw output when nothing can be parsed.
 //!
-//! - **`cargo fmt`:** Passthrough-or-success parser. Empty combined output
-//!   signals success; any non-empty output is passed through unchanged.
+//! - **`cargo fmt`:** The text of the tool, as it is.
 
 use std::collections::{BTreeMap, HashSet};
 use std::process::ExitCode;
@@ -23,6 +22,7 @@ use super::{BuildParser, run_parsed_command};
 use crate::cmd::{combine_output, inject_flag_before_separator, user_has_flag};
 use crate::output::ParseResult;
 use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -37,6 +37,32 @@ static CARGO_WARNING_RE: LazyLock<Regex> =
 
 static CARGO_ERROR_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(error\[E\d+\]:.+)").expect("valid regex"));
+
+/// A line that cargo prints about its own steps: it tells nothing that a reader can
+/// act on. A warning, an error, a new package (`Adding …`) and a text of a build
+/// script have other forms.
+static CARGO_STEP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^ *(?:",
+        r"(?:Compiling|Checking|Documenting|Downloaded) \S+ v\d\S*(?: \(.*\))?|",
+        r"Downloaded \d+ crates? \(.*\) in [\d.]+s|",
+        r"Downloading crates \.\.\.|",
+        r"Updating (?:crates\.io index|git repository `[^`]*`|`[^`]*` index)|",
+        r"Locking \d+ packages? to latest .*compatible versions?|",
+        r"Blocking waiting for file lock on .*|",
+        r"Finished (?:`\S+` profile|\S+) \[[^\]]*\] target\(s\) in [\d.ms ]+|",
+        r"Running (?:unittests )?\S+\.rs \(.*[/\\]deps[/\\][^()]+\)|",
+        r"Doc-tests [\w-]+",
+        r")$",
+    ))
+    .expect("valid regex")
+});
+
+/// Whether each line of `text` is empty or a step of cargo.
+pub(crate) fn only_cargo_steps(text: &str) -> bool {
+    text.lines()
+        .all(|line| line.trim().is_empty() || CARGO_STEP_RE.is_match(line.trim_end()))
+}
 
 // ============================================================================
 // Public entry points
@@ -68,28 +94,8 @@ pub(crate) fn run_check(
     run_with_json_format("check", args, show_stats, rec)
 }
 
-/// Run `cargo fmt` with output compression.
-///
-/// `cargo fmt` reformats source in-place and emits output only on error.
-/// An empty combined output is treated as success. Non-empty output (e.g.
-/// diff output from `--check` mode falling through, or rustfmt errors)
-/// is passed through unchanged.
-///
-/// Note: `cargo fmt --check` is ACKed at the engine level (AD-RW-11) and
-/// never reaches this handler. This handler covers bare `cargo fmt` and
-/// `cargo fmt -- [rustfmt args]` (apply mode).
-///
-/// # Module placement
-///
-/// `cargo fmt` is categorized as a LINT operation by the rewrite engine
-/// (alongside `biome`, `eslint`, `rustfmt`, etc.), but its handler lives here
-/// in the build module rather than in `cmd/lint/`. This is intentional:
-/// `cargo fmt` shares the `cargo` executable, the `run_parsed_command` helper,
-/// and all cargo-specific plumbing (argument injection, env vars, install hints)
-/// with `cargo build`, `cargo check`, and `cargo clippy`. Splitting it into
-/// the lint module would require duplicating or re-exporting that infrastructure.
-/// The rewrite engine's categorization and the handler's module location are
-/// therefore deliberately decoupled.
+/// Run `cargo fmt`. The reader gets the text of the tool; skim counts the run. The
+/// hook does not rewrite `cargo fmt`, so only a typed `skim cargo fmt` comes here.
 pub(crate) fn run_fmt(
     args: &[String],
     show_stats: bool,
@@ -186,12 +192,46 @@ fn without_repeats(stdout: &str) -> String {
 }
 
 /// [`parse`] for the JSON that skim asked for.
+///
+/// Only this parser proves a passed build. A format that the user typed is a text
+/// that the user wants.
 fn parse_injected(output: &CommandOutput) -> ParseResult<BuildResult> {
-    parse(&CommandOutput {
+    let parsed = parse(&CommandOutput {
         stdout: without_repeats(&output.stdout),
         stderr: output.stderr.clone(),
         ..*output
+    });
+    parsed.map(|result| match lines_of_a_quiet_success(output) {
+        Some(lines) if lines.is_empty() => result.complete_if(true),
+        Some(lines) => result
+            .with_warnings(WarningChannel::Detail(lines))
+            .complete_if(true),
+        None => result,
     })
+}
+
+/// The lines of stderr that are no step of cargo, for a run that passed and whose
+/// JSON has only steps of the build: the view shows them. A warning of the compiler
+/// is a message of the JSON, so such a build keeps the whole text of cargo.
+fn lines_of_a_quiet_success(output: &CommandOutput) -> Option<Vec<String>> {
+    let mut finished = false;
+    let only_steps = output.stdout.lines().all(|line| {
+        if line.trim().is_empty() {
+            return true;
+        }
+        finished |= serde_json::from_str::<serde_json::Value>(line).is_ok_and(|event| {
+            event.get("reason") == Some(&"build-finished".into())
+                && event.get("success") == Some(&true.into())
+        });
+        text_in_place_of(line).is_some_and(|text| text.is_empty())
+    });
+    let quiet = output.exit_code == Some(0) && finished && only_steps;
+    quiet.then(|| {
+        lines_of_view(output.stderr.lines(), |line| match only_cargo_steps(line) {
+            true => Line::Known,
+            false => Line::Unknown,
+        })
+    })?
 }
 
 /// The output of cargo without the JSON that skim asked for.
@@ -220,27 +260,10 @@ fn plain_output(output: &CommandOutput) -> CommandOutput {
 // Parsers
 // ============================================================================
 
-/// Parse `cargo fmt` output.
-///
-/// `cargo fmt` writes to combined stdout+stderr only when it encounters
-/// errors (e.g. `rustfmt` not installed, unformatted files in `--check` mode
-/// that bypass the ACK path).
-///
-/// When combined output is empty, the exit code determines success:
-/// `exit_code == Some(0)` → success; any other code (non-zero or signal-killed
-/// via `None`) → failure. This prevents a signal-killed or panicking `cargo fmt`
-/// from being reported as success just because it produced no output.
-///
-/// Any non-empty output is passed through unchanged.
+/// The text of `cargo fmt`, as it is: a clean run prints nothing, and each line of
+/// another run is a finding or a cause.
 fn parse_fmt(output: &CommandOutput) -> ParseResult<BuildResult> {
-    let combined = combine_output(output);
-    let trimmed = combined.trim();
-    if trimmed.is_empty() {
-        let success = output.exit_code == Some(0);
-        ParseResult::Full(BuildResult::new(success, 0, 0, None, vec![]))
-    } else {
-        ParseResult::Passthrough(trimmed.to_string())
-    }
+    ParseResult::Passthrough(combine_output(output).into_owned())
 }
 
 /// Parse cargo build/clippy output through three degradation tiers.
@@ -397,38 +420,12 @@ fn format_diagnostic(level: &str, code: &str, msg_text: &str, location: &str) ->
 /// Above this the build's warnings are rendered as the by-lint-code roll-up
 /// instead — never both (see [`summarise_warnings`]).
 ///
-/// 50 is not a new number. It is the crate's existing bound for how many
-/// warning items a build-family parser enumerates before it stops:
-/// `cmd::infra::docker::build::MAX_WARNINGS`, which caps a docker build's
-/// `WARNING:` lines at the same figure for the same reason (`pip`/`npm`/`apt`
-/// can emit hundreds). Reusing it keeps one answer to one question rather than
-/// two build handlers disagreeing about when a warning list stops being a list
-/// a reader reads and becomes a wall they skim for the distribution.
-///
-/// # The FIGURE is shared with docker's `MAX_WARNINGS`; the SEMANTICS are not
-///
-/// Borrow the number, never the disclosure behaviour. Above their common bound
-/// the two parsers do opposite things to the reader, and each owes a different
-/// obligation:
-///
-/// - **This bound AGGREGATES.** `warning_messages` becomes the by-lint-code
-///   roll-up, whose buckets sum to the build's total warning count by
-///   construction (see [`UNCODED_WARNING_KEY`]). No warning leaves the
-///   accounting, so nothing is elided in the #317 sense and no
-///   `output::elision_marker` is owed. What the roll-up *does* drop is the
-///   per-warning message text and `file:line` location, which is why
-///   [`summarise_warnings`] reports the switch back to its caller — the
-///   ADR-011 class-1 marker has to name that, or it describes a smaller loss
-///   than the one it fired for.
-/// - **`docker::build::MAX_WARNINGS` TRUNCATES.** Its collector is
-///   `if warnings.len() < MAX_WARNINGS { warnings.push(msg) }` — the 51st line
-///   onward is dropped on the floor with no count kept and nothing in the
-///   output saying it existed. That is a silent #317 loss and owes an
-///   unconditional elision marker with exact counts.
-///
-/// Aggregation with complete counts and truncation are not the same act. A
-/// third parser borrowing "50" has to decide which of the two it is building
-/// before it copies either one's disclosure behaviour.
+/// The bound aggregates, it does not truncate. `warning_messages` becomes the
+/// by-lint-code roll-up, whose counts sum to the total of the build (see
+/// [`UNCODED_WARNING_KEY`]). No warning leaves the accounting, so no
+/// `output::elision_marker` is owed. The roll-up does drop the message and the
+/// `file:line` of each warning, so [`summarise_warnings`] reports the switch to
+/// its caller: the ADR-011 class-1 marker has to name that loss.
 const WARNING_DETAIL_MAX: usize = 50;
 
 /// Bucket label for warnings rustc emitted without a lint code.
@@ -716,7 +713,8 @@ fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
         BuildResult::new(success, warnings.total, errors, duration_ms, error_messages)
             .with_warnings(warnings.channel)
             .with_errors_in_full(errors_in_full)
-            .complete_if(complete),
+            // For a passed build, see `lines_of_a_quiet_success`.
+            .complete_if(complete && !success),
     ))
 }
 
@@ -1649,76 +1647,15 @@ mod tests {
     // ========================================================================
 
     #[test]
-    fn test_parse_fmt_empty_output_is_success() {
-        let output = make_output_full("", "", Some(0));
-        let result = parse_fmt(&output);
-        assert!(
-            result.is_full(),
-            "expected Full, got {:?}",
-            result.tier_name()
-        );
-        if let ParseResult::Full(build_result) = &result {
-            assert!(build_result.success, "expected success for empty output");
-            assert_eq!(build_result.errors, 0);
-            assert_eq!(build_result.warnings, 0);
+    fn test_parse_fmt_gives_the_text_of_the_tool() {
+        for (stderr, code) in [
+            ("", Some(0)),
+            ("", None),
+            ("error: rustfmt not installed\n", Some(1)),
+        ] {
+            let result = parse_fmt(&make_output_full("", stderr, code));
+            assert!(result.is_passthrough(), "got {:?}", result.tier_name());
         }
-    }
-
-    #[test]
-    fn test_parse_fmt_whitespace_only_is_success() {
-        let output = make_output_full("  \n\n", " \t\n", Some(0));
-        let result = parse_fmt(&output);
-        assert!(result.is_full(), "expected Full for whitespace-only output");
-        if let ParseResult::Full(build_result) = &result {
-            assert!(build_result.success);
-        }
-    }
-
-    #[test]
-    fn test_parse_fmt_empty_output_nonzero_exit_is_failure() {
-        // A signal-killed or internally-panicking `cargo fmt` may exit non-zero
-        // with no output at all. This must be reported as failure, not success.
-        let output = make_output_full("", "", Some(1));
-        let result = parse_fmt(&output);
-        assert!(
-            result.is_full(),
-            "expected Full for empty output, got {:?}",
-            result.tier_name()
-        );
-        if let ParseResult::Full(build_result) = &result {
-            assert!(
-                !build_result.success,
-                "empty output + non-zero exit must be reported as failure"
-            );
-        }
-    }
-
-    #[test]
-    fn test_parse_fmt_empty_output_signal_killed_is_failure() {
-        // exit_code == None means the process was killed by a signal (Unix).
-        // This must be reported as failure, not success.
-        let output = make_output_full("", "", None);
-        let result = parse_fmt(&output);
-        assert!(result.is_full(), "expected Full for empty output");
-        if let ParseResult::Full(build_result) = &result {
-            assert!(
-                !build_result.success,
-                "empty output + signal-killed (exit_code None) must be reported as failure"
-            );
-        }
-    }
-
-    #[test]
-    fn test_parse_fmt_error_output_is_passthrough() {
-        let stderr = "error: rustfmt not installed\n";
-        let output = make_output_full("", stderr, Some(1));
-        let result = parse_fmt(&output);
-        assert!(
-            result.is_passthrough(),
-            "expected Passthrough for error output, got {:?}",
-            result.tier_name()
-        );
-        assert!(result.content().contains("rustfmt not installed"));
     }
 
     #[test]

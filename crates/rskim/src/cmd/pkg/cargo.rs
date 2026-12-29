@@ -117,26 +117,6 @@ fn try_parse_audit_json(stdout: &str) -> Option<PkgResult> {
     let value: serde_json::Value = serde_json::from_str(stdout).ok()?;
 
     let vulns = value.get("vulnerabilities")?;
-    let found = vulns
-        .get("found")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    if !found {
-        return Some(PkgResult::new(
-            "cargo".to_string(),
-            PkgOperation::Audit {
-                critical: 0,
-                high: 0,
-                moderate: 0,
-                low: 0,
-                total: 0,
-            },
-            true,
-            vec![],
-        ));
-    }
-
     let list = vulns
         .get("list")
         .and_then(|v| v.as_array())

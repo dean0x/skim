@@ -32,11 +32,12 @@ use super::hook::{
     AUTO_PERMISSION_MODE, command_gates, guarded, install_hook_panic_logger, write_hook_response,
 };
 use super::types::RewriteResult;
-use crate::cmd::execution::ExitSource;
+use crate::cmd::execution::{ExitSource, raw_unless_view_is_proven};
 use crate::cmd::hooks::claude::{PostToolUseInput, format_post_response};
 use crate::cmd::lint::{biome, eslint, golangci, mypy, oxlint, rubocop, ruff, swiftlint};
 use crate::cmd::session::AgentKind;
 use crate::cmd::test::{cargo, pytest};
+use crate::output::canonical::RunView;
 use crate::output::fidelity::{FidelityDecision, decide_with_notice};
 use crate::output::{
     POST_VIEW_MARKER_PREFIXES, ParseResult, REWRITE_ORIGIN_ENV, lossy_view_marker,
@@ -287,8 +288,8 @@ fn cat_view(raw: &str, path: &str) -> Option<(String, String)> {
 }
 
 /// The parsed summary of a tool's output and its marker. The parser gets the
-/// text without escape sequences, as the spawn path gives it. Only a Full or
-/// Degraded parse is served: a Passthrough parse means the output was not understood.
+/// text without escape sequences, as the spawn path gives it. The stderr of the run is
+/// no part of the view: it stays in the response as it is.
 fn parsed_view(tool: PostTool, label: &str, raw: &str) -> Option<(String, String)> {
     let output = CommandOutput {
         stdout: strip_ansi_cow(raw).into_owned(),
@@ -314,10 +315,12 @@ fn parsed_view(tool: PostTool, label: &str, raw: &str) -> Option<(String, String
     Some((served, marker))
 }
 
-/// The text of a Full or Degraded parse, and `None` for any other tier.
-fn kept<T: AsRef<str>>(parsed: ParseResult<T>) -> Option<String> {
-    matches!(parsed, ParseResult::Full(_) | ParseResult::Degraded(..))
-        .then(|| parsed.content().to_owned())
+/// The view of a run that passed, if its parser proves it: the rule of
+/// `skim <command>`. A parse without a view gives `None`.
+fn kept<T: AsRef<str> + RunView>(parsed: ParseResult<T>) -> Option<String> {
+    let proven = raw_unless_view_is_proven(parsed, false, String::new);
+    matches!(proven, ParseResult::Full(_) | ParseResult::Degraded(..))
+        .then(|| proven.content().to_owned())
 }
 
 #[cfg(test)]
@@ -684,6 +687,69 @@ mod tests {
         );
         assert_eq!(stderr.lines().count(), 2, "one marker line: {stderr:?}");
         assert_eq!(updated(&response)["noOutputExpected"], false);
+    }
+
+    /// A line that no parser knows. It has no word such as `error`.
+    const CAUSE: &str = "cause-of-the-state-4711";
+
+    /// The usual output of a tool that passed, long enough for a view to pay.
+    fn passed_runs() -> Vec<(&'static str, String)> {
+        let pytest: String = (0..40)
+            .map(|n| format!("tests/test_a.py::test_case_{n} PASSED [ {:>2}%]\n", n * 2))
+            .collect();
+        let eslint: String = (1..=40)
+            .map(|n| {
+                format!("  {n}:7  warning  'value' is defined but never used  no-unused-vars\n")
+            })
+            .collect();
+        vec![
+            ("cargo test", cargo_stdout()),
+            (
+                "pytest",
+                format!(
+                    "===== test session starts =====\ncollected 40 items\n\n{pytest}\n\
+                     ===== 40 passed in 0.12s =====\n"
+                ),
+            ),
+            (
+                "eslint src",
+                format!("\n/w/src/a.js\n{eslint}\n\u{2716} 40 problems (0 errors, 40 warnings)\n"),
+            ),
+        ]
+    }
+
+    /// The hook follows the rule of `skim <command>`: a view goes out only if the parser
+    /// knows each line that it leaves out.
+    #[test]
+    fn a_passed_run_gets_a_view_only_with_each_unknown_line() {
+        for (command, passed) in passed_runs() {
+            let served = |stdout: &str| {
+                let response = respond(&call(command, stdout))?;
+                Some(updated(&response)["stdout"].as_str()?.to_string())
+            };
+            let view = served(&passed).unwrap_or_else(|| panic!("{command}: no view"));
+            assert!(view.len() * 2 < passed.len(), "{command}: {view}");
+
+            let few = served(&format!("{CAUSE}\n{passed}"));
+            let kept = few.unwrap_or_else(|| panic!("{command}: no view with one line"));
+            assert!(kept.contains(CAUSE), "{command}: {kept}");
+
+            let many = format!("{}{passed}", format!("{CAUSE}\n").repeat(11));
+            assert_eq!(served(&many), None, "{command}");
+        }
+    }
+
+    /// The stderr of the run stays byte for byte in front of the marker.
+    #[test]
+    fn a_warning_on_stderr_stays_next_to_the_view() {
+        let mut input = call("cargo test", &cargo_stdout());
+        let warning = format!("warning: {CAUSE}\n  --> src/lib.rs:5:9\n");
+        input["tool_response"]["stderr"] = warning.clone().into();
+
+        let response = respond(&input).expect("must compress");
+
+        let stderr = updated(&response)["stderr"].as_str().expect("stderr");
+        assert!(stderr.starts_with(&warning), "{stderr}");
     }
 
     #[test]

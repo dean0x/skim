@@ -34,6 +34,25 @@ const CARGO_MIXED: &str = "build/failed_run/cargo_mixed_errors.json";
 const CLIPPY_DENY: &str = "build/failed_run/clippy_deny_warnings.json";
 /// Two warnings of rustc in a run that passes.
 const CARGO_WARNINGS: &str = "../plain_parity/cargo_warnings.json";
+/// The text that cargo prints for the messages of [`CARGO_WARNINGS`].
+const RENDERED_WARNINGS: &str = "\
+warning: unused variable: `left_over`
+ --> src/lib.rs:5:9
+  |
+5 |     let left_over = 1;
+  |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_left_over`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `helper` is never used
+ --> src/lib.rs:1:4
+  |
+1 | fn helper() -> i32 { 3 }
+  |    ^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+";
 
 /// The JSON of a tool that could not make its report.
 const ERROR_REPORT: &str =
@@ -56,7 +75,9 @@ static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
         r"[\w-]+ OK (?:0 issues|\(\d+ files formatted\))",
         // `npm install added: 1 removed: 0 changed: 0 warnings: 0`. This form has
         // no place for a failure.
-        r"\w+ install added: \d+ removed: \d+ changed: \d+ warnings: \d+",
+        r"\w+ install added: \d+ removed: \d+ changed: \d+ warning(?:s| lines): \d+",
+        // yarn 1 gives no count.
+        r"yarn install OK",
         // `npm audit critical: 0 high: 0 moderate: 0 low: 0 total: 0`
         r"\w+ audit critical: 0 high: 0 moderate: 0 low: 0 total: 0",
         // `npm outdated 0 packages`
@@ -66,14 +87,8 @@ static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
         // `npm list 4 total 0 flagged`
         r"\w+ list \d+ total 0 flagged",
         // Infrastructure tools. These forms have no place for a failure.
-        // `docker build 6 steps (BuildKit)`, `docker ps 5 containers`
-        r"docker (?:build \d+ steps|ps \d+ containers).*",
-        // `terraform plan no changes`, `terraform apply +2 ~1 -0`
-        r"terraform (?:plan|apply) (?:no changes|\+\d+ ~\d+ -\d+)",
-        // `aws Buckets 3 items`, `gh list 3 items`, `kubectl get 5 Pods`
-        r"(?:aws|gh|kubectl) \w+ \d+ \w+",
-        // `curl response array with 3 elements`, `wget download 200 OK`
-        r"(?:curl response|wget download) .+",
+        // `aws Buckets 3 items`, `gh list 3 items`
+        r"(?:aws|gh) \w+ \d+ \w+",
         // `skim eslint --json`: `{"tool":"eslint","errors":0,"warnings":0,"groups":[]}`,
         // or the same object as the `result` of a view with `"tier":"degraded"`
         r#"(?:\{"tier":"degraded",.*"result":)?\{"tool":"[\w-]+","errors":0,"warnings":0,"groups":\[\].*"#,
@@ -123,6 +138,12 @@ struct Row {
     /// Whether the summary can show. If not, it is never shorter than the text of
     /// the tool.
     summary_shows: bool,
+    /// Whether skim has no proof for a run that passed. Then the text of the tool
+    /// shows as it is.
+    raw_when_passed: bool,
+    /// The whole stderr of such a run, if the typed command prints its text there and
+    /// not the JSON that skim asked for. Its stdout is empty.
+    raw_stderr: Option<&'static str>,
     /// Whether the tool prints nothing when it finds nothing. Then skim prints nothing
     /// too, and only its JSON view shows that the parser knows the report.
     silent_when_clean: bool,
@@ -173,6 +194,8 @@ const fn row(argv: &'static [&'static str], good: Text) -> Row {
         code: 1,
         parsed: true,
         summary_shows: true,
+        raw_when_passed: false,
+        raw_stderr: None,
         silent_when_clean: false,
         script: None,
         json: JsonFlag::Unknown,
@@ -204,6 +227,16 @@ impl Row {
     const fn summary_never_shows(mut self) -> Self {
         self.summary_shows = false;
         self
+    }
+
+    const fn raw_when_passed(mut self) -> Self {
+        self.raw_when_passed = true;
+        self
+    }
+
+    const fn raw_stderr_when_passed(mut self, text: &'static str) -> Self {
+        self.raw_stderr = Some(text);
+        self.raw_when_passed()
     }
 
     const fn silent_when_clean(mut self) -> Self {
@@ -566,6 +599,12 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
         true
     } else if row.silent_when_clean {
         passed.start().is_empty() && json_view().matches(&SUCCESS)
+    } else if row.raw_when_passed {
+        // The whole text of the tool, and no summary of it.
+        match row.raw_stderr {
+            Some(text) => passed.stdout.is_empty() && passed.stderr == text,
+            None => passed.stdout == good && passed.stderr == row.progress,
+        }
     } else if !row.summary_shows {
         passed.stdout == good
     } else if passed.matches(&SUCCESS) {
@@ -625,7 +664,8 @@ fn a_failed_test_runner_never_looks_like_a_success() {
                 "=== RUN   TestLog\nFAIL\n--- PASS: TestLog (0.00s)\n=== RUN   TestAdd\n\
                  --- PASS: TestAdd (0.00s)\nPASS\nok  \texample.com/a\t0.105s\n",
             ),
-        ),
+        )
+        .raw_when_passed(),
         row(&["pytest"], File("test/pytest_pass.txt"))
             .failing(File("test/pytest_fail.txt"), "test_divide"),
         row(&["vitest", "run"], File("test/vitest_run/pass.out"))
@@ -1117,18 +1157,11 @@ fn playwright_report(specs: &[&str]) -> String {
 #[test]
 fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
     let go = Text::File("test/failed_run/go_count_pass.json").read();
-    let cases: &[(&[&str], String, &str)] = &[
-        (
-            &["go", "test", "-count=2", "."],
-            go,
-            "pass: 1 fail: 0 skip: 1 280ms\n",
-        ),
-        (
-            &["playwright", "test"],
-            playwright_report(&[FLAKY]),
-            "pass: 21 fail: 0 skip: 0 900ms\n",
-        ),
-    ];
+    let cases: &[(&[&str], String, &str)] = &[(
+        &["go", "test", "-count=2", "."],
+        go,
+        "pass: 1 fail: 0 skip: 1 280ms\n",
+    )];
     for (argv, report, summary) in cases {
         let (code, stdout, stderr) = run_fake(argv, report, "", "exit 0");
         assert_eq!(
@@ -1137,6 +1170,12 @@ fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
             "{argv:?}"
         );
     }
+
+    // A flaky test failed one time, and a summary does not name it.
+    let report = playwright_report(&[FLAKY]);
+    let (code, stdout, _) = run_fake(&["playwright", "test"], &report, "", "exit 0");
+    assert_eq!(code, Some(0));
+    assert_eq!(stdout.trim_end(), report.trim_end());
 }
 
 #[test]
@@ -1167,14 +1206,16 @@ fn a_failed_build_never_looks_like_a_success() {
             .progress(progress)
             .failing(File(CLIPPY_DENY), "unused import")
             .code(101),
-        row(&["cargo", "clippy"], File(CARGO_WARNINGS)).code(101),
+        row(&["cargo", "clippy"], File(CARGO_WARNINGS))
+            .raw_stderr_when_passed(RENDERED_WARNINGS)
+            .code(101),
         row(&["cargo", "fmt", "--check"], Inline(""))
             .failing(File("lint/rustfmt_check_fail.txt"), "src/lib.rs")
             .summary_never_shows(),
         row(&["make"], File("build/make_success.txt"))
             .failing(File("build/make_errors.txt"), "'foo' undeclared")
             .code(2),
-        row(&["make"], File("build/make_nothing.txt")).code(2),
+        row(&["make"], File("build/make_nothing.txt")).raw_when_passed().code(2),
         row(&["make"], File("build/make_warnings_only.txt")).code(2),
         row(&["tsc"], Inline(""))
             .failing(tsc_fail, "TS1005")
@@ -1221,6 +1262,7 @@ fn a_failed_linter_never_looks_like_a_success() {
             .failing(biome_fail, "noDoubleEquals")
             .json(JsonFlag::View),
         row(&["biome", "format"], File("lint/biome_format_pass.txt"))
+            .raw_when_passed()
             .failing(
                 File("lint/biome_format_fail.txt"),
                 "src/components/Header.tsx",
@@ -1233,14 +1275,18 @@ fn a_failed_linter_never_looks_like_a_success() {
         .failing(File("lint/black_check_fail.txt"), "src/utils.py")
         .json(JsonFlag::View),
         row(&["dprint", "check"], Inline(""))
+            .raw_when_passed()
             .failing(File("lint/dprint_check_fail.txt"), "src/utils.ts")
             .json(JsonFlag::View),
-        row(&["dprint", "fmt"], File("lint/dprint_fmt_output.txt")).json(JsonFlag::View),
+        row(&["dprint", "fmt"], File("lint/dprint_fmt_output.txt"))
+            .raw_when_passed()
+            .json(JsonFlag::View),
         row(&["eslint", "."], File("lint/eslint_pass.json"))
             .silent_when_clean()
             .failing(eslint_fail, "no-explicit-any")
             .json(JsonFlag::View),
         row(&["gofmt", "-l", "."], Inline(""))
+            .raw_when_passed()
             .failing(File("lint/gofmt_list_fail.txt"), "cmd/server.go")
             .forwarded()
             .json(JsonFlag::View),
@@ -1261,12 +1307,14 @@ fn a_failed_linter_never_looks_like_a_success() {
             &["prettier", "--check", "."],
             File("lint/prettier_check_pass.txt"),
         )
+        .raw_when_passed()
         .failing(prettier_fail, "src/utils/format.ts")
         .json(JsonFlag::View),
         row(
             &["prettier", "--write", "."],
             File("lint/prettier_write_output.txt"),
         )
+        .raw_when_passed()
         .json(JsonFlag::View),
         row(&["rubocop"], File("lint/rubocop_pass.json"))
             .failing(File("lint/rubocop_fail.json"), "Style/StringLiterals")
@@ -1275,9 +1323,11 @@ fn a_failed_linter_never_looks_like_a_success() {
             .failing(File("lint/ruff_fail.json"), "E501")
             .json(JsonFlag::View),
         row(&["ruff", "format"], File("lint/ruff_format_pass.txt"))
+            .raw_when_passed()
             .failing(File("lint/ruff_format_check_fail.txt"), "src/utils.py")
             .json(JsonFlag::View),
         row(&["rustfmt", "--check", "a.rs"], Inline(""))
+            .raw_when_passed()
             .failing(File("lint/rustfmt_check_fail.txt"), "src/lib.rs")
             .json(JsonFlag::View),
         row(&["swiftlint"], File("lint/swiftlint_pass.json"))
@@ -1297,6 +1347,7 @@ fn a_failed_linter_never_looks_like_a_success() {
             &["npm", "run", "lint"],
             File("lint/prettier_check_pass.txt"),
         )
+        .raw_when_passed()
         .failing(prettier_fail, "src/utils/format.ts")
         .json(JsonFlag::View)
         .script("prettier --check ."),
@@ -1365,40 +1416,49 @@ fn a_failed_infra_tool_never_looks_like_a_success() {
             &["docker", "build", "."],
             File("infra/docker_build_buildkit.txt"),
         )
-        .forwarded(),
-        row(&["docker", "ps"], File("infra/docker_ps.json")).forwarded(),
+        .forwarded()
+        .summary_never_shows(),
+        row(&["docker", "ps"], File("infra/docker_ps.json"))
+            .forwarded()
+            .summary_never_shows(),
         row(
             &["terraform", "plan"],
             File("infra/terraform_plan_no_changes.txt"),
         )
-        .forwarded(),
+        .forwarded()
+        .summary_never_shows(),
         row(
             &["terraform", "apply"],
             File("infra/terraform_apply_ndjson.json"),
         )
-        .forwarded(),
-        row(&["aws", "s3", "ls"], File("infra/aws_s3_ls.json")).forwarded(),
+        .forwarded()
+        .summary_never_shows(),
+        row(&["aws", "s3", "ls"], File("infra/aws_s3_ls.json"))
+            .forwarded()
+            .summary_never_shows(),
         row(
             &["curl", "http://127.0.0.1/"],
             File("infra/curl_json_array.txt"),
         )
-        .forwarded(),
+        .forwarded()
+        .summary_never_shows(),
         row(
             &["wget", "http://127.0.0.1/"],
             File("infra/wget_download.txt"),
         )
-        .forwarded(),
+        .forwarded()
+        .summary_never_shows(),
         row(
             &["kubectl", "get", "pods"],
             File("infra/kubectl_get_pods.json"),
         )
-        .forwarded(),
-        row(&["gh", "pr", "list"], File("infra/gh_pr_list.json")).forwarded(),
+        .forwarded()
+        .summary_never_shows(),
     ]);
 }
 
 #[test]
-fn a_terraform_plan_with_changes_keeps_its_summary() {
+fn a_terraform_plan_with_changes_keeps_its_text_and_code() {
     let dir = TempDir::new().unwrap();
     let plan = Text::File("infra/terraform_plan_text.txt").read();
     common::make_stub(dir.path(), "terraform", &plan, "", 2);
@@ -1408,7 +1468,8 @@ fn a_terraform_plan_with_changes_keeps_its_summary() {
     let output = common::run_bounded(cmd);
     assert_eq!(output.status.code(), Some(2));
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.starts_with("terraform plan +"), "{stdout}");
+    let after_legend = &plan[plan.find("Terraform will perform").unwrap()..];
+    assert!(stdout.ends_with(after_legend), "{stdout}");
 }
 
 /// One run of skim over a fake tool: (exit code, stdout, stderr).
@@ -1486,9 +1547,9 @@ fn a_pytest_coverage_limit_next_to_a_failed_test_shows_once() {
     }
 }
 
-/// A run with warnings has its normal summary, and a failed test has one entry.
+/// A run that passed keeps its warnings, and a failed test has one entry.
 #[test]
-fn a_pytest_run_with_warnings_has_a_summary() {
+fn a_pytest_run_with_warnings_keeps_them_on_a_pass() {
     let warnings = "=============================== warnings summary ===============================\n\
                     tests/test_math.py::test_add\n  \
                     /w/tests/test_math.py:3: DeprecationWarning: old call\n    old()\n\n\
@@ -1501,7 +1562,12 @@ fn a_pytest_run_with_warnings_has_a_summary() {
     );
     let (code, stdout, _) = run_fake(&["pytest"], &good, "", "exit 0");
     assert_eq!(code, Some(0));
+    // The view keeps each line of the warnings and their count.
     assert!(stdout.starts_with("pass: 5 fail: 0"), "{stdout}");
+    let count = "5 passed, 2 warnings in 0.10s";
+    for line in warnings.lines().chain([count]) {
+        assert!(stdout.contains(line), "{line}: {stdout}");
+    }
 
     let list = "=========================== short test summary info";
     let failing = Text::File("test/pytest_fail.txt")
@@ -1740,17 +1806,6 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
         (&["dotnet", "test"], dotnet, 1),
         (&["go", "test", "-v", "./..."], go, 1),
         (&["pytest"], pytest, 1),
-        (&["jest"], File("test/vitest_fail.json").read(), 1),
-        (
-            &["playwright", "test"],
-            File("test/playwright_fail.json").read(),
-            1,
-        ),
-        (
-            &["cypress", "run"],
-            File("test/cypress_fail.json").read(),
-            1,
-        ),
         (&["swift", "test"], swift, 1),
         (&["cargo", "build"], File(CARGO_MIXED).read(), 101),
         (&["cargo", "check"], File(CARGO_MIXED).read(), 101),
@@ -1800,6 +1855,25 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+
+    // skim adds no reporter to these tools, so a JSON report is what the reader
+    // asked for. It stays.
+    for (argv, report) in [
+        (&["jest", "--json"][..], File("test/vitest_fail.json")),
+        (
+            &["playwright", "test", "--reporter=json"],
+            File("test/playwright_fail.json"),
+        ),
+        (
+            &["cypress", "run", "--reporter=json"],
+            File("test/cypress_fail.json"),
+        ),
+    ] {
+        let report = report.read();
+        let (code, stdout, _) = run_fake(argv, &report, "", "exit 1");
+        assert_eq!(code, Some(1), "{argv:?}");
+        assert_eq!(stdout.trim_end(), report.trim_end(), "{argv:?}");
+    }
 
     let script = serde_json::json!({ "check": "eslint ." });
     let (code, stdout, _) = run_script(&script, &eslint_text(9, 1), "", 1);

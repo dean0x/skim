@@ -161,7 +161,7 @@ fn one_missing_result_file_never_gives_the_counts_of_the_other() {
 
     let shown = run(TWO_PROJECTS_PASS, &one_file, 0);
     assert_eq!(shown.code, Some(0));
-    assert_eq!(shown.stdout, "pass: 5 fail: 0 skip: 1\n");
+    assert!(shown.is_own_text(), "{}", shown.stdout);
 
     let shown = run(&without_counts(TWO_PROJECTS_PASS), &one_file, 0);
     assert_eq!(shown.code, Some(0));
@@ -196,16 +196,33 @@ fn too_many_result_files_give_the_own_text() {
 // ============================================================================
 
 #[test]
-fn a_project_without_a_test_does_not_hide_the_counts_of_the_others() {
-    for (name, summary) in [
-        ("dotnet_filter_no_match.txt", "pass: 2 fail: 0 skip: 0\n"),
-        ("dotnet_no_tests.txt", "pass: 3 fail: 0 skip: 0\n"),
-    ] {
+fn a_passed_run_with_a_project_without_a_test_shows_its_own_text() {
+    // A summary does not say that a project ran no test.
+    for name in ["dotnet_filter_no_match.txt", "dotnet_no_tests.txt"] {
         let shown = run(&fixture(name), &[], 0);
         assert_eq!(shown.code, Some(0), "{name}");
-        assert_eq!(shown.stdout, summary, "{name}");
+        assert!(shown.is_own_text(), "{name}: {}", shown.stdout);
         assert_eq!(shown.stderr, "", "{name}");
     }
+}
+
+#[test]
+fn another_line_of_a_passed_run_stays_in_the_view() {
+    let files = [
+        ("P1/TestResults/_host.trx", trx(2, 1, &[])),
+        ("P2/TestResults/_host.trx", trx(3, 0, &[])),
+    ];
+    let line = "cause-of-the-state-4711";
+
+    let few = run(&format!("{TWO_PROJECTS_PASS}{line}\n"), &files, 0);
+    let many = run(
+        &format!("{TWO_PROJECTS_PASS}{}", format!("{line}\n").repeat(11)),
+        &files,
+        0,
+    );
+
+    assert_eq!(few.stdout, format!("pass: 5 fail: 0 skip: 1\n{line}\n"));
+    assert!(many.is_own_text(), "{}", many.stdout);
 }
 
 #[test]

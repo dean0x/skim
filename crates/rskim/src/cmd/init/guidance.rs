@@ -522,17 +522,19 @@ pub(crate) fn has_global_guide(agent: AgentKind, env: &DetectionEnv) -> bool {
         .is_some_and(|target| holds_block(&target))
 }
 
-/// Explain why Codex skips the global AGENTS.md. Do not open the override file.
-pub(crate) fn codex_override_note(env: &DetectionEnv) -> Option<String> {
-    let file = env
-        .resolve(AgentKind::CodexCli, false)
-        .ok()?
-        .join("AGENTS.override.md");
-    let target = resolve_guidance_path(&file, &GuidanceScope::Global).ok()?;
+/// Explain why Codex skips the AGENTS.md of the global or the project scope. The
+/// override file is beside it. Do not open the override file.
+pub(crate) fn codex_override_note(project: bool, env: &DetectionEnv) -> Option<String> {
+    let scope = GuidanceScope::for_flag(!project).ok()?;
+    let file = AgentKind::CodexCli
+        .instruction_file(!project, env)?
+        .with_file_name("AGENTS.override.md");
+    let target = resolve_guidance_path(&file, &scope).ok()?;
     let meta = target.path.metadata().ok()?;
     (meta.is_file() && meta.len() > 0).then(|| {
         format!(
-            "  Note: Codex does not read AGENTS.md because {} is not empty.",
+            "  Note: Codex does not read AGENTS.md because {} is not empty. \
+             To use the skim guide, move its text to AGENTS.md.",
             display_path(&file),
         )
     })

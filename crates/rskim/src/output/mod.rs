@@ -11,8 +11,8 @@
 pub(crate) mod canonical;
 pub(crate) mod fidelity;
 pub(crate) mod guardrail;
+pub(crate) mod kept_lines;
 pub(crate) mod tee;
-pub(crate) mod warnings;
 
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -765,7 +765,6 @@ impl PassthroughTruncator {
 /// | table / query result rows  | `"rows"`          |
 /// | file body / release notes  | `"body lines"`    |
 /// | release / workflow assets  | `"assets"`        |
-/// | object keys (JSON/curl)    | `"object keys"`   |
 /// | generic line output        | `"lines"`         |
 /// | diff file counts           | `"files"`         |
 ///
@@ -825,15 +824,26 @@ pub(crate) fn elision_marker_unbounded(shown_desc: &str, unit: &str) -> String {
     elision_marker_unbounded_with_remedy(shown_desc, unit, ELISION_HINT)
 }
 
-/// Marker for a `git log` view that leaves out commit bodies (ADR-011 class 1).
-/// `None` if no listed commit has a body.
-pub(crate) fn hidden_bodies_marker(bodies: usize, commits: usize) -> Option<String> {
-    (bodies > 0).then(|| {
-        format!(
-            "[skim] git log: commit bodies are hidden ({bodies} of {commits} commits have one) \
-             — {ELISION_HINT}"
-        )
-    })
+/// Marker for a `git log` view that leaves out parts of commits (ADR-011 class
+/// 1): bodies, notes and the parent ids of merges. Each count is exact.
+///
+/// Returns `None` when the view leaves out none of them.
+pub(crate) fn hidden_log_parts_marker(
+    bodies: usize,
+    notes: usize,
+    merges: usize,
+    commits: usize,
+) -> Option<String> {
+    let parts: Vec<String> = [
+        (bodies, "commit bodies are hidden", "have one"),
+        (notes, "notes are hidden", "have one"),
+        (merges, "merge parents are hidden", "are merges"),
+    ]
+    .into_iter()
+    .filter(|&(count, _, _)| count > 0)
+    .map(|(count, what, which)| format!("{what} ({count} of {commits} commits {which})"))
+    .collect();
+    (!parts.is_empty()).then(|| format!("[skim] git log: {} — {ELISION_HINT}", parts.join(", ")))
 }
 
 /// Canonical compressed-output hint emitted to stderr for a non-zero exit

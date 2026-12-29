@@ -1,35 +1,13 @@
-//! Docker CLI parser with three-tier degradation (#117).
+//! `skim docker`: a view of the logs, and the text of the tool for all else.
 //!
-//! Executes `docker` and parses the output into structured `InfraResult`.
+//! - `docker logs`, `docker compose logs` → [`super::run_log`]
 //!
-//! Dispatches to sub-parsers based on `(subcmd, action)`:
-//! - `docker ps` / `docker container ls` → [`ps`]
-//! - `docker images`                      → [`images`]
-//! - `docker inspect`                     → [`inspect`]
-//! - `docker build`                       → [`build`]
-//! - `docker logs`                        → [`logs`]
-//! - `docker compose ps`                  → [`compose::parse_ps`]
-//! - `docker compose logs`                → [`compose::parse_logs`]
-//!
-//! # Safety invariants
-//!
-//! - `docker build`: NEVER inject `--format json` (build doesn't support it)
-//! - `docker inspect`: NEVER inject `--format` (already outputs JSON)
-//! - `docker logs`: NEVER inject any format flag (no format flag exists)
-
-pub(crate) mod build;
-pub(crate) mod compose;
-pub(crate) mod images;
-pub(crate) mod inspect;
-pub(crate) mod logs;
-pub(crate) mod ps;
+//! No other command gets a view. A table (`ps`, `images`, `compose ps`), the JSON
+//! of `inspect` and the text of `build` hold the cause in fields that a shorter
+//! view would leave out.
 
 use std::process::ExitCode;
 
-/// Re-export for sub-module use.
-pub(super) use super::combine_stdout_stderr;
-pub(super) use super::inject_format_json;
-pub(super) use super::log_result_to_infra;
 use crate::analytics::CommandType;
 use crate::cmd::{ToolRunConfig, run_tool};
 
@@ -61,21 +39,8 @@ pub(crate) fn run(args: &[String], ctx: &crate::cmd::RunContext) -> anyhow::Resu
     let action = args.get(sub_idx + 1).map(|s| s.as_str()).unwrap_or("");
 
     match (subcmd, action) {
-        ("ps", _) | ("container", "ls") => {
-            run_tool(CONFIG, args, ctx, ps::prepare_args, ps::parse_impl)
-        }
-        ("images", _) => run_tool(CONFIG, args, ctx, images::prepare_args, images::parse_impl),
-        ("inspect", _) => run_tool(
-            CONFIG,
-            args,
-            ctx,
-            inspect::prepare_args,
-            inspect::parse_impl,
-        ),
-        ("build", _) => run_tool(CONFIG, args, ctx, build::prepare_args, build::parse_impl),
-        ("logs", _) => run_tool(CONFIG, args, ctx, logs::prepare_args, logs::parse_impl),
-        ("compose", "ps") => run_tool(CONFIG, args, ctx, |_| {}, compose::parse_ps),
-        ("compose", "logs") => run_tool(CONFIG, args, ctx, |_| {}, compose::parse_logs),
+        ("logs", _) => super::run_log(CONFIG, args, ctx, "logs"),
+        ("compose", "logs") => super::run_log(CONFIG, args, ctx, "compose logs"),
         _ => run_tool(CONFIG, args, ctx, |_| {}, super::passthrough_parse),
     }
 }

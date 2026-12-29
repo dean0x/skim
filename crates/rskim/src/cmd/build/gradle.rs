@@ -12,6 +12,7 @@
 //! (`--stacktrace`, `--info`, `--debug`, `--full-stacktrace`), falls through
 //! to passthrough to avoid suppressing developer-requested detail.
 
+use std::collections::HashSet;
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
@@ -19,7 +20,8 @@ use regex::Regex;
 
 use super::{BuildParser, run_parsed_command};
 use crate::output::ParseResult;
-use crate::output::canonical::BuildResult;
+use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -81,6 +83,91 @@ static GRADLE_TASK_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^> Task :.+ (?:UP-TO-DATE|FROM-CACHE|SKIPPED)$").expect("valid regex")
 });
 
+/// The lines of a passed run that tell only its progress.
+static GRADLE_PROGRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:> Task :\S+(?: (?:UP-TO-DATE|FROM-CACHE|NO-SOURCE))?|> Configure project .*|",
+        r"Starting a Gradle Daemon\b.*|Download(?:ing)? https?://\S+(?:, took .*)?|",
+        r"\d+ actionable tasks?: [0-9a-z, -]+)$",
+    ))
+    .expect("valid regex")
+});
+
+/// A task that a condition of the build skipped, or a test task that has no test:
+/// `test`, `testSmoke`, `integrationTest`, `smoke-tests`. A test task that is up to date
+/// or comes from the cache passed before, so gradle did not need to run it.
+static GRADLE_NOT_RUN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^> Task (?:\S+ SKIPPED|",
+        r":(?:\S+:)?(?:test(?:[^a-z:\s][^:\s]*)?|[^:\s]*[tT]ests?) NO-SOURCE)$",
+    ))
+    .expect("valid regex")
+});
+
+/// The two lines that end the text of a build. A task can print other text after `BUILD `.
+const GRADLE_END: [&str; 2] = ["BUILD SUCCESSFUL", "BUILD FAILED"];
+
+/// The start of the note about the next Gradle version. No task prints it.
+const GRADLE_VERSION_NOTE: &str = "Deprecated Gradle features were used";
+
+/// The lines that are a heading (`> Task :a:run`, `> Configure project :a`)
+/// above a printed text. Without its heading, the text does not tell its project.
+fn headings_of_text(text: &str) -> HashSet<&str> {
+    let mut found = HashSet::new();
+    let mut heading = None;
+    for line in text.lines().map(str::trim_end) {
+        if line.starts_with("> Task ") || line.starts_with("> Configure project ") {
+            heading = Some(line);
+        } else if GRADLE_END.iter().any(|end| line.starts_with(end))
+            || line.starts_with(GRADLE_VERSION_NOTE)
+        {
+            heading = None;
+        } else if !line.is_empty() && !GRADLE_PROGRESS_RE.is_match(line) {
+            found.extend(heading.take());
+        }
+    }
+    found
+}
+
+/// The view of a run that passed: the result, each task of [`GRADLE_NOT_RUN_RE`], and each
+/// line that is no progress with its heading, up to the bound of [`lines_of_view`]. A line
+/// of a failure gives `None`.
+fn passed_run(text: &str) -> Option<BuildResult> {
+    let mut duration = None;
+    let mut passed = false;
+    let headings = headings_of_text(text);
+    let other = lines_of_view(text.lines(), |line| {
+        if let Some(time) = line.strip_prefix("BUILD SUCCESSFUL in ") {
+            passed = true;
+            duration = parse_gradle_duration(time);
+        } else if GRADLE_NOT_RUN_RE.is_match(line) || headings.contains(line) {
+            return Line::Shown(line.to_string());
+        } else if !GRADLE_PROGRESS_RE.is_match(line) {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    let failed = |line: &String| {
+        line.contains("FAILED") || line.starts_with("e: ") || line.contains(": error: ")
+    };
+    if !passed || other.iter().any(failed) {
+        return None;
+    }
+    let warnings = other
+        .iter()
+        .filter(|line| {
+            // javac names no file for a warning about its options, and a plugin names none.
+            ["w: ", "warning: ", "WARNING:"]
+                .iter()
+                .any(|sign| line.starts_with(sign))
+                || line.contains(": warning: ")
+        })
+        .count();
+    let result = BuildResult::new(true, warnings, 0, duration, vec![]);
+    let result = result.with_warnings(WarningChannel::Detail(other));
+    Some(result.complete_if(true))
+}
+
 // ============================================================================
 // Three-tier parser
 // ============================================================================
@@ -101,6 +188,12 @@ fn parse_gradle(output: &CommandOutput) -> ParseResult<BuildResult> {
     //  for piped input that contains these patterns.)
     // NOTE: We don't check args here since we're parsing output; the verbose
     // bypass is handled at the run() call site by the rewrite rule.
+
+    if output.exit_code == Some(0)
+        && let Some(result) = passed_run(&combined)
+    {
+        return ParseResult::Full(result);
+    }
 
     // Tier 1: Diagnostics
     if let Some(result) = try_tier1_diagnostics(&combined, output.exit_code) {
