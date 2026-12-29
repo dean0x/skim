@@ -597,6 +597,35 @@ fn another_line_of_a_passed_make_stays_in_the_view() {
     }
 }
 
+/// make can ignore the failure of a command. A view says `OK errors: 0` then.
+#[test]
+fn an_ignored_failure_of_a_passed_make_keeps_the_text() {
+    for failure in [
+        "util.c:3:1: error: expected ';' before 'return'\n",
+        "make: *** [Makefile:7: check] Error 1 (ignored)\n",
+    ] {
+        let run = skim_with_stub("make", MAKE_STEPS, failure, &["make"]);
+
+        assert_raw(&run, MAKE_STEPS, failure);
+    }
+}
+
+/// `-n` prints the commands and runs nothing: the user asks for these lines.
+#[test]
+fn the_commands_of_a_dry_run_of_make_stay() {
+    for option in ["-n", "-Bn", "--dry-run", "--just-print", "-p"] {
+        let run = skim_with_stub("make", MAKE_STEPS, "", &["make", option]);
+
+        assert_raw(&run, MAKE_STEPS, "");
+    }
+    // The letters after `-C` and `-f` are a name.
+    for option in ["-Cplan", "-fnew.mk", "--no-print-directory"] {
+        let run = skim_with_stub("make", MAKE_STEPS, "", &["make", option]);
+
+        assert_view(&run, "OK warnings: 0 errors: 0\n");
+    }
+}
+
 /// A line of make about its targets has no short view.
 #[test]
 fn a_sub_make_with_nothing_to_do_keeps_the_text() {
@@ -898,6 +927,8 @@ fn a_warning_of_a_passed_jvm_build_stays() {
         let view = text(&few_run.stdout);
         assert!(view.contains("OK warnings: 1"), "{}", both(&few_run));
         assert!(view.contains(CAUSE), "{}", both(&few_run));
+        // The view holds the whole warning, so no line says that it is a summary.
+        assert_eq!(text(&few_run.stderr), "");
         assert_eq!(
             text(&many_run.stdout).matches(CAUSE).count(),
             11,
@@ -914,10 +945,13 @@ const PLAYWRIGHT_PASSED: &str = "\nRunning 3 tests using 2 workers\n\n\
   1 skipped\n  2 passed (3.4s)\n\nTo open last HTML report run:\n\n  npx playwright show-report\n";
 
 #[test]
-fn a_passed_playwright_run_is_one_line() {
+fn a_passed_playwright_run_is_short_and_names_a_skipped_test() {
     let run = skim_with_stub("playwright", PLAYWRIGHT_PASSED, "", &["playwright", "test"]);
 
-    assert_view(&run, "pass: 2 fail: 0 skip: 1\n");
+    assert_view(
+        &run,
+        "pass: 2 fail: 0 skip: 1\n SKIP: [chromium] \u{203a} example.spec.ts:13:6 \u{203a} later\n",
+    );
 }
 
 #[test]
@@ -959,13 +993,36 @@ fn a_passed_install_is_short() {
         (
             "yarn",
             YARN_PASSED,
-            "yarn install added: 0 removed: 0 changed: 0 warnings: 0\n",
+            "yarn install OK\n success Saved lockfile.\n",
         ),
     ] {
         let run = skim_with_stub(tool, stdout, "", &[tool, "install"]);
 
         assert_view(&run, view);
     }
+}
+
+/// pip can go on after a wheel that it could not build.
+#[test]
+fn a_failed_step_of_a_passed_pip_install_stays() {
+    let failed = "  Building wheel for demo (setup.py): finished with status 'error'\n";
+    let done = failed.replace("error", "done");
+
+    let run = skim_with_stub(
+        "pip",
+        &format!("{failed}{PIP_PASSED}"),
+        "",
+        &["pip", "install"],
+    );
+    let clean = skim_with_stub(
+        "pip",
+        &format!("{done}{PIP_PASSED}"),
+        "",
+        &["pip", "install"],
+    );
+
+    assert!(both(&run).contains("status 'error'"), "{}", both(&run));
+    assert!(!both(&clean).contains("status 'done'"), "{}", both(&clean));
 }
 
 #[test]
@@ -983,7 +1040,13 @@ fn a_warning_of_a_passed_install_stays() {
         let stderr_run = skim_with_stub(tool, passed, &stderr, &[tool, "install"]);
 
         let view = text(&few_run.stdout);
-        assert!(view.contains("warnings: 1"), "{}", both(&few_run));
+        // yarn 1 gives no count that a summary can hold.
+        let summary = if tool == "yarn" {
+            "yarn install OK"
+        } else {
+            "warnings: 1"
+        };
+        assert!(view.contains(summary), "{}", both(&few_run));
         assert!(view.contains(CAUSE), "{}", both(&few_run));
         assert_eq!(text(&stderr_run.stderr), stderr, "{}", both(&stderr_run));
     }

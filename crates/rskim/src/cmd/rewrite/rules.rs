@@ -253,7 +253,15 @@ const BUILD_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["make"],
         rewrite_to: &["skim", "make"],
-        skip_if_flag_prefix: &[],
+        // The commands or the rules of make are what the user asks for.
+        skip_if_flag_prefix: &[
+            "-n",
+            "-p",
+            "--just-print",
+            "--dry-run",
+            "--recon",
+            "--print-data-base",
+        ],
         category: RewriteCategory::Build,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],

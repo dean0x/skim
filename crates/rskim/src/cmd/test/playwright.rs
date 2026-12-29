@@ -51,11 +51,15 @@ static RE_PW_FAIL_LINE: LazyLock<Regex> = LazyLock::new(|| {
 static RE_PW_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(?:Running \d+ tests? using \d+ workers?(?:, shard \d+ of \d+)?|",
-        r"\s*[✓✔-]\s+\d+ .* › .*|\s*\[\d+/\d+\] .* › .*|[·°]+|",
+        r"\s*[✓✔]\s+\d+ .* › .*|\s*\[\d+/\d+\] .* › .*|[·°]+|",
         r"To open last HTML report run:|\s*npx playwright show-report\b.*)$",
     ))
     .expect("valid regex")
 });
+
+/// A skipped test of the list reporter.
+static RE_PW_SKIPPED_TEST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*-\s+\d+ (.* › .*)$").expect("valid regex"));
 
 /// A count line of a passed run: `  3 passed (3.4s)`, `  1 skipped`.
 static RE_PW_TOTAL: LazyLock<Regex> = LazyLock::new(|| {
@@ -74,6 +78,8 @@ fn passed_run(text: &str) -> Option<TestResult> {
                 Some(_) => (pass, ended) = (pass.saturating_add(count), true),
                 None => skip = skip.saturating_add(count),
             }
+        } else if let Some(skipped) = RE_PW_SKIPPED_TEST.captures(line) {
+            return Line::Shown(format!(" SKIP: {}", &skipped[1]));
         } else if !RE_PW_PROGRESS.is_match(line) {
             return Line::Unknown;
         }

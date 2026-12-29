@@ -94,7 +94,12 @@ pub(crate) fn run(
     // The text has no ANSI escape codes, so color sequences (e.g.,
     // `pytest --color=yes`) do not interfere with string matching.
     let cleaned = shared::text_to_parse(&output);
-    let parsed = parse(&cleaned, exit_source);
+    // The stderr of a run that passed shows as it is, so the view holds none of it.
+    let parsed = if matches!(exit_source, ExitSource::Process(Some(0))) {
+        parse(&crate::output::strip_ansi(&output.stdout), exit_source)
+    } else {
+        parse(&cleaned, exit_source)
+    };
     // Piped text that is not pytest output says nothing about the run, so it is
     // no success.
     let failed = exit_source.failed(|| {

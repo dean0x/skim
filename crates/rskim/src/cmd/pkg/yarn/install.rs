@@ -23,14 +23,15 @@ const INSTALL_TEXT: super::super::InstallText = super::super::InstallText {
 
 static RE_YARN_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^(?:yarn install v\S+|\[\d/\d\] .*\.\.\.|success Saved lockfile\.|",
+        r"^(?:yarn install v\S+|\[\d/\d\] .*\.\.\.|",
         r"success Already up-to-date\.|(?:✨ +)?Done in [\d.]+m?s\.)$",
     ))
     .expect("valid regex")
 });
 
-static RE_YARN_CHANGE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^success Saved \d+ new dependenc").expect("valid regex"));
+static RE_YARN_CHANGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^success Saved (?:lockfile\.$|\d+ new dependenc)").expect("valid regex")
+});
 
 static RE_YARN_SAVED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"success Saved lockfile").expect("valid regex"));
@@ -74,8 +75,9 @@ fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
         return ParseResult::Full(result);
     }
 
+    // yarn 1 prints no count of the packages, so the first line gives none.
     if let Some(result) = super::super::passed_install(&INSTALL_TEXT, output, |_| (0, 0)) {
-        return ParseResult::Full(result);
+        return ParseResult::Full(result.with_summary("yarn install OK"));
     }
 
     // Tier 2: Regex on text

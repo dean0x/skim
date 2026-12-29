@@ -119,7 +119,7 @@ fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     let combined = combine_stdout_stderr(output);
 
     if let Some(result) = clean_run(output.exit_code, &combined) {
-        return ParseResult::Full(result);
+        return ParseResult::Full(result.with_stderr_read());
     }
 
     if let Some(result) = try_parse_check_structured(&combined) {
@@ -156,7 +156,7 @@ fn parse_format_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     let combined = combine_stdout_stderr(output);
 
     if let Some(result) = clean_run(output.exit_code, &combined) {
-        return ParseResult::Full(result);
+        return ParseResult::Full(result.with_stderr_read());
     }
 
     if let Some(result) = try_parse_format_structured(&combined) {

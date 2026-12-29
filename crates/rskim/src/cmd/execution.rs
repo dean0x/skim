@@ -251,7 +251,7 @@ pub(crate) fn emit_raw_passthrough(raw: &str) -> io::Result<(&'static str, Stdou
 /// is inert there. That arm is routed here as defense in depth: if the gate is
 /// ever narrowed, the leak returns.
 ///
-/// The generic tool arm (`run_parsed_command_with_fallback`) **is** reachable,
+/// The generic tool arm (`run_parsed_command_on_route`) **is** reachable,
 /// because the ADR-022 gate is git-only. Measured on the same baseline:
 /// `skim curl -s file://<body>` on a 27 B body with no trailing newline served
 /// 28 B, and on a 1 B body served 2 B — trailing-newline-only, exit 0, zero
@@ -693,74 +693,6 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
     ///
     /// Default: `false` (passthrough bypasses parse_impl as normal).
     pub never_passthrough: bool,
-}
-
-/// The command that the user typed, as a second run for the raw text of a view.
-///
-/// A handler can add a flag that changes the content (`gh … --json <fields>`), and then
-/// the raw text of the run is not what the typed command prints. So if the body is the
-/// text of the tool (the view is not proven, the parser gives a text, or the view is not
-/// smaller), the typed command runs and is the answer: its stdout, its stderr and its
-/// exit code, also if it fails.
-///
-/// [`ParsedCommandConfig::raw_override`] has such a text before the comparison, so each
-/// call pays for a second run. For a remote API that is too much. `RawFallback` starts
-/// nothing before [`RawFallback::resolve`], and only a body that is the text of the tool
-/// calls that.
-///
-/// # What the caller must ensure
-///
-/// 1. **The command only reads.** It runs two times. Never arm it for a command that
-///    creates, changes or deletes something, or for `gh api`, which sends each HTTP
-///    method that its caller asks for.
-/// 2. **Skim changed the arguments.** Else the first run is the typed command.
-///    [`should_arm_raw_fallback`] checks that.
-/// 3. **`forward_stderr: false`.** No test has a second run with `true`.
-///    [`run_tool_inner`] asserts it.
-/// 4. **No stream.** `resolve` holds the whole output, as the sink does.
-pub(crate) struct RawFallback<'a> {
-    program: &'a str,
-    /// The arguments before `prepare_args` added one.
-    args: Vec<String>,
-    env_overrides: &'a [(&'a str, &'a str)],
-    /// [`ParsedCommandConfig::skip_ansi_strip`], so that both arms of the comparison
-    /// treat escape sequences in the same way.
-    skip_ansi_strip: bool,
-}
-
-impl<'a> RawFallback<'a> {
-    /// Keep the arguments of the user. This runs nothing.
-    pub(crate) fn new(
-        program: &'a str,
-        args: &[String],
-        env_overrides: &'a [(&'a str, &'a str)],
-        skip_ansi_strip: bool,
-    ) -> Self {
-        Self {
-            program,
-            args: args.to_vec(),
-            env_overrides,
-            skip_ansi_strip,
-        }
-    }
-
-    /// Run the typed command.
-    ///
-    /// # Errors
-    ///
-    /// The command cannot start ([`crate::runner::is_spawn_error`]), or skim cannot read
-    /// its output.
-    fn resolve(&self) -> anyhow::Result<CommandOutput> {
-        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        let output = CommandRunner::new().run_with_env(self.program, &args, self.env_overrides)?;
-        if self.skip_ansi_strip {
-            return Ok(output);
-        }
-        Ok(CommandOutput {
-            stdout: crate::output::strip_ansi(&output.stdout),
-            ..output
-        })
-    }
 }
 
 /// How a child process's exit status should steer output handling. (#317)
@@ -1331,29 +1263,6 @@ fn emit_compressed_hint(hint: Option<&str>) {
     }
 }
 
-/// The line that names the warnings of the child's stderr that the served view does
-/// not show, or `None` if it shows each one.
-///
-/// Loss-bearing, so unconditional (ADR-011 class 1). Write it before the body, as
-/// [`emit_compressed_hint`] does.
-pub(crate) fn hidden_warnings_notice(
-    program: &str,
-    format: OutputFormat,
-    stderr: &str,
-    shown: &str,
-) -> Option<String> {
-    let count = crate::output::warnings::hidden_warnings(program, stderr, shown);
-    (count > 0).then(|| {
-        let remedy = remedy_for(&RemedyCtx {
-            tool: program,
-            output_format: format,
-            passthrough_reproduces_argv: format == OutputFormat::Text
-                || super::dispatch::passthrough_strips_json(program),
-        });
-        crate::output::warnings::hidden_warnings_marker(program, count, &remedy)
-    })
-}
-
 /// Parameters for recording token savings and emitting the analytics event.
 ///
 /// Bundles the fields that [`record_and_report`] needs, replacing the
@@ -1459,14 +1368,12 @@ where
         let (result, failed) = parse(output, source);
         ((result, false), failed)
     };
-    run_parsed_command_with_fallback(config, parse, None, typed, None, None)
+    run_parsed_command_on_route(config, parse, typed, None, None)
 }
 
 /// What an argument that skim added did to a run, next to the change of the format.
 ///
-/// The second run after a refusal is not a [`RawFallback`]: that one replaces the text of
-/// a good run, and the first text stays if the second run cannot start. Here only the
-/// second run has an answer.
+/// Only after a refusal does the command run a second time. The first run did nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FlagEffect {
     /// The tool does not know the argument, and ended before it did anything. The
@@ -1485,18 +1392,7 @@ type EffectOf = fn(&CommandOutput) -> Option<FlagEffect>;
 /// the body. `SKIM_PASSTHROUGH=1` streams the child and does not call it.
 pub(crate) type OutputFilter = fn(CommandOutput) -> CommandOutput;
 
-/// [`run_parsed_command_with_exit`] with a lazy raw fallback (PF-024).
-///
-/// `raw_fallback` is consulted at exactly one place: where the body of the answer is
-/// the text of the tool (a view that is not proven, a parser that gives its own text,
-/// or a view that is not smaller than the text). There it replaces the injected
-/// command's stdout with the output of the user's literal argv.  Passing `None`
-/// reproduces `run_parsed_command_with_exit` byte for byte.
-///
-/// It is a parameter rather than a [`ParsedCommandConfig`] field because it is
-/// not a static declaration about a handler: it is built from the runtime argv
-/// the user typed, which only the `run_tool` bridge has (`prepare_args` has
-/// already mutated the copy this function receives).
+/// [`run_parsed_command_with_exit`] with the policy of a [`ToolRoute`].
 ///
 /// `typed` is the command as the user typed it, and `config.args` is the one with the
 /// arguments that skim added. With `SKIM_PASSTHROUGH=1` skim starts the typed one, in the
@@ -1504,10 +1400,9 @@ pub(crate) type OutputFilter = fn(CommandOutput) -> CommandOutput;
 /// `effect_of` is there if an added argument can have a [`FlagEffect`].
 ///
 /// `parse` gives the answer of the `parse_fn` of [`run_tool_inner`].
-fn run_parsed_command_with_fallback<T>(
+fn run_parsed_command_on_route<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
     parse: impl FnOnce(&CommandOutput, ExitSource) -> ((ParseResult<T>, bool), bool),
-    raw_fallback: Option<RawFallback<'_>>,
     typed: &[String],
     effect_of: Option<EffectOf>,
     filter: Option<OutputFilter>,
@@ -1742,9 +1637,7 @@ where
     );
 
     let _ = result.emit_markers(&mut io::stderr().lock());
-    // `mut`: when a RE-RUN gives the body, the status is re-paired with the
-    // invocation whose bytes the reader gets.
-    let mut code = i32::from(source.code(failed));
+    let code = i32::from(source.code(failed));
     let label = format_analytics_label(family, program, &args.join(" "));
     let tier_name = result.tier_name();
 
@@ -1784,11 +1677,6 @@ where
         // against what the user's literal command would have produced — so an
         // "expansion" relative to the user's command could pass the guard while
         // a genuine "compression" could fail it.
-        //
-        // `raw_fallback` is deliberately NOT consulted here.  Resolving it spawns
-        // the user's command (for `gh`, a second network round trip) and this
-        // guard runs on every invocation, so reading it here would reinstate the
-        // eager cost that type exists to defer.
         let stdout = raw_override.as_deref().unwrap_or(&output.stdout);
         // A view that stands for stderr replaces both streams.
         let raw = if stands_for_stderr && !output.stderr.is_empty() {
@@ -1804,35 +1692,6 @@ where
         savings_decision(&raw, &shown) == SavingsDecision::Passthrough
     });
     let body_is_text = view_is_not_smaller || matches!(result, ParseResult::Passthrough(_));
-
-    // The body is the text of the tool. The typed command gives it if skim added an
-    // argument. Piped text is no run, so nothing runs again for it.
-    let typed_run = match raw_fallback.filter(|_| {
-        body_is_text && raw_override.is_none() && matches!(source, ExitSource::Process(_))
-    }) {
-        None => None,
-        Some(fallback) => match fallback.resolve() {
-            Ok(run) => Some(run),
-            Err(error) if crate::runner::is_spawn_error(&error) => {
-                // The reader gets another text than the one of the typed
-                // command, so this line does not depend on the debug mode.
-                let _ = write_line_to_stderr(&format!(
-                    "[skim] {program}: the second run, of the command that you \
-                     typed, could not start ({error}). This is the output with \
-                     the arguments that skim added. Run '{program}' again for \
-                     the output of your command"
-                ));
-                None
-            }
-            Err(error) => return Err(error),
-        },
-    };
-    // Body, stderr and exit code are always those of one run.
-    if let Some(run) = &typed_run {
-        let source = ExitSource::Process(run.exit_code);
-        emit_signal_notice_if_due(false, program, source);
-        code = i32::from(source.code(false));
-    }
 
     // The raw artifact that corresponds to the bytes actually served, when that
     // is NOT this child's stdout.  `None` means "served `output.stdout`", so the
@@ -1881,17 +1740,16 @@ where
             (output.stdout.clone(), tier)
         }
     } else if body_is_text {
-        // The body is, in this order: the text that the handler has, the second run of
-        // the typed command, the text of the parser, the text of the run.
+        // The body is, in this order: the text that the handler has, the text of the
+        // parser, the text of the run.
         let served = raw_override
             .as_deref()
-            .or(typed_run.as_ref().map(|run| run.stdout.as_str()))
             .unwrap_or_else(|| match &result {
                 ParseResult::Passthrough(text) => text,
                 _ => &output.stdout,
             })
             .to_owned();
-        if raw_override.is_some() || typed_run.is_some() {
+        if raw_override.is_some() {
             served_raw = Some(served.clone());
         }
         if output_format == OutputFormat::Json {
@@ -1932,16 +1790,11 @@ where
 
     // A parser can put both streams in its text. Then the stderr shows one time.
     let body_holds_stderr = !forward_stderr
-        && typed_run.is_none()
         && matches!(&result, ParseResult::Passthrough(text)
             if *text != output.stdout && text.contains(&output.stderr));
-    let stderr_to_forward = match typed_run {
-        Some(run) => Some(run.stderr),
-        None if stands_for_stderr && !body_is_text && !forward_stderr => None,
-        None if body_holds_stderr => None,
-        None => Some(child_stderr),
-    }
-    .filter(|text| !text.is_empty());
+    let view_holds_stderr = stands_for_stderr && !body_is_text && !forward_stderr;
+    let stderr_to_forward = Some(child_stderr)
+        .filter(|text| !(view_holds_stderr || body_holds_stderr || text.is_empty()));
 
     // R3 — "never emptier than raw": when skim injected a format flag that
     // makes stdout empty on success (e.g. mypy --output json on a clean run),
@@ -1980,9 +1833,9 @@ where
     record_and_report(RecordReport {
         show_stats,
         // The raw side of the row is the artifact that was SERVED, which is
-        // `output.stdout` unless the guard substituted a pre-captured or re-run
-        // body — in which case raw == compressed and the row records a truthful
-        // 0 instead of a ratio between two different commands' outputs.
+        // `output.stdout` unless the guard substituted a pre-captured body: then
+        // raw == compressed and the row records a truthful 0 instead of a ratio
+        // between two different commands' outputs.
         original_stdout: served_raw.unwrap_or(output.stdout),
         compressed,
         rec,
@@ -2173,70 +2026,6 @@ where
     )
 }
 
-/// Whether the ADR-001 raw fallback should be armed for this invocation.
-///
-/// Two independent conditions, and both are necessary:
-///
-/// - `rerunnable` — the ROUTE's idempotence opt-in ([`run_tool_rerunnable`]).  A
-///   command that creates, mutates or deletes anything is never re-run to improve
-///   a display, whatever `prepare_args` did to its argv.
-/// - `prepared_args != user_args` — `prepare_args` actually injected something on
-///   THIS call.  When it did not (every `inject_json_fields` caller leaves the
-///   argv alone once the user supplied `--json` themselves), the child is about
-///   to run the command the user typed, so its stdout already *is* their bytes
-///   and a re-run would spawn an identical command — for `gh`, a second network
-///   round trip that cannot change a single byte of what the reader receives.
-///
-/// A pure predicate so the second condition is testable without a live command:
-/// the route opt-in is a static allow-list that a test can restate, but "did this
-/// invocation inject?" is a property of the argv pair and nothing else.
-fn should_arm_raw_fallback(
-    rerunnable: bool,
-    user_args: &[String],
-    prepared_args: &[String],
-) -> bool {
-    rerunnable && prepared_args != user_args
-}
-
-/// [`run_tool`] for a **read-only** route whose `prepare_args` injects a
-/// content-changing flag.
-///
-/// When the body is the text of the tool, it comes from one run of the user's
-/// literal argv instead of the injected command's stdout (PF-024).  Nothing else
-/// changes: the extra run happens only then, via [`RawFallback`], which is why
-/// this is a separate entry point rather than a `ToolRunConfig` field — the decision belongs to the *route*, not to the
-/// tool, and `gh`'s single `CONFIG` serves both read-only and non-idempotent
-/// routes.
-///
-/// Calling this is a *permission*, not an instruction: `run_tool_inner` arms the
-/// fallback only when `prepare_args` actually mutated the argv for this
-/// invocation, so a route the user already steered (`gh pr list --json …`) pays
-/// for no second run even though it opted in here.
-///
-/// **Caller obligations:** the command must be idempotent, and the config must
-/// leave `forward_stderr` false.  See [`RawFallback`] for all four.
-// No handler needs a second run now.
-#[allow(dead_code)]
-pub(crate) fn run_tool_rerunnable<T>(
-    config: ToolRunConfig<'_>,
-    args: &[String],
-    ctx: &RunContext,
-    prepare_args: impl FnOnce(&mut Vec<String>),
-    parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<T>,
-) -> anyhow::Result<std::process::ExitCode>
-where
-    T: AsRef<str> + serde::Serialize + RunView,
-{
-    run_tool_inner(
-        config,
-        args,
-        ctx,
-        prepare_args,
-        |output, source| ((parse_fn(output), false), source.failed(|| false)),
-        ToolRoute::Rerunnable,
-    )
-}
-
 /// [`run_tool`] for a tool whose output goes through an [`OutputFilter`] first.
 /// Skim adds no argument.
 pub(crate) fn run_tool_filtered<T>(
@@ -2263,7 +2052,6 @@ where
 #[derive(Clone, Copy)]
 pub(crate) enum ToolRoute {
     Plain,
-    Rerunnable,
     /// The caller resolved stdin: a query does that before sink selection, and a subcommand
     /// is no path. The command never re-runs for raw output.
     Query(ResolvedStdin),
@@ -2273,7 +2061,7 @@ pub(crate) enum ToolRoute {
     Filtered(OutputFilter),
 }
 
-/// Shared execution path for plain, rerunnable, and query routes.
+/// Shared execution path for each [`ToolRoute`].
 ///
 /// `parse_fn` also gets where the output comes from: piped text has no exit code. Next to
 /// the result it says whether the view has each fact that the plain text gives for each
@@ -2291,7 +2079,6 @@ pub(crate) fn run_tool_inner<T>(
 where
     T: AsRef<str> + serde::Serialize + RunView,
 {
-    let rerunnable = matches!(route, ToolRoute::Rerunnable);
     let mut cmd_args = args.to_vec();
     prepare_args(&mut cmd_args);
     // A caller who asked for the format gets the empty output of the tool.
@@ -2299,38 +2086,11 @@ where
         .synthesize_success_line
         .filter(|_| adds_json_format(args, &cmd_args));
 
-    // Arm the ADR-001 raw fallback only where a second invocation can change
-    // what the reader gets.  `rerunnable` is the route's idempotence opt-in; the
-    // argv comparison is the second, independent condition (obligation 2 on
-    // `RawFallback`): when `prepare_args` left the argv alone — every
-    // `inject_json_fields` caller does when the user passed `--json` themselves —
-    // the child is about to run the command the user typed, so `output.stdout`
-    // already IS their bytes and a re-run would spawn an identical command for
-    // nothing.  PF-024's 2026-09-25 amendment: do not pay for bytes that cannot
-    // differ from the ones already in hand.
-    //
-    // Nothing is executed here.  `RawFallback` copies the user's argv (untouched
-    // by `prepare_args`, which mutates the `cmd_args` clone) and holds it.
-    debug_assert!(
-        !(rerunnable && config.forward_stderr),
-        "{}: no test covers a second run with forward_stderr",
-        config.program
-    );
-    let raw_fallback = should_arm_raw_fallback(rerunnable, args, &cmd_args).then(|| {
-        RawFallback::new(
-            config.program,
-            args,
-            config.env_overrides,
-            config.skip_ansi_strip,
-        )
-    });
-
     let stdin = match route {
         ToolRoute::Query(stdin) => stdin,
-        ToolRoute::Plain
-        | ToolRoute::Rerunnable
-        | ToolRoute::FlagMatters(_)
-        | ToolRoute::Filtered(_) => StdinRead::ToEof.for_args(args).into(),
+        ToolRoute::Plain | ToolRoute::FlagMatters(_) | ToolRoute::Filtered(_) => {
+            StdinRead::ToEof.for_args(args).into()
+        }
     };
     let filter = match route {
         ToolRoute::Filtered(filter) => Some(filter),
@@ -2340,7 +2100,7 @@ where
         ToolRoute::FlagMatters(effect_of) => Some(effect_of),
         _ => None,
     };
-    run_parsed_command_with_fallback(
+    run_parsed_command_on_route(
         ParsedCommandConfig {
             program: config.program,
             args: &cmd_args,
@@ -2365,7 +2125,6 @@ where
             never_passthrough: config.never_passthrough,
         },
         parse_fn,
-        raw_fallback,
         args,
         effect_of,
         filter,
@@ -3785,104 +3544,6 @@ mod tests {
         );
     }
 
-    // ========================================================================
-    // RawFallback — the LAZY counterpart to raw_override (PF-024)
-    // ========================================================================
-
-    #[cfg(unix)]
-    fn sh_fallback(script: &str, skip_ansi_strip: bool) -> RawFallback<'static> {
-        let args = ["-c".to_string(), script.to_string()];
-        RawFallback::new("sh", &args, &[], skip_ansi_strip)
-    }
-
-    /// The command leaves a file, so the test sees when it runs.
-    #[cfg(unix)]
-    #[test]
-    fn raw_fallback_construction_does_not_run_the_command() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let marker = dir.path().join("ran");
-        let fallback = sh_fallback(&format!("touch '{}'", marker.display()), true);
-
-        assert!(!marker.exists());
-        let _ = fallback.resolve();
-        assert!(marker.exists());
-    }
-
-    /// Each run that started is an answer: an empty one, a failed one, and one that a
-    /// signal stopped.
-    #[cfg(unix)]
-    #[test]
-    fn raw_fallback_gives_each_run_that_started_as_it_is() {
-        for (script, stdout, stderr, code) in [
-            ("printf 'user bytes\\n'", "user bytes\n", "", Some(0)),
-            ("exit 0", "", "", Some(0)),
-            ("printf 'pending\\n'; exit 8", "pending\n", "", Some(8)),
-            ("printf part; printf no >&2; exit 3", "part", "no", Some(3)),
-            ("printf part; kill -9 $$", "part", "", None),
-        ] {
-            let run = sh_fallback(script, true).resolve().unwrap();
-            assert_eq!(
-                (run.stdout.as_str(), run.stderr.as_str(), run.exit_code),
-                (stdout, stderr, code),
-                "{script}"
-            );
-        }
-    }
-
-    #[test]
-    fn raw_fallback_of_a_missing_program_is_a_spawn_error() {
-        let fallback = RawFallback::new("skim-no-such-program-b7f1", &[], &[], true);
-        assert!(crate::runner::is_spawn_error(
-            &fallback.resolve().unwrap_err()
-        ));
-    }
-
-    /// Both arms of the size comparison treat escape sequences in the same way. `gh` sets
-    /// `skip_ansi_strip: true`, so no integration test reaches the other value.
-    #[cfg(unix)]
-    #[test]
-    fn raw_fallback_mirrors_the_configs_ansi_strip() {
-        // The escape bytes are in the argument: not each `printf` knows `\033`.
-        let script = "printf 'a\u{1b}[31mb\u{1b}[0m\\n'";
-        for (skip_ansi_strip, expected) in [(true, "a\u{1b}[31mb\u{1b}[0m\n"), (false, "ab\n")] {
-            let run = sh_fallback(script, skip_ansi_strip).resolve().unwrap();
-            assert_eq!(run.stdout, expected);
-        }
-    }
-
-    // ========================================================================
-    // should_arm_raw_fallback — the per-invocation arming condition
-    // ========================================================================
-
-    fn owned_argv(parts: &[&str]) -> Vec<String> {
-        parts.iter().map(|s| (*s).to_string()).collect()
-    }
-
-    /// A second invocation can only change what the reader gets when
-    /// `prepare_args` actually injected something.  `gh pr list` injects and is
-    /// armed; the same route with the user's own `--json` is not, because
-    /// `inject_json_fields` leaves that argv alone — so the re-run would spawn a
-    /// command identical to the one whose bytes are already in hand.
-    #[test]
-    fn arming_requires_an_actual_injection() {
-        let user = owned_argv(&["pr", "list"]);
-        let injected = owned_argv(&["pr", "list", "--json", "number,title"]);
-        assert!(should_arm_raw_fallback(true, &user, &injected));
-        assert!(
-            !should_arm_raw_fallback(true, &user, &user),
-            "an un-mutated argv means the child is about to run the user's own \
-             command; a re-run would be a second round trip for the same bytes"
-        );
-    }
-
-    /// The route opt-in stays necessary: a non-idempotent route is never armed,
-    /// however much `prepare_args` injected into it.
-    #[test]
-    fn arming_requires_the_route_opt_in() {
-        let user = owned_argv(&["pr", "create", "--fill"]);
-        let injected = owned_argv(&["pr", "create", "--fill", "--json", "number"]);
-        assert!(!should_arm_raw_fallback(false, &user, &injected));
-    }
     // ========================================================================
     // F13 — the ADR-001 `Passthrough`-verdict sink is byte-exact
     //

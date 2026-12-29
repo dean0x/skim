@@ -14,14 +14,13 @@ pub(crate) mod tsc;
 use std::borrow::Cow;
 use std::process::ExitCode;
 
-use crate::cmd::OutputFormat;
 use crate::cmd::execution::{
     ExitSource, SavingsDecision, StdoutStatus, emit_raw_passthrough_split,
-    emit_signal_notice_if_due, exit_code_from_status, hidden_warnings_notice, pipe_closed_exit,
-    raw_unless_view_is_proven, savings_decision, write_line_to_stdout, write_to_stderr,
+    emit_signal_notice_if_due, exit_code_from_status, pipe_closed_exit, raw_unless_view_is_proven,
+    savings_decision, write_line_to_stdout, write_to_stderr,
 };
 use crate::output::ParseResult;
-use crate::output::canonical::BuildResult;
+use crate::output::canonical::{BuildResult, ReportsFailure};
 use crate::runner::{CommandOutput, CommandRunner, Launch};
 
 // ============================================================================
@@ -152,6 +151,8 @@ fn print_help() {
 #[must_use]
 fn summarised_diagnostics(result: &ParseResult<BuildResult>) -> usize {
     match result {
+        // The proven view of a run that passed holds each warning as the tool prints it.
+        ParseResult::Full(r) | ParseResult::Degraded(r, _) if r.success && r.is_complete() => 0,
         // An entry with the whole text of the tool lost nothing.
         ParseResult::Full(r) | ParseResult::Degraded(r, _) => {
             r.errors.saturating_sub(r.errors_in_full) + r.warnings
@@ -192,6 +193,8 @@ fn rolled_up_warnings(result: &ParseResult<BuildResult>) -> usize {
 
 /// How the output of a build tool is read.
 pub(super) struct BuildParser {
+    /// The proof of a run that passed covers both streams: the runner shows no stderr
+    /// next to its view.
     parse: fn(&CommandOutput) -> ParseResult<BuildResult>,
     /// The output of the command that the user typed, made from the output of the
     /// command that skim ran. `None` if skim added no format to the command.
@@ -330,13 +333,6 @@ pub(super) fn run_parsed_command(
             diagnostics,
             rolled_up,
         ));
-        notices.push('\n');
-    }
-    if !stderr_follows
-        && let Some(notice) =
-            hidden_warnings_notice(program, OutputFormat::Text, &output.stderr, body)
-    {
-        notices.push_str(&notice);
         notices.push('\n');
     }
 

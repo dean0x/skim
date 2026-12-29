@@ -51,21 +51,25 @@ Some views of cloud, network and database tools:
 ## Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`
 - Extracts failures, assertions, pass/fail counts while stripping noise
-- Three-tier degradation from structured parse to regex fallback to passthrough
+- A run that passed gives its counts. A warning, a text that a test printed and the name of a skipped test stay in the view. With more than 10 lines that skim does not know, the text of the tool shows
+- `skim vitest`, `skim jest`, `skim playwright` and `skim cypress` run the command as you typed it, without an added reporter
 
 ## Build Output Compression
 - `skim cargo build`, `skim cargo clippy`, `skim make`, `skim tsc`
-- Extracts errors, warnings, and summaries
+- A clean build gives one line. A build with a compiler warning in `cargo` shows the whole text of cargo
+- `make`, `gradle` and `mvn` keep each warning and each line that is no known build step
+- `make -n` and `make -p` print their own output
 
 ## Lint Output Compression
 - `skim eslint`, `skim ruff`, `skim mypy`, `skim golangci-lint`, `skim prettier`, `skim rustfmt`, `skim biome`, `skim dprint`, `skim oxlint`, `skim black`, `skim gofmt`
 - Extracts errors and warnings with severity grouping
 - A clean run of `eslint` or `golangci-lint` 1 prints nothing, as the tool itself does. Use the exit code in scripts
-- Three-tier degradation from structured parse to regex fallback to passthrough
+- A warning that a linter writes on stderr shows as it is, next to the view
 
 ## Package Manager Compression
 - `skim npm`, `skim pnpm`, `skim pip`, `skim cargo audit`
 - Extracts vulnerabilities, version conflicts, and dependency issues
+- An install that passed keeps the names of the new packages, each warning and the stderr of the tool
 
 ## Git Output Compression (`skim git`)
 A short view never leaves out a line that skim does not know. A warning of git on stderr always shows.

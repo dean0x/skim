@@ -25,7 +25,7 @@ updated: 2026-12-29
 - **KB-INV-4** The explicit wrapper help checks match supported flags only before `--`. `wants_skim_help` matches `--help` and `-h`; file, infra and database dispatchers intercept only `--help`.
 - **KB-INV-5** Give each new stderr notice a class before you add it. If the reader can see less than the raw output, or something different, the notice is a marker and always prints. If it prints only when skim serves raw without a loss, use `crate::debug_log!`. The line about a run that is not in `skim stats` (`analytics/unsaved.rs`) is in neither class: it is not about the view, and it comes last.
 - **KB-INV-6** Write a marker before the stdout content that it describes. An agent can show only the start of a long output, so a marker at the end is not seen. See "Stderr Notices: Order and Cost".
-- **KB-INV-7** A view of an `infra` or `db` tool goes out only if its parser proved that it knows each line or field that the view leaves out (`complete_if`, default `false`; `build-parsers` KB-INV-10). Else the reader gets the text of the tool. On a route with `run_tool_rerunnable`, where skim added an argument, that text comes from one run of the typed command: so it is for each body that is not a view, also a text that the parser gives. Piped text starts no second run.
+- **KB-INV-7** A view of an `infra` or `db` tool goes out only if its parser proved that it knows each line or field that the view leaves out (`complete_if`, default `false`; `build-parsers` KB-INV-10). Else the reader gets the text of the tool. Skim adds no argument to these tools, so that text is what the typed command prints.
 - **KB-INV-8** The stderr of a passed `infra` or `db` run shows byte for byte on stderr, unless a proven view stands for it (`knows_stderr`) or the body holds it (`build-parsers` KB-INV-14).
 - **KB-INV-9** `docker` and `kubectl` have a view for `logs` only (`cmd::infra::run_log`, also `docker compose logs`). Do not add a table, `describe`, `inspect` or `build` view, or a rewrite rule with no view: a field or a line that such a view leaves out can tell the cause. A typed `--timestamps` or `-t` keeps the log as the tool wrote it, and the hook does not rewrite that command.
 - **KB-INV-10** The log engine (`rskim-compress/src/log.rs`, lossy path; also `skim log`) merges two lines only if they are equal apart from the time, with the same case. A line with no level merges only with the line before it, and so does a record with a detail after it. The group of the newest line goes last. A JSON line keeps each field but the time. A long stack trace keeps its first 3 and last 3 frames with an exact count. Input above `MAX_INPUT_LINES` gets no view. `docker` and `kubectl` logs keep debug lines; `skim log` hides them with an exact count, but a DEBUG record of more than one line stays. A view that left a time out says so on its first line, and names the way to keep the times.
@@ -205,12 +205,6 @@ Limitations 1 and 2 cost bytes; limitation 3 fails toward lossless passthrough.
 Only set for **read-only / idempotent** handlers. 
 
 **The generalization is partial — verify per handler before assuming it applies.** Every `cmd/pkg/*` subcommand has the gap: its guard baseline is the output of the injected command. `git status` needs no override, because it runs only the typed command.
-
-**The second run is the whole answer (`RawFallback::resolve` in `cmd/execution.rs`).** It runs only if the size comparison drops the view. No handler uses `run_tool_rerunnable` now.
-- If the command starts, its stdout, its stderr and its exit code go to the reader, also if it fails. The text of the first run does not show. A signal gives exit code 1 and the signal line.
-- Only if the command cannot start, the output of the first run stays, with its exit code. One unconditional stderr line then gives the reason.
-- The analytics row holds the text that shows, with the tier `passthrough`.
-- The command runs two times. So use `run_tool_rerunnable` only for a route that only reads.
 
 ### `gh`: only `run watch` has a view
 

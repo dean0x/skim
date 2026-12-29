@@ -80,7 +80,8 @@ impl RunView for FileResult {
     }
 }
 
-/// `npm run` gives text: it checks the typed result of its program first.
+/// The parsers of `terraform`, `aws`, `curl`, `wget` and `dig` give a text only after
+/// they proved it. Else they give the text of the tool.
 impl RunView for String {
     fn may_replace_raw(&self, _failed: bool) -> bool {
         true
@@ -703,6 +704,9 @@ pub(crate) struct LintResult {
     /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
     #[serde(skip)]
     complete: bool,
+    /// See [`LintResult::with_stderr_read`].
+    #[serde(skip)]
+    read_stderr: bool,
 }
 
 // ============================================================================
@@ -774,6 +778,7 @@ impl LintResult {
             rendered,
             list: None,
             complete: false,
+            read_stderr: false,
         }
     }
 
@@ -810,6 +815,15 @@ impl LintResult {
     /// Whether the parser proved that the report has no finding.
     pub(crate) fn is_proven_clean(&self) -> bool {
         self.complete && !self.reports_failure() && self.notes.is_empty()
+    }
+
+    /// The same result of a parser that also read the stderr of the run: its proof
+    /// covers each line of both streams.
+    pub(crate) fn with_stderr_read(self) -> Self {
+        Self {
+            read_stderr: true,
+            ..self
+        }
     }
 
     /// The same result with a line about the run in each form. It is no cause of a failure.
@@ -905,6 +919,14 @@ impl PkgResult {
         }
     }
 
+    /// The same result with another first line. The details stay below it.
+    pub(crate) fn with_summary(self, summary: &str) -> Self {
+        let lines = std::iter::once(summary.to_string());
+        let details = self.details.iter().map(|detail| format!(" {detail}"));
+        let rendered = lines.chain(details).collect::<Vec<_>>().join("\n");
+        Self { rendered, ..self }
+    }
+
     /// Recompute rendered field if empty (e.g., after deserialization)
     pub(crate) fn ensure_rendered(&mut self) {
         if self.rendered.is_empty() {
@@ -961,6 +983,10 @@ impl ReportsFailure for LintResult {
     /// not fail a run; their parsers say so with [`ReportsFailure::is_complete`].
     fn reports_failure(&self) -> bool {
         self.errors > 0 || self.warnings > 0 || !self.groups.is_empty() || self.no_files
+    }
+
+    fn knows_stderr(&self) -> bool {
+        self.read_stderr && self.complete
     }
 
     fn is_complete(&self) -> bool {

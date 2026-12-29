@@ -57,6 +57,8 @@ static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
         // `npm install added: 1 removed: 0 changed: 0 warnings: 0`. This form has
         // no place for a failure.
         r"\w+ install added: \d+ removed: \d+ changed: \d+ warnings: \d+",
+        // yarn 1 gives no count.
+        r"yarn install OK",
         // `npm audit critical: 0 high: 0 moderate: 0 low: 0 total: 0`
         r"\w+ audit critical: 0 high: 0 moderate: 0 low: 0 total: 0",
         // `npm outdated 0 packages`
@@ -1183,7 +1185,7 @@ fn a_failed_build_never_looks_like_a_success() {
             .failing(File("build/make_errors.txt"), "'foo' undeclared")
             .code(2),
         row(&["make"], File("build/make_nothing.txt")).raw_when_passed().code(2),
-        row(&["make"], File("build/make_warnings_only.txt")).raw_when_passed().code(2),
+        row(&["make"], File("build/make_warnings_only.txt")).code(2),
         row(&["tsc"], Inline(""))
             .failing(tsc_fail, "TS1005")
             .code(2),

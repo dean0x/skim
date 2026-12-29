@@ -32,11 +32,14 @@ const INSTALL_TEXT: super::InstallText = super::InstallText {
 
 static RE_PIP_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^\s*(?:Collecting |Downloading |Using cached |Obtaining |Requirement already satisfied: |",
-        r"Installing collected packages: |Preparing metadata |Installing build dependencies|",
-        r"Getting requirements to build |Building wheels? for |Created wheel for |",
+        r"^\s*(?:(?:Collecting |Downloading |Using cached |Obtaining |Requirement already satisfied: |",
+        r"Installing collected packages: |Building wheels for collected packages: |Created wheel for |",
         r"Stored in directory: |Successfully built |Attempting uninstall: |",
-        r"Found existing installation: |Uninstalling .+:$|Successfully uninstalled |━)",
+        r"Found existing installation: |Uninstalling .+:$|Successfully uninstalled |━).*|",
+        // A step that ended with `error` has another form.
+        r"(?:Preparing metadata|Installing (?:build|backend) dependencies|",
+        r"Getting requirements to build |Building (?:editable |wheel )?for )[^:]*",
+        r"(?: \.\.\. done|: (?:started|still running\.\.\.|finished with status 'done')))$",
     ))
     .expect("valid regex")
 });

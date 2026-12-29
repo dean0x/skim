@@ -162,11 +162,6 @@ where
     )
 }
 
-/// Whether `stdout` is the JSON that npm prints when the command itself failed:
-/// `{"error": {"code": "E404", "summary": "...", "detail": "..."}}`.
-///
-/// A package with the name `error` has no `summary`. `npm ls` adds the same key
-/// to its package list, and its parser reads that list.
 /// The forms of the lines on stdout of one install command.
 pub(super) struct InstallText {
     pub(super) tool: &'static str,
@@ -225,6 +220,11 @@ pub(super) fn passed_install(
     Some(result.complete_if(true))
 }
 
+/// Whether `stdout` is the JSON that npm prints when the command itself failed:
+/// `{"error": {"code": "E404", "summary": "...", "detail": "..."}}`.
+///
+/// A package with the name `error` has no `summary`. `npm ls` adds the same key
+/// to its package list, and its parser reads that list.
 fn is_error_report(stdout: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout) else {
         return false;
