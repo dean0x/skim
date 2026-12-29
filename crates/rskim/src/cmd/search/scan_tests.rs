@@ -11,6 +11,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::cmd::search::matcher::{CaseMode, MatcherSpec, PatternKind};
 use crate::cmd::search::render::{Format, Layout, MatchMode, QueryInfo, Rendered, Report, render};
+use crate::cmd::search::roles::ROLE_LOOKUPS;
 use crate::cmd::search::universe::list_universe;
 
 // ============================================================================
@@ -2984,4 +2985,146 @@ fn a_legacy_word_rule_and_a_pattern_give_no_added_place() {
     let query = default_query("fetch data lock");
     let out = scan(&tree, &query, Limits::default(), 0);
     assert_eq!(added_name(&out, "a.rs"), Some("fetch_all"));
+}
+
+// ============================================================================
+// The first pass of a file of the exact group
+// ============================================================================
+
+fn line_numbers(records: &[Record]) -> Vec<u32> {
+    records.iter().map(|record| record.line).collect()
+}
+
+/// The values of a file that its first pass writes or that the merge reads.
+fn first_pass_evidence(file: &FileScan) -> String {
+    let lines = |records: &[Record]| {
+        records
+            .iter()
+            .map(|r| {
+                let holder = r.holder.as_ref().map_or("-", |h| h.name.as_str());
+                let role = r.role.key();
+                format!(
+                    "{}:{}:{role}:{}:{holder}",
+                    r.line, r.column, r.distinct_words
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let roles = Role::ALL
+        .iter()
+        .filter(|&&role| file.roles.get(role) > 0)
+        .map(|&role| format!("{}={}", role.key(), file.roles.get(role)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let unmatched = file.unmatched_name_line.as_ref().map(|(text, _)| text);
+    format!(
+        "{} {} | {roles} | defs {} | records {} | {:?} {:?} {:?} {unmatched:?}",
+        file.path.display(),
+        file.lines,
+        lines(&file.defs),
+        lines(&file.records),
+        file.protected_defs,
+        file.uncounted_defs,
+        file.ignored_only,
+    )
+}
+
+#[test]
+fn the_first_pass_of_an_exact_file_asks_roles_only_for_definition_and_stored_lines() {
+    let tree = Tree::new();
+    // Only an ignored word: the file is in the exact group and has no second pass.
+    tree.write(
+        "a.rs",
+        "fn the() {}\n// the one\n// the two\n// the three\n// the four\n",
+    );
+    let query = default_query("the zebra crossing");
+    let config = config(&tree.root, &query, Limits::default(), 0);
+    let counted = count_definition(&tree, &config);
+    let (jobs, _) = plan_jobs(&counted);
+
+    // The job runs on this thread, so the counter sees its work.
+    ROLE_LOOKUPS.with(|lookups| lookups.set(0));
+    let out = phase_b_file(&jobs[0], &counted, &Containment::read);
+
+    // One definition line and two stored lines, each with one hit.
+    assert_eq!(ROLE_LOOKUPS.with(std::cell::Cell::get), 3);
+    assert_eq!(line_numbers(&out.file.defs), [1]);
+    assert_eq!(line_numbers(&out.file.records), [2, 3]);
+    assert_eq!(out.file.roles, RoleCounts::default());
+}
+
+#[test]
+fn a_line_with_no_stored_place_still_counts_toward_the_stored_line_cap() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn the() {}\n// the one\n// the two\n");
+    let limits = Limits {
+        max_stored_lines: 0,
+        ..Limits::default()
+    };
+
+    let out = scan(&tree, &default_query("the zebra crossing"), limits, 0);
+
+    assert_eq!(line_numbers(&out.link_only[0].defs), [1]);
+    assert!(out.link_only[0].records.is_empty());
+    assert!(out.caps.stored_lines);
+}
+
+#[test]
+fn an_exact_file_keeps_its_lines_and_the_caps_that_cut_them() {
+    let tree = Tree::new();
+    tree.write(
+        "mixed.rs",
+        "// the cache buffer\nfn cache() {}\nmod a {\n    fn the() {}\n}\n\
+         fn buffer() { cache(); }\nfn run() {\n    // the Buffer\n    cache();\n    \
+         let s = \"the\";\n}\nfn CacheBuffer() {}\n// the end\n",
+    );
+    // Only an ignored word, in code that has a definition of that name.
+    tree.write(
+        "ignored.rs",
+        "// the one\nfn the() {}\n// the two\n// the three\nfn other() { the(); }\n",
+    );
+    tree.write("notes.txt", "the cache note\nthe end\nthe buffer\n");
+    tree.write(
+        "data.json",
+        "{\"the\": \"cache\",\n \"x\": \"the buffer\"}\n",
+    );
+    let limits = Limits {
+        max_stored_lines: 7,
+        max_def_sites_per_file: 2,
+        max_def_sites: 2,
+        ..Limits::default()
+    };
+
+    let out = scan(&tree, &default_query("the cache buffer"), limits, 0);
+
+    let evidence: Vec<String> = out
+        .files
+        .iter()
+        .chain(&out.link_only)
+        .map(first_pass_evidence)
+        .collect();
+    // In each line: path and counted lines, role counts, definition lines, other
+    // lines, then protected, uncounted and ignored-only definition lines. A file
+    // with no counted line is not listed, and it keeps no role counts.
+    assert_eq!(
+        evidence,
+        [
+            "data.json 2 | string=2 | defs  | records 1:10:string:1:- 2:8:string:1:- | \
+             [] [] [] None",
+            "mixed.rs 6 | def=2 call=1 ref=1 comment=2 | defs 2:4:def:1:cache 4:8:def:0:the | \
+             records 1:4:comment:2:- 12:4:ref:2:CacheBuffer | [2] [4] [4] None",
+            "notes.txt 2 | text=2 | defs  | records 1:1:text:1:- 3:1:text:1:- | [] [] [] None",
+            "ignored.rs 0 |  | defs  | records 1:4:comment:1:- | [] [] [] None",
+        ]
+    );
+    assert_eq!(
+        out.caps,
+        CapsHit {
+            stored_lines: true,
+            file_defs: true,
+            all_defs: true,
+            ..CapsHit::default()
+        }
+    );
 }

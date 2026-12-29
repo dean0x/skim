@@ -216,6 +216,8 @@ fn help_states_both_operations_and_the_exact_complete_rule() {
         "Skim skips qualified C++ calls such as ns::f() and template calls such as f<int>().",
         "Skim also skips scoped Java constructors such as new a.B() and C# generic calls such as F<int>().",
         "These forms are outside complete.",
+        "In Rust, callers, impact and path also read a plain item in a brace macro block",
+        "Skim expands no macro.",
         "last stdout line",
         "141",
         COMPLETE_RULE,

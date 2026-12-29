@@ -429,9 +429,18 @@ fn paths(rows: &[ResultRow]) -> Vec<&str> {
     rows.iter().map(|r| r.path.as_str()).collect()
 }
 
-/// Ground-truth files absent from `rows`, in ground-truth order.
+/// The paths of the rows that hold every counted word. They are what a
+/// `lexical.*` check judges: a partial row is no claim of a match.
+fn full_paths(rows: &[ResultRow]) -> BTreeSet<&str> {
+    rows.iter()
+        .filter(|r| r.holds_each_word)
+        .map(|r| r.path.as_str())
+        .collect()
+}
+
+/// Ground-truth files that no full row of `rows` names, in ground-truth order.
 fn missing<'a>(rows: &[ResultRow], gt: &'a [String]) -> Vec<&'a str> {
-    let returned: BTreeSet<&str> = rows.iter().map(|r| r.path.as_str()).collect();
+    let returned = full_paths(rows);
     gt.iter()
         .map(String::as_str)
         .filter(|p| !returned.contains(p))
@@ -455,9 +464,8 @@ pub fn check_recall(rows: &[ResultRow], gt: &[String]) -> CheckOutcome {
 /// `lexical.precision`: every returned file is in the ground truth.
 pub fn check_precision(rows: &[ResultRow], gt: &[String]) -> CheckOutcome {
     let truth: BTreeSet<&str> = gt.iter().map(String::as_str).collect();
-    let extra: BTreeSet<&str> = rows
-        .iter()
-        .map(|r| r.path.as_str())
+    let extra: BTreeSet<&str> = full_paths(rows)
+        .into_iter()
         .filter(|p| !truth.contains(p))
         .collect();
     if extra.is_empty() {

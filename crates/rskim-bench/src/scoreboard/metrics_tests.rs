@@ -15,6 +15,7 @@ fn row(path: &str, score: f64) -> ResultRow {
         score,
         line: Some(1),
         snippet: Vec::new(),
+        holds_each_word: true,
     }
 }
 
@@ -3115,4 +3116,128 @@ fn roles_precision_pools_labels_over_corpora_and_leaves_a_language_with_no_label
             "{lang} has no label, so it has no value"
         );
     }
+}
+
+// --- partial files (only some of the words) -------------------------------------
+
+/// A page as the reader parses it: `(path, holds each of the two words)`.
+fn word_page(files: &[(&str, bool)], has_more: bool) -> ResultPage {
+    let files: Vec<serde_json::Value> = files
+        .iter()
+        .map(|&(path, full)| {
+            serde_json::json!({
+                "path": path, "score": 1.0, "line_count": 1,
+                "words_matched": if full { 2 } else { 1 }, "words_total": 2,
+                "occurrences": []
+            })
+        })
+        .collect();
+    ResultPage::from_json(&serde_json::json!({
+        "files": files, "has_more": has_more,
+        "parse": { "unlabelled_files": 0 }, "searched_files": 2, "left_out": {},
+        "cost": { "files_read": 2, "bytes_read": 1, "files_parsed": 0, "bytes_parsed": 0 },
+        "definitions": { "count": 0, "at_least": false, "sites": [] }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn recall_and_precision_judge_only_the_full_rows() {
+    let p = word_page(
+        &[("some.rs", false), ("a.rs", true), ("b.rs", false)],
+        false,
+    );
+    // A partial file is no claim: it may be outside the ground truth.
+    let truth = gt(&["a.rs"]);
+    assert!(check_recall(&p.rows, &truth).is_pass());
+    assert!(check_precision(&p.rows, &truth).is_pass());
+    assert!(check_silent_fn(&p, &truth).is_pass());
+    assert!(check_recall_tracked(&p.rows, &truth).is_pass());
+
+    // A ground-truth file listed with only some of the words is missing.
+    let truth = gt(&["a.rs", "b.rs"]);
+    for outcome in [
+        check_recall(&p.rows, &truth),
+        check_silent_fn(&p, &truth),
+        check_recall_tracked(&p.rows, &truth),
+    ] {
+        assert!(detail(&outcome).contains("b.rs"), "{outcome:?}");
+    }
+
+    // A full row outside the ground truth is a false claim.
+    let precision = check_precision(&p.rows, &gt(&["b.rs"]));
+    assert!(detail(&precision).contains("a.rs"), "{precision:?}");
+}
+
+#[test]
+fn a_sweep_that_ends_on_partial_files_has_honest_has_more() {
+    let full = word_page(
+        &[("a", true), ("b", true), ("c", false), ("d", false)],
+        false,
+    );
+    let sweep = |first_more: bool, last_more: bool| Sweep {
+        limit: 2,
+        pages: vec![
+            SweepPage {
+                offset: 0,
+                page: word_page(&[("a", true), ("b", true)], first_more),
+            },
+            SweepPage {
+                offset: 2,
+                page: word_page(&[("c", false), ("d", false)], last_more),
+            },
+        ],
+    };
+    let o = check_pagination(&full.rows, &[sweep(true, false)]);
+    for outcome in [o.complete, o.disjoint, o.ordered, o.has_more_honest] {
+        assert!(outcome.is_pass(), "{outcome:?}");
+    }
+    assert!(check_silent_fn(&full, &gt(&["a", "b"])).is_pass());
+
+    // No page follows the partial files, so a claim of one is false.
+    let claims_one_more = check_pagination(&full.rows, &[sweep(true, true)]);
+    assert!(is_fail(&claims_one_more.has_more_honest));
+    // The partial files follow the last full file, so `false` there is false.
+    let ends_early = check_pagination(&full.rows, &[sweep(false, false)]);
+    assert!(is_fail(&ends_early.has_more_honest));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_partial_file_above_the_right_file_lowers_the_concept_rank() {
+    let repo = ranked_concept_repo();
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let golden = golden_with(&format!("{RANKED_CONCEPT}first = [\"lib.rs\"]\n"));
+    let answer = |stdout: &str| TextOutput {
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: Vec::new(),
+    };
+    let observation = EntryObservation {
+        id: "skim-C01".to_owned(),
+        full: word_page(
+            &[
+                ("p1.rs", false),
+                ("p2.rs", false),
+                ("p3.rs", false),
+                ("p4.rs", false),
+                ("p5.rs", false),
+                ("lib.rs", true),
+            ],
+            false,
+        ),
+        text: Some(answer("lib.rs\n")),
+        symbol: Some(answer(PINNED_CONCEPT_SOURCE)),
+        ..EntryObservation::default()
+    };
+    let report = evaluate(&text, &plan(&golden).unwrap(), &[observation]).unwrap();
+    let top5 = report
+        .outcomes
+        .iter()
+        .find(|(_, check, _)| *check == CheckId::ConceptFirstRightTop5)
+        .map(|(_, _, outcome)| outcome)
+        .unwrap();
+    assert!(is_fail(top5), "{top5:?}");
+    let sample = &report.samples.concepts[0];
+    assert_eq!(sample.first_right_rank, Some(6));
+    assert_eq!(sample.p5, 0.0);
 }

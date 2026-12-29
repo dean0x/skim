@@ -981,12 +981,13 @@ fn a_dropped_ground_truth_file_is_a_silent_false_negative_failure() {
 }
 
 #[test]
-fn a_file_that_holds_only_some_of_the_words_is_not_a_row() {
+fn a_file_that_holds_only_some_of_the_words_is_ranked_but_is_no_lexical_claim() {
     let h = Harness::new();
     h.bless_current();
 
     // The word view lists a file with one of the two words after the files
-    // with both. It is not in the AND set: no row, so no precision failure.
+    // with both. It is not in the AND set, so it is no precision failure, but
+    // it takes a place in the list that the concept ranks read.
     let (_, q, f) = CONCEPT;
     let rows = h.correct_rows(q, None);
     let mut body = envelope(q, &rows, 0, rows.len(), false, h.searched());
@@ -1006,7 +1007,7 @@ fn a_file_that_holds_only_some_of_the_words_is_not_a_row() {
     }));
     h.write_full_json(q, f, &body);
 
-    assert_exit(&h.check(), 0);
+    assert_exit(&h.check(), 1);
     let report = h.report();
     for check in [
         "lexical.precision",
@@ -1019,6 +1020,16 @@ fn a_file_that_holds_only_some_of_the_words_is_not_a_row() {
             "{check}"
         );
     }
+    // No HARD failure: only the precision of the concept ranks moved.
+    let failed: Vec<(String, String)> = gate_failures(&report)
+        .into_iter()
+        .map(|(kind, check, _, _)| (kind, check))
+        .collect();
+    assert_eq!(
+        failed,
+        [("ratchet", "concept.p10"), ("ratchet", "concept.p5")]
+            .map(|(kind, check)| (kind.to_string(), check.to_string()))
+    );
 }
 
 #[test]

@@ -42,6 +42,9 @@ pub struct ResultRow {
     pub line: Option<u32>,
     /// The file's listed occurrences, as snippet lines.
     pub snippet: Vec<SnippetLine>,
+    /// Whether the file holds each counted word of the query. A text list
+    /// (`-l`, `-c`) states no word count, so its rows are `true`.
+    pub holds_each_word: bool,
 }
 
 /// What a matched line is. The names are the role keys of the search engine:
@@ -159,16 +162,17 @@ pub struct Cost {
 /// One page of results from one skim invocation.
 ///
 /// A result's rank is its index in `rows` plus the invocation's `--offset`.
-/// `rows` are the files that hold every word of the query. In the word view,
-/// the engine lists the files that hold only some words after those, when
-/// fewer than three files hold all of them: such a fallback file is not a
-/// row, and none of its lines is an occurrence.
+/// `rows` are all listed files, in the engine's order. The word view can also
+/// list a file that holds only some words of the query. Such a row
+/// (`holds_each_word` is `false`) takes a place in the list, but it is no
+/// claim of a match: none of its lines is an occurrence, it has no line count,
+/// and the `lexical.*` checks do not read it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResultPage {
     pub rows: Vec<ResultRow>,
     /// `has_more` (absent = `false`).
     pub has_more: bool,
-    /// The matching lines of the rows' files, with their roles.
+    /// The matching lines of the files that hold every word, with their roles.
     pub occurrences: Vec<Occurrence>,
     /// The definitions of the queried name; `None` = the output has none.
     pub definitions: Option<Definitions>,
@@ -179,7 +183,8 @@ pub struct ResultPage {
     /// Files left out of the search, by reason (`left_out`); `None` = not
     /// stated.
     pub left_out: Option<BTreeMap<String, u64>>,
-    /// Matching lines per file (`files[].line_count`) of the rows' files.
+    /// Matching lines per file (`files[].line_count`) of the files that hold
+    /// every word.
     pub line_counts: BTreeMap<String, u64>,
     /// The work counters of the call; `None` = not stated.
     pub cost: Option<Cost>,
@@ -188,14 +193,11 @@ pub struct ResultPage {
     pub exit_code: i32,
 }
 
-/// One `files[]` element, before the word filter.
+/// One `files[]` element, before it is tied to a page.
 struct FileEntry {
     row: ResultRow,
     occurrences: Vec<Occurrence>,
     line_count: u64,
-    words_matched: u64,
-    /// The words that count, which can be fewer than the typed words.
-    words_total: u64,
 }
 
 impl ResultPage {
@@ -243,13 +245,12 @@ impl ResultPage {
             }),
             ..ResultPage::default()
         };
-        for file in files
-            .into_iter()
-            .filter(|f| f.words_matched == f.words_total)
-        {
-            page.line_counts
-                .insert(file.row.path.clone(), file.line_count);
-            page.occurrences.extend(file.occurrences);
+        for file in files {
+            if file.row.holds_each_word {
+                page.line_counts
+                    .insert(file.row.path.clone(), file.line_count);
+                page.occurrences.extend(file.occurrences);
+            }
             page.rows.push(file.row);
         }
         Ok(page)
@@ -317,6 +318,7 @@ fn bare_row(path: &str) -> ResultRow {
         score: 0.0,
         line: None,
         snippet: Vec::new(),
+        holds_each_word: true,
     }
 }
 
@@ -338,16 +340,19 @@ fn parse_file(value: &Value) -> anyhow::Result<FileEntry> {
         })
         .collect();
     let line = occurrences.first().map(|o| o.line);
+    let line_count = req_u64(obj, "line_count").with_context(|| format!("file {path:?}"))?;
+    let words_matched = req_u64(obj, "words_matched").with_context(|| format!("file {path:?}"))?;
+    // The words that count, which can be fewer than the typed words.
+    let words_total = req_u64(obj, "words_total").with_context(|| format!("file {path:?}"))?;
     Ok(FileEntry {
         row: ResultRow {
             path: path.clone(),
             score,
             line,
             snippet,
+            holds_each_word: words_matched == words_total,
         },
-        line_count: req_u64(obj, "line_count").with_context(|| format!("file {path:?}"))?,
-        words_matched: req_u64(obj, "words_matched").with_context(|| format!("file {path:?}"))?,
-        words_total: req_u64(obj, "words_total").with_context(|| format!("file {path:?}"))?,
+        line_count,
         occurrences: occurrences
             .into_iter()
             .map(|o| Occurrence {
@@ -1137,14 +1142,15 @@ mod tests {
     }
 
     #[test]
-    fn word_view_fallback_files_are_not_rows_and_state_no_occurrence() {
+    fn a_partial_file_is_a_row_in_its_place_but_states_no_line_or_count() {
         let p = page(&envelope(vec![
-            file("both.rs", 2, 2, &[(4, "text")]),
             file("one_word.rs", 1, 2, &[(9, "text"), (10, "text")]),
+            file("both.rs", 2, 2, &[(4, "text")]),
         ]))
         .unwrap();
         let paths: Vec<&str> = p.rows.iter().map(|r| r.path.as_str()).collect();
-        assert_eq!(paths, ["both.rs"]);
+        assert_eq!(paths, ["one_word.rs", "both.rs"]);
+        assert!(!p.rows[0].holds_each_word && p.rows[1].holds_each_word);
         assert_eq!(p.occurrences.len(), 1);
         assert_eq!(p.occurrences[0].path, "both.rs");
         assert!(!p.line_counts.contains_key("one_word.rs"));

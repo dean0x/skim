@@ -1482,6 +1482,32 @@ fn pagination_ground_truth_must_fit_the_page_bound() {
 }
 
 #[test]
+fn a_word_list_pagination_bound_leaves_room_for_ten_added_files() {
+    // Limit 1 holds 63 files. A list of words can add ten files to the ones
+    // that hold every word, so 53 such files fit and 54 do not.
+    let violations = |full: usize, query: &str| {
+        let repo = FixtureRepo::new();
+        for i in 0..full {
+            repo.write(&format!("src/m{i:02}.rs"), "// shared marker\n");
+        }
+        let sha = repo.commit_all("init");
+        let u = universe_of(&repo);
+        let entry =
+            format!("[[pagination]]\nid = \"skim-G1\"\nquery = \"{query}\"\nlimits = [1]\n");
+        check_against(&u, &sha, &entry)
+    };
+
+    assert!(violations(53, "shared marker").is_empty());
+    let v = violations(54, "shared marker");
+    assert!(
+        message_of(&v, "skim-G1").contains("54 files and the list can add 10"),
+        "{v:?}"
+    );
+    // One name has no added file.
+    assert!(violations(63, "marker").is_empty());
+}
+
+#[test]
 fn a_word_list_pagination_needs_three_files_that_hold_every_word() {
     let (_repo, sha, u) = corpus();
     let entry = |query: &str| {

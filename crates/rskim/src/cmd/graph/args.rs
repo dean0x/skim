@@ -290,6 +290,8 @@ A call between files is name_only. The call and use walks do not resolve imports
 Skim skips qualified C++ calls such as ns::f() and template calls such as f<int>().
 Skim also skips scoped Java constructors such as new a.B() and C# generic calls such as F<int>().
 These forms are outside complete.
+In Rust, callers, impact and path also read a plain item in a brace macro block (for example, cfg_rt! {{ }}).
+Skim expands no macro.
 Skim includes tracked hidden and secret-bearing files. Their lines can print.
 Universe left-out files are counted separately.
 
