@@ -163,6 +163,30 @@ fn the_help_text_states_the_called_definitions_the_name_rank_and_the_call_assign
 }
 
 #[test]
+fn the_help_text_states_the_counted_word_rule_and_the_added_pointer() {
+    let missing: Vec<_> = [
+        "It ignores case and common words such as the.",
+        "If fewer than two other words remain, all words count.",
+        "First come the files of the exact rule: each word as typed, with case.",
+        "Then come files that match only without case and common words.",
+        "A file that holds only common words is not listed.",
+        "-i, -S, -w and --def turn this rule off.",
+        "One more pointer can name a definition with a query word in its name",
+        "and two or more in its name, comment and body.",
+        "A file never has more than two def pointers.",
+        "A body above 200 lines gives no words.",
+        "but the added pointer also reads the body.",
+        "plain item in a brace macro block also counts",
+        "The default is case sensitive, except for a list of words.",
+    ]
+    .into_iter()
+    .filter(|needle| !SEARCH_HELP_TEXT.contains(needle))
+    .collect();
+    assert!(missing.is_empty(), "the help text must mention {missing:?}");
+    assert!(!SEARCH_HELP_TEXT.contains("Files that hold all the words come first"));
+}
+
+#[test]
 fn the_help_text_explains_the_repeated_subcommand_error() {
     assert!(
         SEARCH_HELP_TEXT

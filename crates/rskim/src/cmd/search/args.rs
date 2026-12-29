@@ -840,6 +840,8 @@ The PATTERN is a literal. It gives one of two views.
                        line range. The calls follow, each with its holder if it
                        has one. Imports, strings, comments and other lines are
                        counted (--all lists them).
+                       In Rust, a plain item in a brace macro block also counts
+                       (for example, cfg_rt! { }). Skim expands no macro.
                        A function variable inside a block counts as a definition
                        in TypeScript, TSX and JavaScript. It must have one name and a
                        direct arrow, function or generator value.
@@ -857,8 +859,14 @@ The PATTERN is a literal. It gives one of two views.
                        A line is assigned only if every call match fits.
                        If any call line is assigned, the clash note counts assigned and other
                        call lines, not individual calls. Other calls stay not split.
-  Several words in     The word view. Files that hold all the words come first.
-  one argument         For the first five files: file kind, then a definition name
+  Several words in     The word view. It ignores case and common words such as the.
+  one argument         If fewer than two other words remain, all words count.
+                       First come the files of the exact rule: each word as typed, with case.
+                       Then come files that match only without case and common words.
+                       A file that holds only common words is not listed.
+                       -i, -S, -w and --def turn this rule off.
+                       Each of the two groups of files has this order.
+                       For the first five files: file kind, then a definition name
                        with two or more of the words, then a file-name word, then count.
                        From place six, full matches rank by word counts, with a penalty
                        for changelogs and generated files.
@@ -866,14 +874,20 @@ The PATTERN is a literal. It gives one of two views.
                        The name test ignores case and matches whole tokens.
                        Each file keeps its best name line. A name needs two query words.
                        A comment directly above a definition can add a pointer.
-                       In Python, only the docstring supplies words apart from the name.
+                       In Python, only the docstring supplies words apart from the name,
+                       but the added pointer also reads the body.
                        If its name line is not listed, a pointer shows it: def PATH:FIRST-LAST: NAME
                        If only the comment holds a word, the pointer lists it after doc:.
+                       One more pointer can name a definition with a query word in its name
+                       and two or more in its name, comment and body.
+                       A file never has more than two def pointers.
+                       A body above 200 lines gives no words.
                        Fields, enum variants, modules, Python variables and Go type aliases
                        do not count. C and C++ function sites require comment evidence.
                        The called-definitions block lists, by name, callable definitions
                        that listed source files call when the name holds a query word.
-                       It uses only files already parsed and skips definitions in listed files.
+                       It uses only files already parsed. It skips definitions that the page
+                       shows, and every definition in a listed file of the exact rule.
                        Function variables inside blocks are not link targets.
                        These are name links, not resolved calls.
 Any other pattern, and every -E pattern, gives the labelled view with --all.
@@ -886,7 +900,8 @@ Use search once as the subcommand. A repeated search before another pattern exit
 Match options:
   -i, --ignore-case       Ignore case
   -S, --smart-case        Ignore case when the pattern has no uppercase letter
-                          (-i wins over -S). The default is case sensitive.
+                          (-i wins over -S).
+                          The default is case sensitive, except for a list of words.
   -w, --word-regexp       Match whole words only
   -F, --fixed-strings     Read the pattern as a literal (the default)
   -E, --regex             Read the pattern as a regular expression
@@ -953,7 +968,7 @@ Removed flags (each exits 2 and names its replacement):
 
 Examples:
   skim search launchWorker                 Definition, calls, counts
-  skim search 'temporal staleness check'   Files that hold all three words
+  skim search 'temporal staleness check'   Ranked files that hold the words
   skim search -E 'fn \\w+_test' -t rust    A regex, Rust files only
   skim search -l TODO -g '!vendor'         Paths only, without vendor";
 
