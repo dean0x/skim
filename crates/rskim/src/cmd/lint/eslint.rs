@@ -103,7 +103,8 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 
     let combined = combine_stdout_stderr(output);
 
-    if let Some(result) = try_parse_regex(&combined) {
+    let passed = matches!(output.exit_code, None | Some(0));
+    if let Some(result) = try_parse_regex(&combined, passed) {
         return ParseResult::Degraded(
             of_a_run(result, output.exit_code),
             vec!["eslint: JSON parse failed, using regex".to_string()],
@@ -216,7 +217,7 @@ fn count_of(issues: &[LintIssue], severity: LintSeverity) -> u64 {
 /// /path/to/file.ts
 ///   12:7  warning  'x' is defined but never used  no-unused-vars
 /// ```
-fn try_parse_regex(text: &str) -> Option<LintResult> {
+fn try_parse_regex(text: &str, passed: bool) -> Option<LintResult> {
     let mut issues: Vec<LintIssue> = Vec::new();
     let mut current_file = String::new();
     let mut totals = None;
@@ -263,7 +264,11 @@ fn try_parse_regex(text: &str) -> Option<LintResult> {
         count_of(&issues, LintSeverity::Error),
         count_of(&issues, LintSeverity::Warning),
     );
-    let reads_all = other.is_some() && totals == Some(counts);
+    // Only the view of a passed run keeps a line without a known form.
+    let knows_the_lines = other
+        .as_ref()
+        .is_some_and(|lines| passed || lines.is_empty());
+    let reads_all = knows_the_lines && totals == Some(counts);
     let report = group_report("eslint", issues, reads_all);
     Some(match other {
         Some(lines) if !lines.is_empty() => report.with_note(lines.join("\n")),
@@ -303,7 +308,7 @@ mod tests {
     #[test]
     fn test_tier2_eslint_regex() {
         let input = load_fixture("eslint_text.txt");
-        let result = try_parse_regex(&input);
+        let result = try_parse_regex(&input, true);
         assert!(result.is_some(), "Expected Tier 2 regex parse to succeed");
         let result = result.unwrap();
         assert_eq!(result.errors, 2);
@@ -353,7 +358,7 @@ mod tests {
     #[test]
     fn test_tier2_eslint_spaces_in_path() {
         let input = load_fixture("eslint_text_spaces.txt");
-        let result = try_parse_regex(&input);
+        let result = try_parse_regex(&input, true);
         assert!(
             result.is_some(),
             "Expected Tier 2 regex parse to succeed on space-containing paths"
@@ -377,7 +382,7 @@ mod tests {
     fn a_parse_error_without_a_rule_counts() {
         // Recorded from eslint 8.57.1.
         let text = "\n/a/c.js\n  1:9  error  Parsing error: Unexpected token ;\n\n/a/d.js\n  1:1  error  Unexpected var, use let or const instead  no-var\n";
-        let result = try_parse_regex(text).unwrap();
+        let result = try_parse_regex(text, true).unwrap();
         assert_eq!(result.errors, 2);
         assert!(result.as_ref().contains("/a/c.js:1"));
         assert!(result.as_ref().contains("no-var"));
