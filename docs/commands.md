@@ -30,6 +30,8 @@ SKIM_PASSTHROUGH=1 skim cargo test
 
 `env` and `printenv` keep their credential redaction with this setting.
 
+`skim tree` leaves out names below the fourth level and names past the first 100. A marker gives their exact count. `ls`, `find`, `grep` and `rg` print the output of the tool.
+
 ## Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`
 - Extracts failures, assertions, pass/fail counts while stripping noise

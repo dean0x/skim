@@ -606,3 +606,69 @@ fn show_keeps_a_mode_change() {
 
     assert_serves_raw(&repo, &["show"], "new mode 100755");
 }
+
+// ============================================================================
+// tree
+// ============================================================================
+
+/// `skim tree` with a stand-in `tree` that prints `listing`.
+#[cfg(unix)]
+fn skim_tree(listing: &str, args: &[&str]) -> Output {
+    let dir = tempfile::tempdir().expect("tempdir");
+    common::make_stub(dir.path(), "tree", listing, "", 0);
+    let mut command = common::skim();
+    command
+        .arg("tree")
+        .args(args)
+        .current_dir(dir.path())
+        .env("PATH", common::stub_path(dir.path()))
+        .env_remove("SKIM_PASSTHROUGH")
+        .env_remove("SKIM_DEBUG");
+    command.output().expect("skim")
+}
+
+/// Folders four levels deep, with `files` files at the fifth level.
+#[cfg(unix)]
+fn deep_listing(files: usize, last: &str) -> String {
+    let mut listing = String::from(
+        ".\n\u{2514}\u{2500}\u{2500} a\n    \u{2514}\u{2500}\u{2500} b\n        \u{2514}\u{2500}\u{2500} c\n            \u{2514}\u{2500}\u{2500} d\n",
+    );
+    for i in 0..files {
+        listing.push_str(&format!(
+            "                \u{251c}\u{2500}\u{2500} deep-file-{i:03}.txt\n"
+        ));
+    }
+    listing.push_str(last);
+    listing.push_str("\n5 directories, 41 files\n");
+    listing
+}
+
+#[cfg(unix)]
+#[test]
+fn tree_counts_the_names_that_it_hides_and_names_the_way_to_them() {
+    let listing = deep_listing(
+        40,
+        "                \u{2514}\u{2500}\u{2500} e [error opening dir]\n",
+    );
+    let out = text(&skim_tree(&listing, &[]).stdout);
+
+    assert_has(&out, "40 entries omitted (5 of 45 shown)");
+    assert_has(&out, "SKIM_PASSTHROUGH=1");
+    assert_has(&out, "[error opening dir]");
+    assert_has(&out, "5 directories, 41 files");
+    assert!(!out.contains("deep-file-000"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn tree_with_no_hidden_name_is_the_text_of_tree() {
+    let listing = deep_listing(0, "");
+    assert_eq!(text(&skim_tree(&listing, &[]).stdout), listing);
+}
+
+#[cfg(unix)]
+#[test]
+fn tree_json_of_tree_keeps_each_name() {
+    let listing = "[\n  {\"type\":\"directory\",\"name\":\".\",\"contents\":[\n    {\"type\":\"file\",\"name\":\"only.txt\"}\n  ]}\n,\n  {\"type\":\"report\",\"directories\":0,\"files\":1}\n]\n";
+    assert_eq!(text(&skim_tree(listing, &["-J"]).stdout), listing);
+}

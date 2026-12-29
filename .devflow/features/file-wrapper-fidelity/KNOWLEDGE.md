@@ -261,6 +261,10 @@ Fires when the served view differs from raw bytes (byte-comparison, not hook-rew
 
 `status.rs` runs the typed command once and parses that text. There is no `--porcelain` run. A view exists only if each line has a known form: `On branch`, one tracking line, the three file lists, the hint lines of `HINTS`, the last lines of `FOOTERS`, and three notes that the view keeps as they are (stash count, sparse checkout, `No commits yet`). Each other line gives git's own text. So a rebase, merge, cherry-pick, revert, bisect or am, an unmerged path, a detached HEAD, a submodule with changes, `-s`, `-v`, `--ignored` and a translated git all give raw output. Stderr always shows. `--json` with no view holds each line of git (`every_line`).
 
+### tree: depth and count limit
+
+`cmd/file/ls.rs::tree_view` leaves out only names: those deeper than `MAX_TREE_DEPTH` and those past `MAX_DISPLAY_ENTRIES`. `elision_marker` is its first line, with the exact count and the `SKIM_PASSTHROUGH=1` hint. A name with a note (`[error opening dir]`) and each other line stay. With nothing to leave out (also `-J`, `-X`, `-H`) the text of `tree` goes out. skim adds no argument, so the raw body is the typed command.
+
 ### git log: run_stdout_degrade + Unconditional Elision Marker
 
 Uses `runner.run_stdout_degrade_through()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ceiling. When truncated, an **unconditional elision marker** is appended (ADR-011 class-1). No commit count cap (ADR-010). Gated by ADR-022 ahead of dispatch — `log`'s own former `--format`/`--pretty` gate is hoisted into the shared one; `log::commit_shape_is_broken_by` is the predicate consulted by `json_envelope_would_misreport` (above) to decide which of `log`'s contract flags stay armed under `--json`.
