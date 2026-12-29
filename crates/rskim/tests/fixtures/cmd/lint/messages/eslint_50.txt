@@ -1,0 +1,78 @@
+
+/work/storefront/src/api/buffer_9.js
+   1:1  error    Unexpected 'debugger' statement                no-debugger
+   4:1  error    'undefinedCallHandler39' is not defined        no-undef
+   7:7  warning  'buffer40' is assigned a value but never used  no-unused-vars
+  10:1  error    Unexpected var, use let or const instead       no-var
+
+/work/storefront/src/api/handler_6.js
+   1:1   error  Unexpected var, use let or const instead  no-var
+   5:25  error  Expected '===' and instead saw '=='       eqeqeq
+   8:1   error  Unexpected 'debugger' statement           no-debugger
+  11:1   error  'undefinedCallItems29' is not defined     no-undef
+
+/work/storefront/src/api/items_3.js
+   1:1   error    'undefinedCallIndex14' is not defined         no-undef
+   4:7   warning  'token15' is assigned a value but never used  no-unused-vars
+   7:1   error    Unexpected var, use let or const instead      no-var
+  11:25  error    Expected '===' and instead saw '=='           eqeqeq
+
+/work/storefront/src/api/total_0.js
+   1:7   warning  'total0' is assigned a value but never used  no-unused-vars
+   4:1   error    Unexpected var, use let or const instead     no-var
+   8:25  error    Expected '===' and instead saw '=='          eqeqeq
+  11:1   error    Unexpected 'debugger' statement              no-debugger
+  14:1   error    'undefinedCallConfig4' is not defined        no-undef
+
+/work/storefront/src/components/form/client_7.js
+   1:7   warning  'client30' is assigned a value but never used  no-unused-vars
+   4:1   error    Unexpected var, use let or const instead       no-var
+   8:24  error    Expected '===' and instead saw '=='            eqeqeq
+  11:1   error    Unexpected 'debugger' statement                no-debugger
+
+/work/storefront/src/components/form/result_4.js
+   1:1  error    Unexpected 'debugger' statement                no-debugger
+   4:1  error    'undefinedCallUser19' is not defined           no-undef
+   7:7  warning  'result20' is assigned a value but never used  no-unused-vars
+  10:1  error    Unexpected var, use let or const instead       no-var
+
+/work/storefront/src/components/form/total_10.js
+   1:26  error    Expected '===' and instead saw '=='           eqeqeq
+   4:1   error    Unexpected 'debugger' statement               no-debugger
+   7:1   error    'undefinedCallConfig44' is not defined        no-undef
+  10:7   warning  'index45' is assigned a value but never used  no-unused-vars
+
+/work/storefront/src/components/form/user_1.js
+   1:7   warning  'handler5' is assigned a value but never used  no-unused-vars
+   4:1   error    Unexpected var, use let or const instead       no-var
+   8:24  error    Expected '===' and instead saw '=='            eqeqeq
+  11:1   error    Unexpected 'debugger' statement                no-debugger
+  14:1   error    'undefinedCallToken9' is not defined           no-undef
+
+/work/storefront/src/utils/config_2.js
+   1:7   warning  'config10' is assigned a value but never used  no-unused-vars
+   4:1   error    Unexpected var, use let or const instead       no-var
+   8:24  error    Expected '===' and instead saw '=='            eqeqeq
+  11:1   error    Unexpected 'debugger' statement                no-debugger
+
+/work/storefront/src/utils/index_5.js
+   1:23  error    Expected '===' and instead saw '=='           eqeqeq
+   4:1   error    Unexpected 'debugger' statement               no-debugger
+   7:1   error    'undefinedCallClient24' is not defined        no-undef
+  10:7   warning  'total25' is assigned a value but never used  no-unused-vars
+
+/work/storefront/src/utils/token_8.js
+   1:1   error    'undefinedCallTotal34' is not defined         no-undef
+   4:7   warning  'items35' is assigned a value but never used  no-unused-vars
+   7:1   error    Unexpected var, use let or const instead      no-var
+  11:25  error    Expected '===' and instead saw '=='           eqeqeq
+
+/work/storefront/src/utils/user_11.js
+   1:1   error  Unexpected var, use let or const instead  no-var
+   5:25  error  Expected '===' and instead saw '=='       eqeqeq
+   8:1   error  Unexpected 'debugger' statement           no-debugger
+  11:1   error  'undefinedCallToken49' is not defined     no-undef
+
+✖ 50 problems (40 errors, 10 warnings)
+  10 errors and 0 warnings potentially fixable with the `--fix` option.
+

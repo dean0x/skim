@@ -1,24 +1,26 @@
 //! SwiftLint parser with three-tier degradation (#118).
 //!
-//! Executes `swiftlint` and parses the output into a structured `LintResult`.
+//! Executes `swiftlint` as typed and parses the output into a structured `LintResult`.
 //!
 //! Three tiers:
-//! - **Tier 1 (Full)**: JSON array parsing (`--reporter json`)
-//! - **Tier 2 (Degraded)**: Regex on default formatter output
+//! - **Tier 1 (Full)**: the default reporter output with only known lines, or the JSON
+//!   array of a caller who asked for it (`--reporter json`)
+//! - **Tier 2 (Degraded)**: violations next to lines that skim does not know
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity, ReportsFailure};
 use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, of_a_run};
+use super::{
+    Finding, UNKNOWN_RULE, combine_stdout_stderr, group_report, of_a_run, report_of_findings,
+};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::knows_fields;
@@ -40,9 +42,10 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     never_passthrough: false,
 };
 
-/// `file.swift:line:col: warning: message (rule_id)`
+/// `file.swift:line:col: warning: message (rule_id)`. A violation of a whole line has no
+/// column.
 static RE_SWIFTLINT_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(.+):(\d+):\d+: (warning|error): (.+?) \((.+)\)$").expect("valid regex")
+    Regex::new(r"^(.+?):(\d+)(?::(\d+))?: (warning|error): (.+) \((\w+)\)$").expect("valid regex")
 });
 
 /// The lines of a run that tell only its progress. The counts of the last line are
@@ -86,60 +89,45 @@ fn clean_text(text: &str) -> Option<LintResult> {
     report.is_complete().then_some(report)
 }
 
-/// Run `skim swiftlint [args...]`.
+/// Run `skim swiftlint [args...]`. SwiftLint runs as typed, so its text is there if the
+/// view is not clearly shorter.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
-}
-
-/// Inject `--reporter json` unless the user already specified a reporter or fix flags.
-fn prepare_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["--reporter", "--fix", "--autocorrect"]) {
-        cmd_args.insert(0, "json".to_string());
-        cmd_args.insert(0, "--reporter".to_string());
-    }
+    run_linter(CONFIG, args, ctx, |_| {}, parse_impl)
 }
 
 /// Three-tier parse function for swiftlint output.
 pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     let passed = matches!(output.exit_code, None | Some(0));
-    if let Some(result) = try_parse_json(&output.stdout) {
-        let result = of_a_run(result, output.exit_code);
-        // The view of a passed run stands for stderr.
-        let result = match passed {
-            true => with_other_lines(result, &output.stderr).with_stderr_read(),
-            false => result,
-        };
-        return ParseResult::Full(result);
+    let report = try_parse_json(&output.stdout)
+        .or_else(|| findings_text(&output.stdout, passed))
+        .map(|report| of_a_run(report, output.exit_code));
+    // The view of a passed run stands for stderr.
+    let report = match report {
+        Some(report) if passed => Some(with_other_lines(report, &output.stderr).with_stderr_read()),
+        None if passed => {
+            clean_text(&combine_stdout_stderr(output)).map(LintResult::with_stderr_read)
+        }
+        report => report,
+    };
+    match report {
+        Some(report) if report.is_complete() => ParseResult::Full(report),
+        Some(report) => {
+            let reason = "swiftlint: the text has lines that skim does not know";
+            ParseResult::Degraded(report, vec![reason.to_string()])
+        }
+        None => ParseResult::Passthrough(combine_stdout_stderr(output).into_owned()),
     }
-
-    if passed
-        && let Some(result) = clean_text(&output.stdout).or_else(|| warnings_text(&output.stdout))
-    {
-        return ParseResult::Full(result);
-    }
-
-    let combined = combine_stdout_stderr(output);
-
-    if let Some(result) = try_parse_regex(&combined) {
-        return ParseResult::Degraded(
-            result,
-            vec!["swiftlint: JSON parse failed, using regex".to_string()],
-        );
-    }
-
-    ParseResult::Passthrough(combined.into_owned())
 }
 
 // ============================================================================
 // Tier 1: JSON parsing
 // ============================================================================
 
-/// The fields of an entry of the JSON report. The view has the file, the line, the
-/// rule and the severity of each entry, and the plain text shows no other fact but
-/// the reason and the column.
+/// The fields of an entry of the JSON report. The view has each of them but the type,
+/// which is the name of the rule in other words.
 const ENTRY_FIELDS: &[&str] = &[
     "character",
     "file",
@@ -166,7 +154,7 @@ fn is_known_entry(entry: &serde_json::Value) -> bool {
 /// ```
 fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let arr: Vec<serde_json::Value> = serde_json::from_str(stdout.trim()).ok()?;
-    let mut issues: Vec<LintIssue> = Vec::new();
+    let mut findings: Vec<Finding> = Vec::new();
 
     for entry in &arr {
         let file = entry.get("file").and_then(|v| v.as_str()).unwrap_or("");
@@ -188,59 +176,63 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             LintSeverity::Warning
         };
 
-        issues.push(LintIssue {
+        let issue = LintIssue {
             file: file.to_string(),
             line: u32::try_from(line).unwrap_or(u32::MAX),
             rule: rule_id.to_string(),
             message: reason.to_string(),
             severity,
-        });
+        };
+        let column = entry.get("character").and_then(|v| v.as_u64()).unwrap_or(0);
+        findings.push(Finding { issue, column });
     }
 
     let reads_all = arr.iter().all(is_known_entry);
-    Some(group_report("swiftlint", issues, reads_all))
+    Some(report_of_findings("swiftlint", findings, reads_all))
 }
 
 // ============================================================================
-// Tier 2: regex fallback
+// The text of the default reporter
 // ============================================================================
 
-/// Read a violation line of the default formatter.
-fn read_violation(line: &str) -> Option<LintIssue> {
+/// Read a violation line of the default reporter.
+fn read_violation(line: &str) -> Option<Finding> {
     let caps = RE_SWIFTLINT_LINE.captures(line)?;
-    let severity = match &caps[3] {
+    let severity = match &caps[4] {
         "error" => LintSeverity::Error,
         _ => LintSeverity::Warning,
     };
-    Some(LintIssue {
+    let issue = LintIssue {
         file: caps[1].to_string(),
         line: caps[2].parse().unwrap_or(0),
-        rule: caps[5].to_string(),
-        message: caps[4].to_string(),
+        rule: caps[6].to_string(),
+        message: caps[5].to_string(),
         severity,
+    };
+    let column = caps.get(3).and_then(|column| column.as_str().parse().ok());
+    Some(Finding {
+        issue,
+        column: column.unwrap_or(0),
     })
 }
 
-/// The view of the text of a run that passed with warnings. Each line is a violation,
-/// a progress line, or a line that the view keeps.
-fn warnings_text(text: &str) -> Option<LintResult> {
-    let (violations, other): (Vec<_>, Vec<_>) = text
-        .lines()
-        .map(|line| read_violation(line).ok_or(line))
-        .partition(Result::is_ok);
-    let issues: Vec<_> = violations.into_iter().flatten().collect();
-    let other: Vec<_> = other.into_iter().filter_map(Result::err).collect();
-    if issues.is_empty() {
-        return None;
+/// The view of a text with violations. Each other line is a progress line. The view of a
+/// passed run also keeps a few lines without a known form.
+fn findings_text(text: &str, passed: bool) -> Option<LintResult> {
+    let mut findings = Vec::new();
+    let mut other = Vec::new();
+    for line in text.lines() {
+        match read_violation(line) {
+            Some(finding) => findings.push(finding),
+            None => other.push(line),
+        }
     }
-    let report = with_other_lines(group_report("swiftlint", issues, true), &other.join("\n"));
-    report.is_complete().then_some(report)
-}
-
-/// Parse SwiftLint default formatter output via regex.
-fn try_parse_regex(text: &str) -> Option<LintResult> {
-    let issues: Vec<_> = text.lines().filter_map(read_violation).collect();
-    (!issues.is_empty()).then(|| group_issues("swiftlint", issues))
+    (!findings.is_empty()).then(|| {
+        let is_known = |line: &&str| line.trim().is_empty() || RE_SWIFTLINT_PROGRESS.is_match(line);
+        let knows_the_lines = passed || other.iter().all(is_known);
+        let report = report_of_findings("swiftlint", findings, knows_the_lines);
+        with_other_lines(report, &other.join("\n"))
+    })
 }
 
 // ============================================================================
@@ -283,7 +275,7 @@ mod tests {
 
     #[test]
     fn test_swiftlint_tier2_regex() {
-        let result = try_parse_regex(SWIFTLINT_TEXT);
+        let result = findings_text(SWIFTLINT_TEXT, true);
         assert!(result.is_some(), "Expected regex parse to succeed");
         let r = result.unwrap();
         assert_eq!(r.errors, 1);
@@ -313,23 +305,14 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_impl_text_produces_degraded() {
+    fn test_parse_impl_text_produces_full() {
         let output = make_output_full(SWIFTLINT_TEXT, "", Some(1));
         let result = parse_impl(&output);
         assert!(
-            result.is_degraded(),
-            "Expected Degraded, got {}",
+            result.is_full(),
+            "Expected Full, got {}",
             result.tier_name()
         );
-    }
-
-    #[test]
-    fn test_flag_injection_skipped_when_reporter_present() {
-        let args = vec!["--reporter".to_string(), "emoji".to_string()];
-        assert!(user_has_flag(
-            &args,
-            &["--reporter", "--fix", "--autocorrect"]
-        ));
     }
 
     #[test]

@@ -1,0 +1,57 @@
+F401 [*] `os` imported but unused
+ --> a.py:1:8
+  |
+1 | import os
+  |        ^^
+2 | import sys
+  |
+help: Remove unused import: `os`
+
+F401 [*] `sys` imported but unused
+ --> a.py:2:8
+  |
+1 | import os
+2 | import sys
+  |        ^^^
+3 |
+4 | def f(x):
+  |
+help: Remove unused import: `sys`
+
+F841 Local variable `y` is assigned to but never used
+ --> a.py:5:5
+  |
+4 | def f(x):
+5 |     y = 1
+  |     ^
+6 |     return dta
+  |
+help: Remove assignment to unused variable `y`
+
+F821 Undefined name `dta`
+ --> a.py:6:12
+  |
+4 | def f(x):
+5 |     y = 1
+6 |     return dta
+  |            ^^^
+  |
+
+invalid-syntax: Expected a parameter or the end of the parameter list
+ --> bad.py:1:7
+  |
+1 | def f(:
+  |       ^
+2 |     pass
+  |
+
+invalid-syntax: Expected `)`, found newline
+ --> bad.py:1:8
+  |
+1 | def f(:
+  |        ^
+2 |     pass
+  |
+
+Found 6 errors.
+[*] 2 fixable with the `--fix` option (1 hidden fix can be enabled with the `--unsafe-fixes` option).

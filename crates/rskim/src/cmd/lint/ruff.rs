@@ -3,8 +3,9 @@
 //! Executes `ruff check` and parses the output into a structured `LintResult`.
 //!
 //! Three tiers:
-//! - **Tier 1 (Full)**: JSON array parsing (`--output-format json`)
-//! - **Tier 2 (Degraded)**: Regex on default text output
+//! - **Tier 1 (Full)**: the text of ruff with only known lines, or the JSON array of a
+//!   caller or a config file that asks for it (`--output-format json`)
+//! - **Tier 2 (Degraded)**: findings next to lines that skim does not know
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 //!
 //! # AD-LINT-20 (2026-04-15) — check/format split for ruff
@@ -18,13 +19,12 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
+use crate::output::canonical::{LintIssue, LintResult, LintSeverity, ReportsFailure};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues, group_report};
+use super::{Finding, combine_stdout_stderr, group_issues, group_report, report_of_findings};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
@@ -38,16 +38,36 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     expected_exit_codes: &[1],
     forward_stderr: false,
     skip_net_savings_guard: false,
-    // ruff check exits 0 silently on a clean run; raw output is empty and
-    // passthrough preserves it — consistent with ruff's native behaviour.
+    // A clean run of ruff check prints one short line, and skim the same line.
     synthesize_success_line: None,
     raw_override: None,
     never_passthrough: false,
 };
 
 // Static regex patterns compiled once via LazyLock.
-static RE_RUFF_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(.+):(\d+):\d+:\s+(\S+)\s+(.+)").unwrap());
+/// `a.py:1:8: F401 [*] ...`
+static RE_RUFF_CONCISE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.+?):(\d+):(\d+): ([A-Z]+\d+) (.+)$").unwrap());
+
+/// `F401 [*] ...`: a finding of the format `full`.
+static RE_RUFF_TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([A-Z]+\d+) (.+)$").unwrap());
+
+/// ` --> a.py:1:8`
+static RE_RUFF_PLACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ *--> (.+):(\d+):(\d+)$").unwrap());
+
+/// The lines of the format `full` that a view leaves out: `1 | import os`, `  | ^^` and
+/// `help: Remove unused import`.
+static RE_RUFF_SOURCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?: *\d* \|(?: .*)?|help: .*)$").unwrap());
+
+static RE_RUFF_TOTAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Found (\d+) errors?\.$").unwrap());
+
+/// What `--fix` can change.
+static RE_RUFF_FIXES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:\[\*\] \d+ fixable with|No fixes available \().*").unwrap());
 
 /// AD-LINT-20 (2026-04-15) — check/format split: `ruff format` "Would reformat: <path>" line.
 static RE_RUFF_FORMAT_WOULD: LazyLock<Regex> =
@@ -119,17 +139,11 @@ fn run_check(
     )
 }
 
-/// Ensure "check" subcommand is present and inject `--output-format json`.
+/// Ensure "check" subcommand is present. Ruff runs with no other argument than the typed
+/// ones, so its text is there if the view is not clearly shorter.
 fn prepare_check_args(cmd_args: &mut Vec<String>) {
-    // Ensure "check" subcommand is present if args don't start with it
     if cmd_args.first().is_none_or(|a| a != "check") {
         cmd_args.insert(0, "check".to_string());
-    }
-
-    // Inject --output-format json if not already present
-    if !user_has_flag(cmd_args, &["--output-format"]) {
-        crate::cmd::inject_flag_before_separator(cmd_args, "--output-format");
-        crate::cmd::inject_flag_before_separator(cmd_args, "json");
     }
 }
 
@@ -141,11 +155,13 @@ pub(crate) fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult
 
     let combined = combine_stdout_stderr(output);
 
-    if let Some(result) = try_parse_regex(&combined) {
-        return ParseResult::Degraded(
-            result,
-            vec!["ruff: JSON parse failed, using regex".to_string()],
-        );
+    if let Some(result) = try_parse_text(&combined) {
+        return if result.is_complete() {
+            ParseResult::Full(result)
+        } else {
+            let reason = "ruff: the text has lines that skim does not know";
+            ParseResult::Degraded(result, vec![reason.to_string()])
+        };
     }
 
     ParseResult::Passthrough(combined.into_owned())
@@ -320,7 +336,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let arr: Vec<serde_json::Value> = serde_json::from_str(stdout.trim()).ok()?;
 
     // An empty array is valid — means clean run
-    let mut issues: Vec<LintIssue> = Vec::new();
+    let mut findings: Vec<Finding> = Vec::new();
 
     for entry in &arr {
         // Older versions give a syntax error the code `null`.
@@ -341,52 +357,100 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             continue;
         };
 
-        issues.push(LintIssue {
+        let issue = LintIssue {
             file: filename.to_string(),
             line: u32::try_from(row).unwrap_or(u32::MAX),
             rule: code.to_string(),
             message: message.to_string(),
             // Ruff issues are all errors by default (no severity field)
             severity: LintSeverity::Error,
+        };
+        let column = location.get("column").and_then(|v| v.as_u64());
+        findings.push(Finding {
+            issue,
+            column: column.unwrap_or(0),
         });
     }
 
-    let reads_all = issues.len() == arr.len();
-    Some(group_report("ruff", issues, reads_all))
+    let reads_all = findings.len() == arr.len();
+    // The report also has the changes that `--fix` makes.
+    Some(report_of_findings("ruff", findings, reads_all).whole_list_if(false))
 }
 
 // ============================================================================
-// Tier 2: regex fallback (check mode)
+// The text of the formats `full` and `concise` (check mode)
 // ============================================================================
 
-/// Parse ruff default text output via regex.
+/// Parse the text of ruff. The default format `full` has the place below the message:
 ///
-/// Format: `file:line:col: CODE message`
-fn try_parse_regex(text: &str) -> Option<LintResult> {
-    let mut issues: Vec<LintIssue> = Vec::new();
+/// ```text
+/// F401 [*] `os` imported but unused
+///  --> a.py:1:8
+///   |
+/// 1 | import os
+///   |        ^^
+///   |
+/// help: Remove unused import: `os`
+/// ```
+///
+/// The format `concise` has one line: `a.py:1:8: F401 [*] ...`. The report is complete if
+/// each line has a known form and ruff counts the same findings. A file that ruff can not
+/// parse gives a finding without a code. That line is not a known form, because the source
+/// line below it shows the error.
+fn try_parse_text(text: &str) -> Option<LintResult> {
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut notes = Vec::new();
+    let mut total = None;
+    let mut title: Option<(&str, &str)> = None;
+    let mut knows_each_line = true;
+    let mut hides_a_line = false;
 
-    for line in text.lines() {
-        if let Some(caps) = RE_RUFF_LINE.captures(line) {
-            let file = caps[1].to_string();
-            let line_num: u32 = caps[2].parse().unwrap_or(0);
-            let code = caps[3].to_string();
-            let message = caps[4].to_string();
-
-            issues.push(LintIssue {
-                file,
-                line: line_num,
-                rule: code,
-                message,
-                severity: LintSeverity::Error,
-            });
+    let finding = |code: &str, message: &str, place: [&str; 3]| {
+        let [file, line, column] = place;
+        let issue = LintIssue {
+            file: file.to_string(),
+            line: line.parse().unwrap_or(0),
+            rule: code.to_string(),
+            message: message.to_string(),
+            // Ruff issues are all errors by default (no severity field)
+            severity: LintSeverity::Error,
+        };
+        let column = column.parse().unwrap_or(0);
+        Finding { issue, column }
+    };
+    for line in text.lines().map(str::trim_end) {
+        let place = RE_RUFF_PLACE.captures(line).map(|caps| caps.extract().1);
+        if let (Some((code, message)), Some(place)) = (title, place) {
+            findings.push(finding(code, message, place));
+            title = None;
+            continue;
+        }
+        // The place comes in the next line after a title.
+        knows_each_line &= title.is_none();
+        title = None;
+        if let Some(caps) = RE_RUFF_TITLE.captures(line) {
+            let (_, [code, message]) = caps.extract();
+            title = Some((code, message));
+        } else if let Some(caps) = RE_RUFF_CONCISE.captures(line) {
+            let (_, [file, row, column, code, message]) = caps.extract();
+            findings.push(finding(code, message, [file, row, column]));
+        } else if let Some(caps) = RE_RUFF_TOTAL.captures(line) {
+            total = caps[1].parse::<usize>().ok();
+        } else if RE_RUFF_FIXES.is_match(line) {
+            notes.push(line.to_string());
+        } else if RE_RUFF_SOURCE.is_match(line) {
+            hides_a_line = true;
+        } else {
+            knows_each_line &= line.is_empty();
         }
     }
-
-    if issues.is_empty() {
+    if findings.is_empty() {
         return None;
     }
 
-    Some(group_issues("ruff", issues))
+    let reads_all = knows_each_line && title.is_none() && total == Some(findings.len());
+    let report = report_of_findings("ruff", findings, reads_all).whole_list_if(!hides_a_line);
+    Some(notes.into_iter().fold(report, LintResult::with_note))
 }
 
 // ============================================================================
@@ -427,7 +491,7 @@ mod tests {
     #[test]
     fn test_tier2_ruff_regex() {
         let input = load_fixture("ruff_text.txt");
-        let result = try_parse_regex(&input);
+        let result = try_parse_text(&input);
         assert!(result.is_some(), "Expected Tier 2 regex parse to succeed");
         let result = result.unwrap();
         assert_eq!(result.errors, 3);
@@ -442,13 +506,13 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_impl_text_produces_degraded() {
+    fn test_parse_impl_text_produces_full() {
         let input = load_fixture("ruff_text.txt");
         let output = make_output_full(&input, "", Some(1));
         let result = parse_check_impl(&output);
         assert!(
-            result.is_degraded(),
-            "Expected Degraded parse result, got {}",
+            result.is_full(),
+            "Expected Full parse result, got {}",
             result.tier_name()
         );
     }
@@ -601,8 +665,7 @@ mod tests {
     fn test_prepare_check_args_injects_check() {
         let mut cmd_args: Vec<String> = vec![];
         prepare_check_args(&mut cmd_args);
-        assert!(cmd_args.contains(&"check".to_string()));
-        assert!(cmd_args.contains(&"--output-format".to_string()));
+        assert_eq!(cmd_args, ["check"]);
     }
 
     /// AD-LINT-26: `prepare_check_args` does not duplicate "check" when already present.

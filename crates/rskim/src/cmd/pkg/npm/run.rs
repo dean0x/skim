@@ -212,7 +212,10 @@ fn parse_npm_output(
         }
         ScriptTool::Eslint => {
             let result = crate::cmd::lint::eslint::parse_impl(output);
-            shown(result, own_text, source)
+            match crate::cmd::lint::text_unless_clearly_shorter(result, output) {
+                ParseResult::Passthrough(_) => ParseResult::Passthrough(own_text.to_string()),
+                view => shown(view, own_text, source),
+            }
         }
         ScriptTool::Biome => {
             let result = crate::cmd::lint::biome::parse_check_impl(output);
