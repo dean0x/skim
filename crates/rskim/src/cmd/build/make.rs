@@ -26,7 +26,8 @@ use regex::Regex;
 
 use super::{BuildParser, run_parsed_command};
 use crate::output::ParseResult;
-use crate::output::canonical::{BuildResult, ReportsFailure};
+use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -116,12 +117,17 @@ static BUILD_STEP_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-/// Whether a run passed with build steps only and nothing on stderr.
-fn is_quiet_build(output: &CommandOutput) -> bool {
-    let is_step = |line: &str| line.trim().is_empty() || BUILD_STEP_RE.is_match(line.trim_end());
-    output.exit_code == Some(0)
-        && output.stderr.trim().is_empty()
-        && output.stdout.lines().all(is_step)
+/// The lines of a passed run that are no build step, from stdout and stderr: the
+/// view shows them. `None` for a failed run, or with too many such lines.
+fn lines_beside_the_steps(output: &CommandOutput) -> Option<Vec<String>> {
+    let lines = output.stdout.lines().chain(output.stderr.lines());
+    let passed = output.exit_code == Some(0);
+    passed.then(|| {
+        lines_of_view(lines, |line| match BUILD_STEP_RE.is_match(line) {
+            true => Line::Known,
+            false => Line::Unknown,
+        })
+    })?
 }
 
 // ============================================================================
@@ -145,11 +151,14 @@ fn parse_make(output: &CommandOutput) -> ParseResult<BuildResult> {
 
     // Tier 2: Noise stripping
     if let Some(result) = try_tier2_noise_strip(&combined, output.exit_code) {
-        // A quiet build has nothing that its summary does not say.
-        return if is_quiet_build(output) {
-            result.map(|_| BuildResult::new(true, 0, 0, None, vec![]).complete_if(true))
-        } else {
-            result
+        // A passed build keeps each line that its summary does not say.
+        return match lines_beside_the_steps(output) {
+            Some(lines) => result.map(|_| {
+                let view = BuildResult::new(true, 0, 0, None, vec![]);
+                view.with_warnings(WarningChannel::Detail(lines))
+                    .complete_if(true)
+            }),
+            None => result,
         };
     }
 

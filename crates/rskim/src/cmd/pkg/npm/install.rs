@@ -7,6 +7,7 @@ use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::combine_output;
@@ -63,9 +64,19 @@ fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
     let combined = combine_output(output);
     if let Some(result) = try_parse_install_regex(&combined) {
         // The stderr of npm shows next to the view, so only stdout needs a proof.
-        let complete = output.stdout.lines().all(is_known_line);
+        let other = lines_of_view(output.stdout.lines(), |line| {
+            match RE_QUIET_INSTALL.is_match(line) {
+                true => Line::Known,
+                false => Line::Unknown,
+            }
+        });
+        let result = match other {
+            Some(lines) => PkgResult::new(result.tool, result.operation, result.success, lines)
+                .complete_if(true),
+            None => result,
+        };
         return ParseResult::Degraded(
-            result.complete_if(complete),
+            result,
             vec!["npm install: structured parse failed, using regex".to_string()],
         );
     }
@@ -89,10 +100,6 @@ static RE_QUIET_INSTALL: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("valid regex")
 });
-
-fn is_known_line(line: &str) -> bool {
-    line.trim().is_empty() || RE_QUIET_INSTALL.is_match(line.trim_end())
-}
 
 /// Extract a `usize` from a JSON object field, returning 0 on missing/invalid.
 fn json_usize(value: &serde_json::Value, key: &str) -> usize {

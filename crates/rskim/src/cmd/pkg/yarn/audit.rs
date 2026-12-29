@@ -5,6 +5,7 @@ use regex::Regex;
 
 use crate::output::ParseResult;
 use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
+use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
 use super::combine_output;
@@ -158,9 +159,13 @@ fn try_parse_regex(text: &str) -> Option<PkgResult> {
         .and_then(|c| c[1].parse::<usize>().ok())
         .unwrap_or(0);
 
-    let complete = text
-        .lines()
-        .all(|line| line.trim().is_empty() || RE_YARN_QUIET_AUDIT.is_match(line.trim_end()));
+    let other = lines_of_view(text.lines(), |line| {
+        match RE_YARN_QUIET_AUDIT.is_match(line) {
+            true => Line::Known,
+            false => Line::Unknown,
+        }
+    });
+    let complete = other.is_some();
     let result = PkgResult::new(
         "yarn".to_string(),
         PkgOperation::Audit {
@@ -171,7 +176,7 @@ fn try_parse_regex(text: &str) -> Option<PkgResult> {
             total,
         },
         total == 0,
-        vec![],
+        other.unwrap_or_default(),
     );
     Some(result.complete_if(complete))
 }

@@ -574,20 +574,35 @@ fn a_passed_make_with_build_steps_is_one_line() {
 }
 
 #[test]
-fn another_line_of_a_passed_make_keeps_the_text() {
+fn another_line_of_a_passed_make_stays_in_the_view() {
     for (stdout, stderr) in [
         (format!("{MAKE_STEPS}{CAUSE}\n"), String::new()),
-        // One sub-make has nothing to do.
-        (
-            format!("make[1]: Nothing to be done for 'all'.\n{CAUSE}\n"),
-            String::new(),
-        ),
         (MAKE_STEPS.to_string(), format!("{CAUSE}\n")),
     ] {
         let run = skim_with_stub("make", &stdout, &stderr, &["make"]);
 
-        assert_raw(&run, &stdout, &stderr);
+        let raw = format!("{stdout}{stderr}");
+        assert_kept(&run, &raw, "OK warnings: 0 errors: 0\n", CAUSE);
     }
+}
+
+/// A line of make about its targets has no short view.
+#[test]
+fn a_sub_make_with_nothing_to_do_keeps_the_text() {
+    let stdout = format!("make[1]: Nothing to be done for 'all'.\n{CAUSE}\n");
+
+    let run = skim_with_stub("make", &stdout, "", &["make"]);
+
+    assert_raw(&run, &stdout, "");
+}
+
+#[test]
+fn a_passed_make_with_many_other_lines_keeps_the_text() {
+    let stdout = format!("{MAKE_STEPS}{}", format!("{CAUSE}\n").repeat(11));
+
+    let run = skim_with_stub("make", &stdout, "", &["make"]);
+
+    assert_raw(&run, &stdout, "");
 }
 
 const NPM_INSTALLED: &str = "\nadded 12 packages, and audited 13 packages in 2s\n\n2 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
@@ -604,6 +619,15 @@ fn a_quiet_npm_install_is_short() {
 #[test]
 fn the_text_of_an_install_script_stays() {
     let stdout = format!("\n> demo@1.0.0 postinstall\n> node setup.js\n\n{CAUSE}\n{NPM_INSTALLED}");
+
+    let run = skim_with_stub("npm", &stdout, "", &["npm", "install"]);
+
+    assert_kept(&run, &stdout, "npm install added: 12", CAUSE);
+}
+
+#[test]
+fn an_install_with_many_lines_of_a_script_keeps_the_text() {
+    let stdout = format!("{}{NPM_INSTALLED}", format!("{CAUSE}\n").repeat(11));
 
     let run = skim_with_stub("npm", &stdout, "", &["npm", "install"]);
 
