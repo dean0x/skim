@@ -216,7 +216,7 @@ fn header_blocks_len(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::test_utils::{make_output, make_output_full};
+    use crate::cmd::test_utils::{load_fixture, make_output, make_output_full};
 
     #[test]
     fn a_json_body_has_a_view_without_whitespace() {
@@ -241,6 +241,62 @@ mod tests {
             };
             assert_eq!(raw, body);
         }
+    }
+
+    #[test]
+    fn test_header_extraction_redacts_auth() {
+        let input = "HTTP/1.1 200 OK\nAuthorization: Bearer secret-token\n\n{\"ok\":true}\n";
+
+        let masked = mask_output(make_output(input));
+
+        assert_eq!(
+            masked.stdout,
+            "HTTP/1.1 200 OK\nAuthorization: ***\n\n{\"ok\":true}\n"
+        );
+    }
+
+    #[test]
+    fn test_header_extraction_redacts_proxy_auth() {
+        // Proxy-Authorization carries the same credential material as
+        // Authorization.
+        let input = "HTTP/1.1 200 OK\nProxy-Authorization: Basic dXNlcjpwYXNz\n\n{\"ok\":true}\n";
+
+        let masked = mask_output(make_output(input));
+
+        assert_eq!(
+            masked.stdout,
+            "HTTP/1.1 200 OK\nProxy-Authorization: ***\n\n{\"ok\":true}\n"
+        );
+    }
+
+    #[test]
+    fn test_header_extraction_set_cookie_count() {
+        let input = load_fixture("infra", "curl_headers_body.txt");
+
+        let masked = mask_output(make_output(&input));
+
+        assert_eq!(masked.stdout.matches("Set-Cookie: ***\n").count(), 2);
+        for value in ["abc123", "xyz789"] {
+            assert!(!masked.stdout.contains(value), "{}", masked.stdout);
+        }
+    }
+
+    #[test]
+    fn test_verbose_response_headers() {
+        let trace = load_fixture("infra", "curl_verbose_headers.txt");
+
+        let masked = mask_output(make_output_full("", &trace, Some(0))).stderr;
+
+        assert_eq!(masked.matches("< set-cookie: ***\n").count(), 2);
+        for value in ["sk-secret-token", "sid=abc", "token=xyz"] {
+            assert!(!masked.contains(value), "{masked}");
+        }
+        assert!(masked.contains("> Authorization: ***\n"), "{masked}");
+        assert!(masked.contains("< HTTP/2 200"), "{masked}");
+        assert!(
+            masked.contains("< content-type: application/json\n"),
+            "{masked}"
+        );
     }
 
     #[test]
