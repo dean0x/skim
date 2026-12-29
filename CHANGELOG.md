@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+A `skim search` for several words now ignores case and common words such as `the`.
+Search, `--symbol` and `skim graph` find definitions inside Rust macro blocks.
+
+**After the upgrade, run `skim init` again.** It updates the search guidance for your agent.
+Use the same `--agent` and `--project` options as the first time.
+
+**Read this before you upgrade:**
+
+- **A search for several words can list more files.** A file that holds only common words is no longer listed.
+- **The JSON of `skim search` and `skim graph` has more fields.** In a word search, `words`, `word_counts` and `words_total` now hold only the words that count, and `case` is `insensitive`.
+
+### Added
+
+- `skim search`, `skim FILE --symbol` and `skim graph` find definitions inside Rust brace macro blocks, such as `cfg_rt! { }`.
+  Skim does not expand macros. A block with other content, such as `bitflags!`, stays unread.
+  For a name, search and `skim graph` say how many unread blocks hold it. `--symbol` says it when it finds no declaration.
+- A word search can point to one more definition in a code file.
+  Its name holds a query word, and its name, comment and body hold at least two.
+- New JSON fields: `added_definition`, `ignored_words`, `definitions.macro_blocks_not_read`, `definitions.sites[].macro` and, in `skim graph`, `query.macro_blocks_not_read`.
+
+### Changed
+
+- A list of words ignores case and common English words. If fewer than two other words remain, all words count.
+  The files that the old rule finds come first. Files that match only without case and common words follow them.
+  With `-i`, `-S`, `-w` or `--def`, no word is ignored.
+- The answer names the ignored words. If files with all the words are after the page, it gives their count and the flag that lists them.
+- A list can have more than 16 words if at most 16 of them count.
+- We measured 135 questions about three repositories that were new to this work.
+  The answer names a right definition for 60 (before: 44). No question lost its answer. Many of these questions still find no right definition.
+  One author wrote the questions, did not see the changes and did not run skim. A second reader confirmed the right places.
+  We fixed the programs and the pass rule first, and ran the questions one time.
+  The median answer to these questions has 3,563 characters (before: 3,572).
+- Across four repositories, the largest average increase in CPU use for search was 2.3%.
+- In tokio, which has many macro blocks, a normal search uses about 18% more CPU.
+
+### Fixed
+
+- The note about Markdown files whose sections are not shown prints only if a printed line comes from such a file.
+- An empty Markdown heading gives no `[]` prefix, and no line of a heading gets a prefix.
+- For a word search, the note about files with no labels says how many listed files show no definition or section name.
+
 ## [3.18.1] - 2026-12-29
 
 `skim init` now sets up Codex, Copilot, Gemini, Crush, Cursor, Kiro and Cline in the folders that these agents read.
