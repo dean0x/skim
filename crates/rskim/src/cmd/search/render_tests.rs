@@ -3279,12 +3279,12 @@ fn a_limit_above_the_largest_one_is_not_offered() {
 }
 
 /// Three files hold all exact words. `caller.rs` calls a name of ten added
-/// definitions before the name that holds only a small word.
-fn small_word_files(hook: &str) -> Vec<(String, String)> {
+/// definitions before the name that a partial exact file defines.
+fn exact_link_files(hook: &str) -> Vec<(String, String)> {
     let mut files = vec![
         (
             "caller.rs".to_owned(),
-            "// fetch the data\nfn run() {\n    FetchA();\n    the_hook();\n}\n".to_owned(),
+            "// fetch the data\nfn run() {\n    FetchA();\n    data_hook();\n}\n".to_owned(),
         ),
         ("b.rs".to_owned(), "// fetch the data\n".to_owned()),
         ("c.rs".to_owned(), "// fetch the data\n".to_owned()),
@@ -3294,8 +3294,8 @@ fn small_word_files(hook: &str) -> Vec<(String, String)> {
     files
 }
 
-fn small_word_scan(hook: &str) -> (QueryInfo, ScanOutput) {
-    let files = small_word_files(hook);
+fn exact_link_scan(hook: &str) -> (QueryInfo, ScanOutput) {
+    let files = exact_link_files(hook);
     let files: Vec<_> = files
         .iter()
         .map(|(path, source)| (path.as_str(), source.as_str()))
@@ -3304,9 +3304,9 @@ fn small_word_scan(hook: &str) -> (QueryInfo, ScanOutput) {
 }
 
 #[test]
-fn a_called_pointer_on_a_small_word_stays_when_its_file_is_added_and_new_sites_compete() {
+fn a_called_pointer_of_the_exact_group_stays_when_its_file_is_added_and_new_sites_compete() {
     let (query, scan) =
-        small_word_scan("// the data\n// the data\n\nfn the_hook() {}\n\n// Fetch Data\n");
+        exact_link_scan("// the data\n// the data\n\nfn data_hook() {}\n\n// Fetch Data\n");
 
     let output = text(&query, &scan);
     assert!(
@@ -3314,7 +3314,7 @@ fn a_called_pointer_on_a_small_word_stays_when_its_file_is_added_and_new_sites_c
         "hook.rs is listed: {output}"
     );
     assert!(
-        output.contains("(by name)\ndef hook.rs:4-4: the_hook, called from caller.rs:4\n"),
+        output.contains("(by name)\ndef hook.rs:4-4: data_hook, called from caller.rs:4\n"),
         "{output}"
     );
     assert!(
@@ -3322,20 +3322,20 @@ fn a_called_pointer_on_a_small_word_stays_when_its_file_is_added_and_new_sites_c
         "{output}"
     );
     let json = json_of(&query, &scan, Layout::default());
-    assert_eq!(json["called_definitions"][0]["name"], "the_hook");
+    assert_eq!(json["called_definitions"][0]["name"], "data_hook");
     assert_eq!(json["called_definitions"][1]["name"], "FetchA");
 }
 
 #[test]
 fn a_called_pointer_goes_when_the_page_shows_that_definition_of_an_added_file() {
-    let (query, scan) = small_word_scan("fn the_hook() {} // Fetch Data\n");
+    let (query, scan) = exact_link_scan("fn data_hook() {} // Fetch Data\n");
 
     let output = text(&query, &scan);
     assert!(
-        output.contains("hook.rs:1: [the_hook] fn the_hook() {} // Fetch Data\n"),
+        output.contains("hook.rs:1: [data_hook] fn data_hook() {} // Fetch Data\n"),
         "{output}"
     );
-    assert!(!output.contains("the_hook, called from"), "{output}");
+    assert!(!output.contains("data_hook, called from"), "{output}");
 }
 
 // ============================================================================

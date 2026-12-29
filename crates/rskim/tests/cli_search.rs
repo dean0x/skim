@@ -2759,6 +2759,91 @@ fn a_word_query_lists_the_definitions_that_listed_files_call_by_name() {
 }
 
 #[test]
+fn an_ignored_word_gives_no_name_to_the_called_block() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/main.rs",
+        "// is the cache buffer\nfn run() { is_empty(); is_set(); read_cache(); }\n",
+    );
+    // `is_set` stands in a file with counted words, `is_empty` in one without.
+    repo.write(
+        "src/defs.rs",
+        "// cache\npub fn is_set() {}\npub fn read_cache() {}\n",
+    );
+    repo.write("src/empty.rs", "pub fn is_empty() {}\n");
+    repo.track_all();
+    let args = ["is cache buffer", "--limit", "1"];
+
+    let text = repo.search(&args);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert_eq!(listed_paths(&text.stdout), ["src/main.rs"]);
+    assert!(
+        text.stdout.contains(
+            "called: 1 definitions that the listed files call hold a query word (by name)\n\
+             def src/defs.rs:3-3: read_cache, called from src/main.rs:2\n"
+        ),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        !text.stdout.contains("is_empty, called from")
+            && !text.stdout.contains("is_set, called from"),
+        "{}",
+        text.stdout
+    );
+
+    let run = repo.search(&[args[0], args[1], args[2], "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        json_of(&run)["called_definitions"],
+        serde_json::json!([
+            {"name":"read_cache", "path":"src/defs.rs", "line":3, "first_line":3, "end_line":3,
+             "caller":{"path":"src/main.rs", "line":2}}
+        ])
+    );
+}
+
+#[test]
+fn a_called_name_with_an_ignored_and_a_counted_word_stays_in_the_block() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/main.rs",
+        "// is the cache buffer\nfn run() { is_cache_empty(); }\n",
+    );
+    repo.write("src/defs.rs", "pub fn is_cache_empty() {}\n");
+    repo.track_all();
+
+    let text = repo.search(&["is cache buffer", "--limit", "1"]);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(
+        text.lines()
+            .contains(&"def src/defs.rs:1-1: is_cache_empty, called from src/main.rs:2"),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
+fn a_second_spelling_of_a_counted_word_keeps_its_called_links() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/main.rs",
+        "// Cache cache Buffer\nfn run() { read_cache(); }\n",
+    );
+    repo.write("src/defs.rs", "pub fn read_cache() {}\n");
+    repo.track_all();
+
+    let text = repo.search(&["Cache cache Buffer", "--limit", "1"]);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(
+        text.lines()
+            .contains(&"def src/defs.rs:1-1: read_cache, called from src/main.rs:2"),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
 fn a_word_query_links_a_typescript_camel_case_call_to_an_exported_arrow_definition() {
     let repo = SearchRepo::new();
     repo.write("src/main.ts", "// beta\nreadAlpha();\n");

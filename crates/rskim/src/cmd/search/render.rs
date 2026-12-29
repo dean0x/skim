@@ -1023,9 +1023,9 @@ struct CalledDefinitions<'a> {
     unmatched: usize,
 }
 
-/// The called names and definitions of `file` that the answer holds also
-/// without the counted word rule: all of them when the rule is not in use, else
-/// those of the exact words.
+/// The called names and definitions of `file` that come first in the block: all
+/// of them when the counted word rule is not in use, else those of a file of
+/// the exact group.
 fn base_links(counted: bool, file: &FileScan) -> (&[CalledName], &[WordDeclaration]) {
     let links = &file.links;
     if !counted {
@@ -1095,11 +1095,11 @@ fn join_links<'a>(
 
 /// The pointers from the listed source files. The scan bounds the input; the
 /// display cap cuts only the sorted pointers, not file rows. The first `base`
-/// files of the page are in the list also without the counted word rule. Their
-/// pointers under that rule come first, so the cap removes a new one before one
-/// of them. A definition in such a listed file satisfies a name and needs no
-/// pointer. In a file that the rule added, only a definition that the page
-/// shows needs none.
+/// files of the page are in the list also without the counted word rule. The
+/// pointers of the exact group among them come first, so the cap removes a new
+/// one before one of them. A definition in such a listed file satisfies a name
+/// and needs no pointer. In a file that the rule added, only a definition that
+/// the page shows needs none.
 fn called_definitions<'a>(
     report: &Report<'a>,
     page: &[Ranked],
@@ -1110,7 +1110,6 @@ fn called_definitions<'a>(
     }
     let scan = report.scan;
     let counted = scan.counted_words;
-    let all_files = || scan.files.iter().chain(&scan.link_only);
     let listed: HashMap<usize, bool> = page
         .iter()
         .enumerate()
@@ -1132,7 +1131,9 @@ fn called_definitions<'a>(
             .take(base)
             .filter_map(source)
             .map(|f| (f.path.as_path(), base_links(counted, f).0)),
-        all_files().map(|f| (f.path.as_path(), base_links(counted, f).1)),
+        scan.files
+            .iter()
+            .map(|f| (f.path.as_path(), base_links(counted, f).1)),
         |index, site| {
             let keep = needs_pointer(index, site);
             if keep {
@@ -1145,7 +1146,9 @@ fn called_definitions<'a>(
         page.iter()
             .filter_map(source)
             .map(|f| (f.path.as_path(), f.links.called.as_slice())),
-        all_files().map(|f| (f.path.as_path(), f.links.defs.as_slice())),
+        scan.files
+            .iter()
+            .map(|f| (f.path.as_path(), f.links.defs.as_slice())),
         |index, site| !joined.contains(&std::ptr::from_ref(site)) && needs_pointer(index, site),
     );
     sites.extend(new_sites);

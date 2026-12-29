@@ -581,7 +581,8 @@ pub(super) struct ScanOutput {
     pub(super) budget_definitions: BudgetDefinitions,
     /// The matched files, in path order.
     pub(super) files: Vec<FileScan>,
-    /// Exact matches with no counted hit. Only name links can use these files.
+    /// Exact matches with no counted hit. They are not rows and give no name
+    /// links. The exact rank reads them.
     pub(super) link_only: Vec<FileScan>,
     pub(super) counted_words: bool,
     /// The scan counted unread macro blocks, so a count of 0 is a fact.
@@ -1378,6 +1379,8 @@ impl Counted<'_> {
                 cost.bytes_parsed += bytes as u64;
             }
             if result.file.lines == 0 {
+                // A name that holds a counted word puts that word on its line.
+                debug_assert!(links_are_empty(&result.file.links));
                 link_only.push(result.file);
                 continue;
             }
@@ -1683,10 +1686,12 @@ fn phase_b_file(
         file.rank_name_words = scored.rank_name_words;
         file.best_declaration = scored.best_word_declaration();
         file.best_name = scored.best_name_declaration();
+        // Links take the counted words, also in a file of the exact group: an
+        // ignored word such as "is" would link each `is_` name.
         file.links = name_links(
             &text,
             labels,
-            names,
+            &config.query.words,
             file.prior,
             config.limits,
             scored.long_names,
@@ -2118,6 +2123,10 @@ fn definition_text_view(
         lines_hidden: total_lines - lines_shown,
         lines_escaped,
     }
+}
+
+fn links_are_empty(links: &NameLinks) -> bool {
+    links.called.is_empty() && links.defs.is_empty()
 }
 
 /// Reuse only the phase-B tree and its verified source. Non-code labels return

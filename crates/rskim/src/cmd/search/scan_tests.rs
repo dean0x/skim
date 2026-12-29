@@ -2754,7 +2754,7 @@ fn extra_hits_do_not_take_later_exact_records_or_definitions() {
 }
 
 #[test]
-fn ignored_word_call_and_definition_survive_in_scan_evidence() {
+fn an_ignored_word_gives_no_called_name_and_no_declaration() {
     let tree = Tree::new();
     tree.write("caller.rs", "fn CacheBuffer() { with_helper(); }\n");
     tree.write("def.rs", "fn with_helper() {}\n");
@@ -2765,14 +2765,16 @@ fn ignored_word_call_and_definition_survive_in_scan_evidence() {
         0,
     );
     assert_eq!(out.total_lines(), 1);
-    assert_eq!(file(&out, "caller.rs").links.called[0].name, "with_helper");
+    let links = &file(&out, "caller.rs").links;
+    assert_eq!(links.called, []);
+    assert_eq!(links.defs[0].name, "CacheBuffer");
     assert!(
         out.files
             .iter()
             .all(|file| file.path != Path::new("def.rs"))
     );
     assert_eq!(out.link_only.len(), 1);
-    assert_eq!(out.link_only[0].links.defs[0].name, "with_helper");
+    assert_eq!(out.link_only[0].links.defs, []);
 }
 
 #[test]
