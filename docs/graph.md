@@ -148,7 +148,7 @@ Files that lose use rows count in `parse.files`, not `parse.unparsed`. The notic
 
 Read `complete` in JSON or on the last line of the text result. For call and use queries, it refers to the graph by name, not to resolved calls. It does not promise that a page shows all edges.
 
-Skim can read plain Rust items in brace macro blocks without macro expansion. For a name query, it counts unread blocks that contain the whole name in the files it parses. A path query counts each endpoint name separately. On a hit, the count goes before the result on stderr. On a miss, it goes in the no-result note. JSON adds `query.macro_blocks_not_read` when any count is nonzero. For `path`, the value is an object with `from` and `to` counts. These counts do not change `complete` or the exit code.
+Skim can read plain Rust items in brace macro blocks without macro expansion. It reads at most two levels of blocks, in a file of at most 1 MiB. For a name query, it counts unread blocks that contain the whole name in the files it parses. A path query counts each endpoint name separately. On a hit, the count goes before the result on stderr. On a miss, it goes in the no-result note. JSON adds `query.macro_blocks_not_read` when any count is nonzero. For `path`, the value is an object with `from` and `to` counts. These counts do not change `complete` or the exit code.
 
 Skim skips qualified C++ calls such as `ns::f()` and template calls such as `f<int>()`. Skim also skips scoped Java constructors such as `new a.B()` and C# generic calls such as `F<int>()`. These forms are outside `complete`.
 

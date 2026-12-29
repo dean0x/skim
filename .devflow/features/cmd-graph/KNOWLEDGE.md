@@ -5,7 +5,7 @@ description: "Use for skim graph callers, impact, shortest call chains, the shar
 category: architecture
 directories: [crates/rskim/src/cmd/graph/]
 created: 2026-12-03
-updated: 2026-12-12
+updated: 2026-12-29
 ---
 
 # Code Graph
@@ -41,6 +41,8 @@ Graph starts no program, writes no file and records no analytics row. `graph` is
 4. The planner uses path order and charges the parse budget from the first read's lengths. It uses search's `PER_FILE_PARSE_CAP` (1 MiB).
 5. Each parse task re-reads with the same owner. It checks length and digest before extraction. `Extract::Calls` leaves use extraction off. `Extract::CallsAndUses` borrows the seed set and requests seed-name use rows from the same cursor walk as calls.
 6. `parse_window` gives the scan pool up to 32 jobs. Each queued, active or completed job holds one slot. The caller merges the oldest slot in path order, then submits a new job. The total call cut gives `edge_cap` to that file and all later jobs. At that cut, the read and per-file counters include the rest of the counter group. This group controls counters only, not task starts.
+
+Call, use and seed reads parse Rust with `parse_macro_items`, so they see the items in brace macro blocks. The two-tree rule and its bounds are in [symbol-read](../symbol-read/KNOWLEDGE.md#rust-macro-blocks-macro_itemsrs). Cycles uses the plain parse. The graph parse byte counters do not include the extra parses.
 
 Use the same candidate index for the build, coverage re-read and usage re-read. See cmd-search KB-INV-6 and KB-INV-12.
 `not_code + out_of_scope + code left_out + admitted = candidates`, before the count of paths left out during enumeration.
