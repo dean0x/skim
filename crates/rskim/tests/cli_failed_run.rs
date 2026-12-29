@@ -1196,7 +1196,7 @@ fn a_failed_build_never_looks_like_a_success() {
         row(
             &["gradle", "build"],
             Inline("> Task :compileJava\n\nBUILD SUCCESSFUL in 2s\n3 actionable tasks: 3 executed\n"),
-        ).raw_when_passed()
+        )
         .failing(
             Inline(
                 "> Task :compileJava FAILED\nsrc/main/java/App.java:10: error: cannot find symbol\n\
@@ -1207,7 +1207,7 @@ fn a_failed_build_never_looks_like_a_success() {
         row(
             &["mvn", "package"],
             Inline("[INFO] Scanning for projects...\n[INFO] BUILD SUCCESS\n[INFO] Total time:  1.2 s\n"),
-        ).raw_when_passed()
+        )
         .failing(
             Inline(
                 "[INFO] Scanning for projects...\n[ERROR] COMPILATION ERROR : \n\

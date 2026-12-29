@@ -14,9 +14,11 @@ use regex::Regex;
 
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::kept_lines::{Line, lines_of_view};
 
 use super::shared::{
     ArgPreparation, TestKind, TestRunnerConfig, json_reports, result_of_reports, run_test_runner,
+    text_shows_failure,
 };
 
 // ============================================================================
@@ -40,6 +42,60 @@ static RE_PW_FAIL_LINE: LazyLock<Regex> = LazyLock::new(|| {
     // Playwright marks failures with `✘` or `×` prefixed lines
     Regex::new(r"^\s*[✘×]\s+(.+?)(?:\s+\(\d+ms\))?$").expect("valid regex")
 });
+
+// ============================================================================
+// Passed run of the list, line and dot reporters
+// ============================================================================
+
+/// The lines of a passed run that tell only its progress.
+static RE_PW_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:Running \d+ tests? using \d+ workers?(?:, shard \d+ of \d+)?|",
+        r"\s*[✓✔-]\s+\d+ .* › .*|\s*\[\d+/\d+\] .* › .*|[·°]+|",
+        r"To open last HTML report run:|\s*npx playwright show-report\b.*)$",
+    ))
+    .expect("valid regex")
+});
+
+/// A count line of a passed run: `  3 passed (3.4s)`, `  1 skipped`.
+static RE_PW_TOTAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(\d+) (?:(passed) \([\d.]+(?:ms|s|m|h)\)|skipped)$").expect("valid regex")
+});
+
+/// The view of a run that passed: the counts, and each line that is no progress, up
+/// to the bound of [`lines_of_view`]. A line of a failed or flaky test gives `None`.
+fn passed_run(text: &str) -> Option<TestResult> {
+    let (mut pass, mut skip, mut ended) = (0_usize, 0_usize, false);
+    let other = lines_of_view(text.lines(), |line| {
+        if let Some(total) = RE_PW_TOTAL.captures(line)
+            && let Ok(count) = total[1].parse::<usize>()
+        {
+            match total.get(2) {
+                Some(_) => (pass, ended) = (pass.saturating_add(count), true),
+                None => skip = skip.saturating_add(count),
+            }
+        } else if !RE_PW_PROGRESS.is_match(line) {
+            return Line::Unknown;
+        }
+        Line::Known
+    })?;
+    let fails = |line: &String| {
+        ["flaky", "interrupted", "did not run", "✘", "×"]
+            .iter()
+            .any(|sign| line.contains(sign))
+    };
+    if !ended || other.iter().any(fails) || text_shows_failure(text, TestKind::Playwright) {
+        return None;
+    }
+    let summary = TestSummary {
+        pass,
+        fail: 0,
+        skip,
+        duration_ms: None,
+    };
+    let result = TestResult::new(summary, vec![]).with_lines(&other.join("\n"));
+    Some(result.complete_if(true))
+}
 
 // ============================================================================
 // Public entry point
@@ -97,6 +153,10 @@ fn with_subcommand(args: &[String]) -> Vec<String> {
 
 fn parse(raw: &str) -> ParseResult<TestResult> {
     if let Some(result) = try_parse_json(raw) {
+        return ParseResult::Full(result);
+    }
+
+    if let Some(result) = passed_run(&crate::output::strip_ansi_cow(raw)) {
         return ParseResult::Full(result);
     }
 

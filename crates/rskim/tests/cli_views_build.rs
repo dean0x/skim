@@ -907,6 +907,31 @@ fn a_warning_of_a_passed_jvm_build_stays() {
     }
 }
 
+const PLAYWRIGHT_PASSED: &str = "\nRunning 3 tests using 2 workers\n\n\
+  ✓  1 [chromium] › example.spec.ts:3:1 › has title (1.2s)\n\
+  ✓  2 [chromium] › example.spec.ts:8:1 › get started link (980ms)\n\
+  -  3 [chromium] › example.spec.ts:13:6 › later\n\n\
+  1 skipped\n  2 passed (3.4s)\n\nTo open last HTML report run:\n\n  npx playwright show-report\n";
+
+#[test]
+fn a_passed_playwright_run_is_one_line() {
+    let run = skim_with_stub("playwright", PLAYWRIGHT_PASSED, "", &["playwright", "test"]);
+
+    assert_view(&run, "pass: 2 fail: 0 skip: 1\n");
+}
+
+#[test]
+fn a_printed_line_of_a_passed_playwright_run_stays() {
+    let few = format!("{CAUSE}\n{PLAYWRIGHT_PASSED}");
+    let many = format!("{}{PLAYWRIGHT_PASSED}", format!("{CAUSE}\n").repeat(11));
+
+    let few_run = skim_with_stub("playwright", &few, "", &["playwright", "test"]);
+    let many_run = skim_with_stub("playwright", &many, "", &["playwright", "test"]);
+
+    assert!(text(&few_run.stdout).contains(CAUSE), "{}", both(&few_run));
+    assert_eq!(text(&many_run.stdout), many, "{}", both(&many_run));
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================
