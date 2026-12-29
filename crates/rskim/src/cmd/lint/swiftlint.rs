@@ -42,35 +42,48 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 };
 
 /// `file.swift:line:col: warning: message (rule_id)`. A violation of a whole line has no
-/// column.
+/// column. The rule of a project can have each name without a blank (`no-print`).
 static RE_SWIFTLINT_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(.+?):(\d+)(?::(\d+))?: (warning|error): (.+) \((\w+)\)$").expect("valid regex")
+    Regex::new(r"^(.+?):(\d+)(?::(\d+))?: (warning|error): (.+) \(([^\s()]+)\)$")
+        .expect("valid regex")
 });
 
-/// The lines of a run that tell only its progress. The counts of the last line are
-/// in the view too.
+/// The lines of a run that tell only its progress.
 static RE_SWIFTLINT_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(?:Linting Swift files (?:at paths|in current working directory).*|",
-        r"Linting '.*' \(\d+/\d+\)|Loading configuration from .*|",
-        r"Done linting! Found \d+ violations?, \d+ serious in \d+ files?\.)$",
+        r"Linting '.*' \(\d+/\d+\)|Loading configuration from .*)$",
     ))
     .expect("valid regex")
 });
 
-static RE_SWIFTLINT_CLEAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^Done linting! Found 0 violations, 0 serious in \d+ files?\.$")
+/// The last line of a run. A view has its two counts too.
+static RE_SWIFTLINT_TOTALS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^Done linting! Found (\d+) violations?, (\d+) serious in \d+ files?\.$")
         .expect("valid regex")
 });
 
+/// The number of violations and of errors in the last line of a run.
+fn read_totals(line: &str) -> Option<(usize, usize)> {
+    let caps = RE_SWIFTLINT_TOTALS.captures(line)?;
+    caps[1].parse().ok().zip(caps[2].parse().ok())
+}
+
+fn is_progress(line: &str) -> bool {
+    RE_SWIFTLINT_PROGRESS.is_match(line) || read_totals(line).is_some()
+}
+
 /// `report` with each line of `text` that is no progress, up to the bound of
-/// [`lines_of_view`]. With more such lines, it is not complete.
+/// [`lines_of_view`]. With more such lines, or with other totals than the report, it is not
+/// complete.
 fn with_other_lines(report: LintResult, text: &str) -> LintResult {
-    let other = lines_of_view(text.lines(), |line| {
-        match RE_SWIFTLINT_PROGRESS.is_match(line) {
-            true => Line::Known,
-            false => Line::Unknown,
-        }
+    let counts = (report.errors + report.warnings, report.errors);
+    let mut totals = text.lines().filter_map(|line| read_totals(line.trim_end()));
+    let complete = report.is_complete() && totals.all(|totals| totals == counts);
+    let report = report.complete_if(complete);
+    let other = lines_of_view(text.lines(), |line| match is_progress(line) {
+        true => Line::Known,
+        false => Line::Unknown,
     });
     match other {
         Some(lines) if lines.is_empty() => report,
@@ -83,7 +96,7 @@ fn with_other_lines(report: LintResult, text: &str) -> LintResult {
 fn clean_text(text: &str) -> Option<LintResult> {
     let clean = text
         .lines()
-        .any(|line| RE_SWIFTLINT_CLEAN.is_match(line.trim_end()));
+        .any(|line| read_totals(line.trim_end()) == Some((0, 0)));
     let report = clean.then(|| with_other_lines(group_report("swiftlint", vec![], true), text))?;
     report.is_complete().then_some(report)
 }
@@ -215,21 +228,28 @@ fn read_violation(line: &str) -> Option<Finding> {
     })
 }
 
-/// The view of a text with violations. Each other line is a progress line. The view of a
-/// passed run also keeps a few lines without a known form.
+/// The view of a text with violations. A line without a known form after a violation can be
+/// a part of its message, and then the rule of the violation is not proven, so there is no
+/// view. The view of a passed run keeps a few such lines from before the first violation
+/// and after the totals.
 fn findings_text(text: &str, passed: bool) -> Option<LintResult> {
     let mut findings = Vec::new();
     let mut other = Vec::new();
-    for line in text.lines() {
-        match read_violation(line) {
-            Some(finding) => findings.push(finding),
-            None => other.push(line),
+    let mut after_totals = false;
+    for line in text.lines().map(str::trim_end) {
+        if let Some(finding) = read_violation(line) {
+            findings.push(finding);
+            continue;
         }
+        after_totals |= read_totals(line).is_some();
+        let is_known = line.is_empty() || is_progress(line);
+        if !(is_known || passed && (findings.is_empty() || after_totals)) {
+            return None;
+        }
+        other.push(line);
     }
     (!findings.is_empty()).then(|| {
-        let is_known = |line: &&str| line.trim().is_empty() || RE_SWIFTLINT_PROGRESS.is_match(line);
-        let knows_the_lines = passed || other.iter().all(is_known);
-        let report = report_of_findings("swiftlint", findings, knows_the_lines);
+        let report = report_of_findings("swiftlint", findings, true);
         with_other_lines(report, &other.join("\n"))
     })
 }
@@ -312,6 +332,68 @@ mod tests {
             "Expected Full, got {}",
             result.tier_name()
         );
+    }
+
+    const DONE: &str = "Done linting! Found 2 violations, 1 serious in 5 files.\n";
+
+    fn is_proven(stdout: &str, stderr: &str, code: i32) -> bool {
+        parse_impl(&make_output_full(stdout, stderr, Some(code))).is_full()
+    }
+
+    #[test]
+    fn a_rule_of_the_project_can_have_a_hyphen() {
+        for rule in ["no-print", "team.no_print", "no_print"] {
+            let text = SWIFTLINT_TEXT.replace("line_length", rule);
+            let report = findings_text(&text, true).unwrap();
+            assert_eq!((report.errors, report.warnings), (1, 1), "{rule}");
+        }
+    }
+
+    #[test]
+    fn a_view_needs_the_same_totals_as_the_run() {
+        for (totals, proven) in [
+            (DONE, true),
+            (
+                "Done linting! Found 3 violations, 1 serious in 5 files.\n",
+                false,
+            ),
+            (
+                "Done linting! Found 2 violations, 0 serious in 5 files.\n",
+                false,
+            ),
+        ] {
+            let text = format!("{SWIFTLINT_TEXT}{totals}");
+            assert_eq!(is_proven(&text, "", 2), proven, "{totals}");
+            assert_eq!(is_proven(&text, "", 0), proven, "{totals}");
+            assert_eq!(is_proven(SWIFTLINT_TEXT, totals, 0), proven, "{totals}");
+            assert_eq!(
+                is_proven(SWIFTLINT_FAIL_JSON, totals, 0),
+                proven,
+                "{totals}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_with_more_lines_has_no_view() {
+        for message in [
+            "Use the log\nnot print (no_print)",
+            "Use the log (see docs)\nnot print (no_print)",
+            "Use the log (docs)\n\nnot print (no_print)",
+            "Use the log (docs)\n/w/a.swift:1:1: warning: x (no_print)",
+        ] {
+            let text = format!("{SWIFTLINT_TEXT}/w/b.swift:3:4: warning: {message}\n");
+            let done = DONE.replace("2 violations", "3 violations");
+            for code in [0, 2] {
+                assert!(!is_proven(&format!("{text}{done}"), "", code), "{message}");
+            }
+            assert!(!is_proven(&text, &done, 0), "{message}");
+        }
+        // A line from before the violations or after the totals is no part of a message.
+        let text = format!("warning: old config\n{SWIFTLINT_TEXT}{DONE}bye\n");
+        let report = parse_impl(&make_output_full(&text, "", Some(0)));
+        assert!(report.is_full());
+        assert!(report.content().ends_with("\nwarning: old config\nbye"));
     }
 
     #[test]
