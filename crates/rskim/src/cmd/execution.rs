@@ -2205,6 +2205,8 @@ fn should_arm_raw_fallback(
 ///
 /// **Caller obligations:** the command must be idempotent, and the config must
 /// leave `forward_stderr` false.  See [`RawFallback`] for all four.
+// No handler needs a second run now.
+#[allow(dead_code)]
 pub(crate) fn run_tool_rerunnable<T>(
     config: ToolRunConfig<'_>,
     args: &[String],

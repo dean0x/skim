@@ -17,7 +17,7 @@ Use `npx rskim` to try skim. For regular use, install it, because `npx` adds abo
 - Only the Claude Code hook changes commands. Other agents run commands as typed. Use `skim <tool>` or opt in to PATH wrappers with `skim init --wrappers`.
 - `skim doctor` reports old hook entries in the global scope and the current project. It exits with code 1 and shows the `skim init --agent` command to remove the entries.
 - If skim is missing or cannot start, your commands run as typed.
-- PreToolUse hook rewrites `ls`, `gh`, `cargo test`, `vitest`, `git diff` into skim equivalents
+- PreToolUse hook rewrites `ls`, `gh run watch`, `cargo test`, `vitest`, `git diff` into skim equivalents
 - `cat` of a code file is not rewritten, so the agent gets the exact bytes of the file. `cat` of declaration files only (`.d.ts`, `.pyi`) becomes a structure view (`skim types.d.ts --mode=structure`). `head` and `tail` on code files become direct skim reads. Skim writes a one-line stderr notice before the output when the view differs from the raw file, so an agent that sees only the start of a large output still sees it. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
 - Hook file rewrites select explicit modes or line limits. The [default character bound](usage.md#default-single-input-limit) does not apply.
 - Two-layer rule system with declarative prefix-swap and custom argument handlers

@@ -1395,7 +1395,6 @@ fn a_failed_infra_tool_never_looks_like_a_success() {
         )
         .forwarded()
         .summary_never_shows(),
-        row(&["gh", "pr", "list"], File("infra/gh_pr_list.json")).forwarded(),
     ]);
 }
 

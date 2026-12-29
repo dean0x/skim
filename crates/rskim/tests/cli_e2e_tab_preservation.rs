@@ -1,13 +1,12 @@
 //! E2E tests proving that tab characters and ESC bytes survive the ANSI-strip step
-//! for the `gh` and `diff` wrappers (tab-parsing family), the `grep` and `rg`
+//! for `gh`, the `diff` wrapper (tab-parsing family), the `grep` and `rg`
 //! wrappers (passthrough search tools), and the passthrough-only `wc`, `ls`,
 //! `find`, `df`, `du`, and `ps` wrappers (ADR-009 / PF-006 fourth wave).
-//! Also covers `gh` exit-8 being treated as a parseable result rather than an
-//! unexpected failure.
+//! Also covers the exit codes 1 and 8 of `gh pr checks`.
 //!
 //! ## Why stubs drive the REAL pipeline
 //!
-//! Unit tests call `parse_impl` / `try_parse_checks_text` directly, bypassing
+//! Unit tests call `parse_impl` directly, bypassing
 //! the `run_tool` path where ANSI-stripping occurs.  These e2e tests inject a
 //! stub binary on PATH so the full `run_tool` pipeline fires:
 //!
@@ -20,10 +19,6 @@
 //!
 //! ## Regression property
 //!
-//! - Without `skip_ansi_strip: true` on gh's CONFIG, tabs are stripped and
-//!   `RE_GH_CHECK_TAB` never matches → passthrough (no "N checks" in output).
-//! - Without `expected_exit_codes: &[8]` on gh's CONFIG, exit 8 is classified
-//!   as UnexpectedFailure → raw-forwarded before parsing (no "N checks").
 //! - Without `skip_ansi_strip: true` on diff's CONFIG, the `--- path\t<mtime>`
 //!   header loses its tab → path and mtime are fused in the parsed entry.
 
@@ -55,99 +50,26 @@ fn prepend_path(extra_dir: &std::path::Path) -> String {
 }
 
 // ============================================================================
-// gh pr checks — exit 0
+// gh pr checks — exit 0, and exit 8 for checks that are pending
 // ============================================================================
 
-/// Stub gh emits the tab-separated pr-checks fixture (exit 0).
-///
-/// With `skip_ansi_strip: true` on gh's CONFIG, tabs survive and
-/// `RE_GH_CHECK_TAB` matches → parser produces a compressed summary.
-/// Without the flag, tabs would be stripped and the output would raw-forward.
-///
-/// Asserts: exit 0, stdout contains "5 checks" and the check name "CI / build"
-/// (proving fields were correctly separated, not fused).
+/// The tab table of `gh` comes out as it is, and so does the exit code.
 #[test]
-fn test_gh_pr_checks_exit0_compressed_summary() {
-    let stub_dir = make_stub("gh", GH_PR_CHECKS_TEXT, 0);
-    let path = prepend_path(stub_dir.path());
-    let skim = common::skim_bin();
+fn test_gh_pr_checks_table_keeps_its_tabs_and_exit_code() {
+    for code in [0, 1, 8] {
+        let stub_dir = make_stub("gh", GH_PR_CHECKS_TEXT, code);
+        let out = std::process::Command::new(common::skim_bin())
+            .args(["gh", "pr", "checks", "421"])
+            .env("PATH", prepend_path(stub_dir.path()))
+            .env("SKIM_DISABLE_ANALYTICS", "1")
+            .env_remove("SKIM_PASSTHROUGH")
+            .env_remove("SKIM_DEBUG")
+            .output()
+            .expect("skim gh pr checks must be spawnable");
 
-    let out = std::process::Command::new(&skim)
-        .args(["gh", "pr", "checks", "421"])
-        .env("PATH", &path)
-        .env("SKIM_DISABLE_ANALYTICS", "1")
-        .env_remove("SKIM_PASSTHROUGH")
-        .env_remove("SKIM_DEBUG")
-        .output()
-        .expect("skim gh pr checks must be spawnable");
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "exit 0 must propagate; stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        stdout.contains("5 checks"),
-        "must contain '5 checks' summary — tabs must survive ANSI-strip; got: {stdout}"
-    );
-    assert!(
-        stdout.contains("CI / build"),
-        "check name 'CI / build' must appear as a separated field; got: {stdout}"
-    );
-}
-
-// ============================================================================
-// gh pr checks — exit 8 (pending/failing checks)
-// ============================================================================
-
-/// Stub gh emits the tab-separated pr-checks fixture and exits 8.
-///
-/// gh exits 8 when any check is pending or failing.  With
-/// `expected_exit_codes: &[8]`, this is classified as ExpectedFailure (not
-/// UnexpectedFailure) and the output is compressed before forwarding.  Exit 8
-/// is then propagated so callers see the true status.
-///
-/// Without `&[8]`, exit 8 would be UnexpectedFailure → raw-forward BEFORE
-/// parsing → no "N checks" summary in stdout.
-///
-/// Asserts: exit 8, stdout contains "5 checks", the failing check name
-/// "CI / lint", and the failure URL "https://" (AD-INFRA-15).
-#[test]
-fn test_gh_pr_checks_exit8_summary_and_exit_code() {
-    let stub_dir = make_stub("gh", GH_PR_CHECKS_TEXT, 8);
-    let path = prepend_path(stub_dir.path());
-    let skim = common::skim_bin();
-
-    let out = std::process::Command::new(&skim)
-        .args(["gh", "pr", "checks", "421"])
-        .env("PATH", &path)
-        .env("SKIM_DISABLE_ANALYTICS", "1")
-        .env_remove("SKIM_PASSTHROUGH")
-        .env_remove("SKIM_DEBUG")
-        .output()
-        .expect("skim gh pr checks (exit 8) must be spawnable");
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(
-        out.status.code(),
-        Some(8),
-        "exit 8 must be propagated; stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        stdout.contains("5 checks"),
-        "must contain '5 checks' summary even on exit 8 — exit 8 is a parseable result; got: {stdout}"
-    );
-    assert!(
-        stdout.contains("CI / lint"),
-        "failing check name 'CI / lint' must appear; got: {stdout}"
-    );
-    assert!(
-        stdout.contains("https://"),
-        "AD-INFRA-15: URL must appear for failing check; got: {stdout}"
-    );
+        assert_eq!(out.status.code(), Some(code));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), GH_PR_CHECKS_TEXT);
+    }
 }
 
 // ============================================================================
