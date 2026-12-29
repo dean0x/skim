@@ -210,6 +210,12 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 - A new file or word must not remove a pointer or definition line of the exact group. `merge_counted_file` protects the
   exact definition lines (`protected_defs`) and keeps the exact best declaration.
 - The scoreboard oracle has its own copy of this rule. Change both (see `search-scoreboard`).
+- A protected definition line can have no counted word, or a counted role other than `def`. The text view lists it.
+  `mark_uncounted_defs` records both cases from the lines themselves (`FileScan.ignored_only`, `.uncounted_defs`),
+  because the caps can keep a counted line out of the records. JSON leaves uncounted lines out of
+  `definitions.sites`, does not subtract an ignored-only line from `occurrences_elided`, and marks its occurrence
+  with `"counted": false`. `best_word_lines` and `shortfall` do not read these fields: ignored-only lines can take
+  both places of a file, with no note for the counted lines that the stored-line cap cut.
 
 ## Dispatch Flow (`mod.rs`)
 
@@ -279,7 +285,8 @@ unparsed keeps its lines under `unlabelled` with a reason (`Unlabelled`: `budget
 `changed`, `walk_cap`). No bound reads the clock: the labels, and so the order, depend only on the files, so a page or
 a repeat call under load gives the same answer.
 With an exact group, its files take the parse budget first. The other counted files get a separate reserve:
-`COUNTED_PARSE_FILES` = 10 and `COUNTED_PARSE_BYTES` = 10 MiB.
+`COUNTED_PARSE_FILES` = 10 and `COUNTED_PARSE_BYTES` = 10 MiB. A file past the reserve has the reason
+`counted_budget`, and the note states the reserve. `parse.budget_hit` is true for the budget or the reserve.
 
 The stored-line quota of a file counts every matching line, definitions included, because phase A cannot tell them
 apart; the definitions have their own two caps. `ScanOutput.caps` (`CapsHit`) says which of three caps cut a line: the
@@ -327,7 +334,7 @@ Word-view name links use only files phase B already parsed. They add no file rea
 Text notes and JSON `notices` give exact counts and remedies. Display cuts say `not listed:` with the exact count.
 When unmatched called names and unlabelled matched files both exist, a note counts them.
 The note says `no stored definition` when a word-definition cap fired.
-Only an unlabelled `budget` reason adds the remedy to narrow the pattern for more labels.
+Only an unlabelled `budget` or `counted_budget` reason adds the remedy to narrow the pattern for more labels.
 
 ## Roles (`roles.rs`)
 
@@ -498,7 +505,7 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   roles the default view only counts, and the `total:` line (`N lines in M files, all listed or counted; K files
   searched, L left out`).
 - JSON: one compact line. Keys: `query`, `match_mode`, `case`, `view`, `total_lines`, `total_files`, `has_more`,
-  `definitions` (`count`, `at_least`, `sites`), `files` (`path`, `rank`, `score`, `prior`, `labelled`, `words_matched`,
+  `definitions` (`count`, `at_least`, `sites_not_listed`, `sites`), `files` (`path`, `rank`, `score`, `prior`, `labelled`, `words_matched`,
   `words_total`, `line_count`, `roles`, `occurrences`), `searched_files`, `left_out` (the seven keys), `parse`, `cost`,
   `notices` and `duration_ms`. An error is `{"error": "…"}`.
 - A word answer adds `words` and `files_with_all_words`. Under the counted rule it adds `ignored_words` (`[]` if none), and
@@ -506,8 +513,12 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
 - Under the counted rule, text names the ignored words in the heading. If files with all words are after the page,
   `full_files_after` gives their count and the flag that lists them.
 - In a word search, the note about files with no labels gives the number of listed files with no definition or section name.
-- `definitions.macro_blocks_not_read` is always present, and `definitions.sites[].macro` names the block macro of a site.
-  In the labelled text view, stderr names these macros (`definitions from macro blocks: cfg_rt!`).
+- `definitions.sites` holds counted definition lines of all matched files: the listed files in rank order, then the
+  others by path. The two definition caps bound it. `count == sites.len() + sites_not_listed` holds in each view.
+- `definitions.macro_blocks_not_read` is present only for a bare identifier (`ScanOutput.counted_unread_blocks`), and
+  `definitions.sites[].macro` names the block macro of a site. In the labelled text view, stderr names these macros
+  (`definitions from macro blocks: cfg_rt!`), at most `MAX_MACROS_SHOWN` = 10 and the count of the rest.
+  `MacroLookup::from_parse` cuts a macro name above `MAX_NAME_BYTES` (`clip_name`, shared with long headings).
 - `UnreadMacroBlocks::count` counts, for a bare identifier, the unread macro blocks that hold the whole name. With no
   definition, the count is on the miss line (`def: none found; …`); with one, it is a note on stderr. The rivals parser of
   the scoreboard reads both miss lines.
