@@ -48,7 +48,7 @@ These rules cover the project-local npx launcher, help dispatch and stdin policy
 - **KB-INV-6** `RewriteResult.npx_tool` comes from `rules::npx_local_tool` (a rule in `NPX_LOCAL_BIN_RULES`). In a compound command only the first segment keeps it. A later `npx` segment stays as typed, because an earlier `cd` can move it out of the checked folder.
 - **KB-INV-7** `wants_skim_help` checks exact `--help` and `-h` tokens before `--`. The caller owns the empty-argument rule. File, infra and database handlers check only `--help`. A bare `--` as the first cargo argument goes to cargo unchanged.
 - **KB-INV-8** `should_read_stdin` decides filter eligibility. It waits only for a socket (Unix): a socket that sends nothing for 300 ms is not a filter input. Then skim prints one notice, and each child gets a null stdin through `stdin_wait::child_stdin()`. Use `child_stdin()` in each new start site. Read-only query routes opt into `StdinRead::IfReady`, which uses the same window for a pipe too. All other filters read a pipe to EOF.
-- **KB-AP-1** Do not move a tool in `NpxTool` onto `RawFallback` (`run_tool_rerunnable`). `RawFallback::resolve` still starts the bare program and does not use `Launch`. It is safe only while these tools use `run_tool` or the build `run_parsed_command`. Today only `gh` uses the rerunnable path.
+- **KB-AP-1** Do not move a tool in `NpxTool` onto `RawFallback` (`run_tool_rerunnable`). `RawFallback::resolve` still starts the bare program and does not use `Launch`. It is safe only while these tools use `run_tool` or the build `run_parsed_command`. No handler uses that path now.
 - **KB-AP-2** A rewrite of `npx <tool>` must start the project tool. Put the rule in `NPX_LOCAL_BIN_RULES`. Prove the typed arguments reach the project tool, not a tool on `PATH`. Do not rewrite the `npx` test runners.
 - **KB-AP-3** Do not give the file system a tool name taken from command text. The name comes from `NpxTool::bin` only. Do not cache `local_node_bin`, and do not put its answer in the `program_resolves` cache: the answer depends on a folder and the folder can change.
 - **KB-AP-4** Do not assume `npx prettier --check` is only an acknowledged command. It is in the rule table (`NPX_LOCAL_BIN_RULES`) and in `ACK_PREFIX_PATTERNS`. The `skim rewrite` CLI checks the acknowledge list first and echoes the typed command. The PreToolUse hook does not read that list and returns `skim prettier --via-npx <rest>`.
@@ -393,7 +393,6 @@ ExitDisposition::UnexpectedFailure — all other non-zero, or signal kill → fo
 - `cargo test`: `&[101]` (test failures; also compile errors which fall through to Passthrough)
 - `cargo nextest`: `&[]` — nextest writes to stderr; all non-zero exits forward raw
 - `swiftlint`: `&[2]`
-- `gh`: `&[8]` (pending or failed checks)
 - `terraform`: `&[2]` only for `plan -detailed-exitcode`, else `&[]`
 - `lint` family: `&[1]`
 - `pkg`: `&[1]`
@@ -611,7 +610,7 @@ The rewrite of `npx tsc`, `npx eslint`, `npx prettier`, `npx biome` and `npx oxl
 
 **`SKIM_PASSTHROUGH=1` and the streaming sink.** On the `run_tool` path the escape hatch streams through `stream_passthrough_raw`, which also goes through `Launch::resolve`, so an npx run still starts the project-local tool. The build `run_parsed_command` has no bypass of its own.
 
-**`RawFallback::resolve` is the one start that skips `Launch`.** It starts the bare program (`self.program`). That is safe only while the `NpxTool` tools use `run_tool` or the build `run_parsed_command`. Only `gh` uses `run_tool_rerunnable` today. Check this again before you move an npx tool onto a rerunnable path.
+**`RawFallback::resolve` is the one start that skips `Launch`.** It starts the bare program (`self.program`). That is safe only while the `NpxTool` tools use `run_tool` or the build `run_parsed_command`. No handler uses `run_tool_rerunnable` today. Check this again before you move an npx tool onto a rerunnable path.
 
 Tests: `crates/rskim/tests/cli_npx_local_bin.rs` runs the built binary with a stub `npx` on a private `PATH` (handler argv, exit 127, raw npm failure, and the hook probe table for every `NPX_LOCAL_BIN_RULES` rule). Unit tests sit next to `take_via_npx`, `local_node_bin`, `Launch::plan`, `local_bin_probe`, `hook_rewrite` and the compound first-segment rule.
 

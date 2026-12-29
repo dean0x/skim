@@ -1393,7 +1393,6 @@ fn a_failed_infra_tool_never_looks_like_a_success() {
             File("infra/kubectl_get_pods.json"),
         )
         .forwarded(),
-        row(&["gh", "pr", "list"], File("infra/gh_pr_list.json")).forwarded(),
     ]);
 }
 

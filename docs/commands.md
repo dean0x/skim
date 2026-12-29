@@ -5,7 +5,7 @@ Put `skim` in front of a command to get a shorter view of its output. The comman
 ```bash
 skim cargo test
 skim git log -5
-skim gh pr list
+skim gh run watch 12345
 ```
 
 In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed. See [Hooks and agent setup](hooks.md).
@@ -21,6 +21,8 @@ In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed
 | Infrastructure | `gh`, `docker`, `kubectl`, `terraform`, `aws`, `curl`, `wget`, `dig`, `nslookup` |
 | Databases | `psql`, `mysql`, `sqlite3` |
 | Logs | `skim log` reads JSON or plain text from stdin, joins repeated lines, removes debug lines and shortens stack traces |
+
+Only `gh run watch` has a shorter view among the `gh` commands. Each other `gh` command prints what `gh` prints.
 
 If skim cannot make the output shorter, it prints the output of the tool. For the raw output of one command, set `SKIM_PASSTHROUGH=1`:
 

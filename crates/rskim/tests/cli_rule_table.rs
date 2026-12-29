@@ -207,25 +207,6 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ["docker", "images" | "ps", ..] | ["eslint" | "rubocop", ..] => &[&["--format", "json"]],
         ["dotnet", "test", ..] => &[&["--logger", "trx"]],
         ["dprint", ..] => &[&["--list-different"]],
-        ["gh", "issue", "list", ..] => &[&["--json", "number,title,state,labels"]],
-        ["gh", "issue", "view", ..] => &[&[
-            "--json",
-            "number,title,state,body,labels,assignees,author,milestone,comments",
-        ]],
-        ["gh", "pr", "list", ..] => &[&["--json", "number,title,state,author"]],
-        ["gh", "pr", "view", ..] => &[&[
-            "--json",
-            "number,title,state,body,labels,assignees,author,headRefName,baseRefName,additions,deletions,changedFiles,comments,isDraft,mergeable,statusCheckRollup",
-        ]],
-        ["gh", "release", "view", ..] => &[&[
-            "--json",
-            "tagName,name,body,isDraft,isPrerelease,publishedAt,assets,author",
-        ]],
-        ["gh", "run", "list", ..] => &[&[
-            "--json",
-            "databaseId,displayTitle,status,conclusion,workflowName,headBranch,event,startedAt,updatedAt",
-        ]],
-        ["gh", "run", "view", ..] => &[&["--json", "name,status,conclusion,event,jobs,databaseId"]],
         ["git", "diff" | "show", ..] => &[&["--no-color"]],
         ["git", "log", ..] => {
             &[&["--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00%H%n%p%n%aN <%aE>%n%ad%n%B%x00"]]
@@ -1157,8 +1138,6 @@ fn mutating_commands_have_no_before_run_change() {
         "black --check src",
         "eslint .",
         "aws s3 ls",
-        "gh api route",
-        "gh api route -XGET",
         "eslint --fix-dry-run src",
     ] {
         if rig.before_run(command).stdout.is_empty() {

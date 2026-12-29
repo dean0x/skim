@@ -143,13 +143,7 @@ fn print_help() {
     println!("  --show-stats    Show token statistics");
     println!();
     println!("Examples:");
-    println!("  skim gh pr list              List GitHub pull requests");
-    println!("  skim gh issue list           List GitHub issues");
-    println!("  skim gh run list             List workflow runs");
-    println!("  skim gh issue view 42        View GitHub issue details");
-    println!("  skim gh pr view 15           View PR details");
-    println!("  skim gh pr checks 15         View PR check status");
-    println!("  skim gh run view 12345       View workflow run details");
+    println!("  skim gh run watch 12345      Watch a workflow run");
     println!("  skim aws s3 ls               List S3 buckets");
     println!("  skim curl https://api.example.com/data  Make HTTP request");
     println!("  skim wget https://example.com/file.txt  Download a file");

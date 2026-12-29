@@ -204,15 +204,19 @@ Limitations 1 and 2 cost bytes; limitation 3 fails toward lossless passthrough.
 
 Only set for **read-only / idempotent** handlers. Generalizes what `git status` already did via `user_raw_override`.
 
-**The generalization is partial — verify per handler before assuming it applies.** `git push` auto-injects `--porcelain` unless the caller already supplied a conflicting flag (AD-GP-2), yet `push.rs` builds its `ParsedCommandOptions` via `combined(...)`, which hardcodes `raw_override: None`. Its ADR-001 guard baseline (and its raw-fallback bytes) is therefore the *injected*-porcelain output, not the user's literal `git push` — exactly the PF-024 shape `user_raw_override` exists to close on `status`, just never ported to `push`. Every `cmd/pkg/*` subcommand shares the same gap through `run_pkg_subcommand`'s shared helper (also hardcoded `raw_override: None`) whenever its `inject_flags` closure injects something — e.g. `npm ls` with skim's own `--json` also injects npm's `--depth=0`. **`cmd/infra/gh/mod.rs`'s `CONFIG.raw_override: None` looks like the same pattern but is NOT the same gap**: `gh`'s PF-024 fix is a different, deliberate mechanism — `route_rerunnable(subcmd, action)` gates a per-route, per-invocation re-run of the user's original argv via `run_tool_rerunnable`, fired only when a route opts in AND `prepare_args` actually injected something (avoiding a second network round trip on every `gh` call). Do not treat a bare `raw_override: None` as evidence a handler is unfixed without first checking for a route-level compensating mechanism.
+**The generalization is partial — verify per handler before assuming it applies.** `git push` auto-injects `--porcelain` unless the caller already supplied a conflicting flag (AD-GP-2), yet `push.rs` builds its `ParsedCommandOptions` via `combined(...)`, which hardcodes `raw_override: None`. Its ADR-001 guard baseline (and its raw-fallback bytes) is therefore the *injected*-porcelain output, not the user's literal `git push` — exactly the PF-024 shape `user_raw_override` exists to close on `status`, just never ported to `push`. Every `cmd/pkg/*` subcommand shares the same gap through `run_pkg_subcommand`'s shared helper (also hardcoded `raw_override: None`) whenever its `inject_flags` closure injects something — e.g. `npm ls` with skim's own `--json` also injects npm's `--depth=0`.
 
-**The second run of `gh` is the whole answer (`RawFallback::resolve` in `cmd/execution.rs`).** It runs only if the size comparison drops the view.
-- If the command starts, its stdout, its stderr and its exit code go to the reader, also if it fails. The JSON of the first run does not show. A signal gives exit code 1 and the signal line.
+**The second run is the whole answer (`RawFallback::resolve` in `cmd/execution.rs`).** It runs only if the size comparison drops the view. No handler uses `run_tool_rerunnable` now.
+- If the command starts, its stdout, its stderr and its exit code go to the reader, also if it fails. The text of the first run does not show. A signal gives exit code 1 and the signal line.
 - Only if the command cannot start, the output of the first run stays, with its exit code. One unconditional stderr line then gives the reason.
 - The analytics row holds the text that shows, with the tier `passthrough`.
-- The command runs two times. So use `run_tool_rerunnable` only for a route that only reads, never for `gh api`.
+- The command runs two times. So use `run_tool_rerunnable` only for a route that only reads.
 
-`tests/cli_gh_raw_fallback.rs` runs these cases with a stub.
+### `gh`: only `run watch` has a view
+
+Into a pipe, `gh` prints compact text and tables. A view from `--json` fields leaves out facts that only the typed output has, such as the file and line of an annotation. So each `gh` command but `run watch` gives the output of the typed command: it has no rewrite rule, and `skim gh` (also the PATH wrapper) streams it through `run_raw_passthrough`. Do not add a `gh` view that adds `--json`. Piped text of `skim gh` or `skim gh api`, `--json` and `--show-stats` go through `run_tool` with `passthrough_parse`.
+
+`run watch` (`cmd/infra/gh/run_watch.rs`) keeps the last screen byte for byte. A line of an earlier screen goes only if it has a known form (banner, run, section title, job, step). A new job or a new job symbol gives one line. Each other block, such as an annotation, comes out at the end if the last screen does not have it, because `gh` can leave an annotation out of a later screen. A count of the replaced screens stands before the last screen. The stream harness (`streaming.rs`) gives the parser no stderr: stderr goes out byte for byte, up to 1 MiB, with a marker above that. With `--exit-status`, the command runs as typed. `tests/cli_views_gh.rs` and `tests/cli_gh_raw_fallback.rs` hold these cases.
 
 ### `emit_raw_passthrough_exact` — Byte-Exact Sink for the ADR-001 `Passthrough` Verdict
 
@@ -330,8 +334,6 @@ Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code
 
 **Widening `MACHINE_CONTRACT_FLAGS` on a hunch, or narrowing it on a hunch.** The set is deliberately over-inclusive (asymmetric error cost, above) — a proposed addition or removal needs a measurement against the live binary, the way every current entry has one in `mod.rs`'s doc comments, not just a plausible argument.
 
-**Assuming `raw_override: None` means a handler has the PF-024 guard-baseline defect.** `gh`'s `route_rerunnable` mechanism achieves the same correctness a different way (see `raw_override` above); check for a compensating per-route mechanism before flagging a handler as unfixed.
-
 ## Gotchas
 
 **`Completeness::Lossy` fires `lossy_json_view_marker` unconditionally.** It is ADR-011 class-1 — not gated by `SKIM_DEBUG`. Handlers that summarise (lose) content must declare `Lossy`, even when the summary is high-quality.
@@ -388,7 +390,7 @@ Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code
 - **ADR-016**: `--max-lines N` = N total incl. marker, N=1 exception; tight `--tokens` = count on stdout, remedy on stderr (the compact-marker channel split)
 - **ADR-022**: Machine-contract passthrough gate for git — a closed flag/syntax set served raw ahead of and independent of the ADR-001 verdict; supersedes `AD-GIT-SHOW-PSEUDO` for `git show <rev>:<path>` blob extraction
 - **PF-019**: Mode is a correctness boundary; `verify_ast_render` covers all modes, not just Default
-- **PF-024**: Guard baseline and fallback must use the user's literal command output, not the injected-flag output; `raw_override` is the fix on `git status` — NOT yet ported to `git push` or `cmd/pkg/*`; `gh`'s `route_rerunnable` is an independent fix for the same defect class
+- **PF-024**: Guard baseline and fallback must use the user's literal command output, not the injected-flag output; `raw_override` is the fix on `git status` — NOT yet ported to `git push` or `cmd/pkg/*`
 - **PF-025**: Proposed invariants must be tested against known-corrupt inputs
 - **PF-027**: Resizing fixtures until the guard agrees is a silent revert; always verify by diffing bytes
 - Feature: `hook-binary-pinning` — the B1 `SKIM_PASSTHROUGH` gate and D3/D4/D5 wrapper gates inside `dispatch_inner`, force-raw sidecar architecture, and cross-surface conformance testing are shared between the two feature areas
