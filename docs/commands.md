@@ -18,8 +18,8 @@ In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed
 | Package managers | `npm`, `pnpm`, `yarn`, `pip`, `cargo audit` |
 | Git | `git status`, `git log`, `git diff`, `git show` |
 | Files | `ls`, `tree`, `find`, `grep`, `rg` |
-| Infrastructure | `gh`, `docker`, `kubectl`, `terraform`, `aws`, `curl`, `wget`, `dig`, `nslookup` |
-| Databases | `psql`, `mysql`, `sqlite3` |
+| Infrastructure | `gh`, `docker`, `kubectl`, `terraform`, `aws`, `curl`, `wget`, `dig` |
+| Databases | `psql` |
 | Logs | `skim log` reads JSON or plain text from stdin, joins repeated lines, removes debug lines and shortens stack traces. When it leaves out times, the first line says so; `--keep-timestamps` keeps them |
 
 For `docker` and `kubectl`, only `logs` (also `docker compose logs`) has a shorter view. It joins lines that are equal apart from the time, and keeps debug lines. When the view leaves out times, the first line says so. With `--timestamps` or `-t`, you get the log as it is. All other commands of these two tools print their own output.
@@ -35,6 +35,18 @@ SKIM_PASSTHROUGH=1 skim cargo test
 `env` and `printenv` keep their credential redaction with this setting.
 
 `skim tree` leaves out names below the fourth level and names past the first 100. A marker gives their exact count. `ls`, `find`, `grep` and `rg` print the output of the tool.
+
+Some views of cloud, network and database tools:
+
+| Command | What the view leaves out |
+|---|---|
+| `terraform plan`, `terraform apply` | Progress lines and the legend of the action symbols |
+| `aws`, `curl` with a JSON answer | The whitespace between the JSON tokens |
+| `wget` | The dot progress lines of a run that passed |
+| `dig` | Header lines of a `NOERROR` answer |
+| `psql` | The padding of an aligned table |
+
+`skim curl` shows `***` for the value of the headers `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Private-Token`, `X-Auth-Token`, `X-Vault-Token` and `X-Amz-Security-Token`, and says so on stderr. `SKIM_PASSTHROUGH=1` gives the text of curl. The dumps of `--trace` are not masked. A header with another name, a URL and a body stay as they are. `mysql`, `sqlite3` and `nslookup` have no view: skim does not change these commands.
 
 ## Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`

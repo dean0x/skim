@@ -1171,7 +1171,7 @@ impl DbResult {
         rows: Vec<Vec<String>>,
         row_count: usize,
     ) -> Self {
-        let rendered = Self::render(&tool, &columns, &rows, row_count);
+        let rendered = Self::render(&columns, &rows, row_count);
         Self {
             tool,
             query_summary,
@@ -1186,107 +1186,30 @@ impl DbResult {
     /// Recompute rendered field if empty (e.g., after deserialization).
     pub(crate) fn ensure_rendered(&mut self) {
         if self.rendered.is_empty() {
-            self.rendered = Self::render(&self.tool, &self.columns, &self.rows, self.row_count);
+            self.rendered = Self::render(&self.columns, &self.rows, self.row_count);
         }
     }
 
-    fn render(tool: &str, columns: &[String], rows: &[Vec<String>], row_count: usize) -> String {
-        let mut output = format!("{tool} query {row_count} rows");
-
-        if columns.is_empty() {
-            return output;
+    /// The table with no padding: one line for the names and one for each row,
+    /// with a TAB between the values, then the count of rows as psql writes it.
+    fn render(columns: &[String], rows: &[Vec<String>], row_count: usize) -> String {
+        let mut output = String::new();
+        if !columns.is_empty() {
+            for line in std::iter::once(columns).chain(rows.iter().map(Vec::as_slice)) {
+                output.push_str(&line.join("\t"));
+                output.push('\n');
+            }
         }
+        let unit = if row_count == 1 { "row" } else { "rows" };
+        output.push_str(&format!("({row_count} {unit})"));
 
-        let widths = Self::compute_column_widths(columns, rows);
-        Self::render_header(&mut output, columns, &widths);
-        Self::render_separator(&mut output, &widths);
-        Self::render_data_rows(&mut output, rows, &widths);
-
-        // The tool's footer claimed more rows than the parser captured —
-        // say so loudly instead of silently under-reporting (#317).
+        // The count claims more rows than the view holds (#317).
         if let Some(marker) = crate::output::elision_marker(rows.len(), row_count, "rows") {
             output.push('\n');
             output.push_str(&marker);
         }
 
         output
-    }
-
-    /// Compute per-column display widths.
-    ///
-    /// Each width is `max(header_char_count, max_cell_char_count)` — natural
-    /// widths, no cap: cells are rendered in full (#317).
-    fn compute_column_widths(columns: &[String], display_rows: &[Vec<String>]) -> Vec<usize> {
-        columns
-            .iter()
-            .enumerate()
-            .map(|(i, col)| {
-                let header_len = col.chars().count();
-                let max_val = display_rows
-                    .iter()
-                    .map(|row| row.get(i).map(|v| v.chars().count()).unwrap_or(0))
-                    .max()
-                    .unwrap_or(0);
-                header_len.max(max_val)
-            })
-            .collect()
-    }
-
-    /// Render the header row (column names) into `output`.
-    ///
-    /// Writes `"\n <col0> | <col1> | …"` using the pre-computed `widths`.
-    fn render_header(output: &mut String, columns: &[String], widths: &[usize]) {
-        use std::fmt::Write;
-        let _ = write!(output, "\n ");
-        for (i, col) in columns.iter().enumerate() {
-            if i > 0 {
-                let _ = write!(output, " | ");
-            }
-            let w = widths.get(i).copied().unwrap_or(0);
-            let _ = write!(output, "{col:<w$}");
-        }
-    }
-
-    /// Render the separator line (dashes and `+` dividers) into `output`.
-    ///
-    /// Writes `"\n -…-+-…-+-…"` using the pre-computed `widths`.
-    ///
-    /// Non-first columns add 2 extra dashes to cover the two spaces in the
-    /// ` | ` separator used by the header and data rows.
-    fn render_separator(output: &mut String, widths: &[usize]) {
-        use std::fmt::Write;
-        // Each non-first column's dash run covers the column width plus the
-        // two flanking spaces from the " | " separator: "---+------".
-        const PADDING: usize = 2;
-        let _ = write!(output, "\n ");
-        for (i, &w) in widths.iter().enumerate() {
-            if i > 0 {
-                let _ = write!(output, "+");
-                // Use fill/width format to avoid a temporary String allocation per column.
-                let dashes = w + PADDING;
-                let _ = write!(output, "{:-<dashes$}", "");
-            } else {
-                let _ = write!(output, "{:-<w$}", "");
-            }
-        }
-    }
-
-    /// Render each data row into `output`.
-    ///
-    /// Writes `"\n <val0> | <val1> | …"` per row using the pre-computed `widths`.
-    /// Missing cells (row shorter than column count) are rendered as empty strings.
-    fn render_data_rows(output: &mut String, display_rows: &[Vec<String>], widths: &[usize]) {
-        use std::fmt::Write;
-        for row in display_rows {
-            let _ = write!(output, "\n ");
-            for (i, &w) in widths.iter().enumerate() {
-                if i > 0 {
-                    let _ = write!(output, " | ");
-                }
-                let val = row.get(i).map(|s| s.as_str()).unwrap_or("");
-                let _ = write!(output, "{val:<w$}");
-            }
-        }
     }
 }
 
@@ -2508,23 +2431,7 @@ mod tests {
             1,
         );
         let display = format!("{result}");
-        assert!(display.starts_with("psql query 1 rows\n"));
-        assert!(display.contains("id"));
-        assert!(display.contains("name"));
-        assert!(display.contains("Alice"));
-    }
-
-    #[test]
-    fn test_db_result_no_columns_no_separator() {
-        let result = DbResult::new(
-            "sqlite3".to_string(),
-            "UPDATE".to_string(),
-            vec![],
-            vec![],
-            0,
-        );
-        let display = format!("{result}");
-        assert_eq!(display, "sqlite3 query 0 rows");
+        assert_eq!(display, "id\tname\n1\tAlice\n(1 row)");
     }
 
     #[test]
@@ -2601,61 +2508,7 @@ mod tests {
         };
         assert_eq!(result.as_ref(), "");
         result.ensure_rendered();
-        assert!(result.as_ref().contains("psql query 1 rows"));
-    }
-
-    #[test]
-    fn test_compute_column_widths_uses_header_when_wider() {
-        // Header "long_header" (11 chars) wider than data "x" (1 char).
-        let columns = vec!["long_header".to_string()];
-        let display_rows = vec![vec!["x".to_string()]];
-        let widths = DbResult::compute_column_widths(&columns, &display_rows);
-        assert_eq!(widths[0], 11);
-    }
-
-    #[test]
-    fn test_compute_column_widths_uses_data_when_wider() {
-        // Header "id" (2 chars) narrower than data "hello_world" (11 chars).
-        let columns = vec!["id".to_string()];
-        let display_rows = vec![vec!["hello_world".to_string()]];
-        let widths = DbResult::compute_column_widths(&columns, &display_rows);
-        assert_eq!(widths[0], 11);
-    }
-
-    #[test]
-    fn test_render_header_formats_columns_with_pipe_separators() {
-        let mut output = String::new();
-        let columns = vec!["id".to_string(), "name".to_string()];
-        let widths = vec![2, 5];
-        DbResult::render_header(&mut output, &columns, &widths);
-        // Exact contract: "\n " prefix, columns left-padded to their widths, separated by " | ".
-        // "id" already fills width 2; "name" gets 1 trailing space to fill width 5.
-        assert_eq!(output, "\n id | name ");
-    }
-
-    #[test]
-    fn test_render_separator_uses_dashes_and_plus() {
-        let mut output = String::new();
-        let widths = vec![3, 4];
-        DbResult::render_separator(&mut output, &widths);
-        // Exact contract: "\n " prefix, first column = 3 dashes, subsequent columns =
-        // "+" followed by (width + 2) dashes to cover the " | " separator spacing.
-        assert_eq!(output, "\n ---+------");
-    }
-
-    #[test]
-    fn test_render_data_rows_writes_each_row() {
-        let mut output = String::new();
-        let display_rows = vec![
-            vec!["1".to_string(), "Alice".to_string()],
-            vec!["2".to_string(), "Bob".to_string()],
-        ];
-        let widths = vec![2, 5];
-        DbResult::render_data_rows(&mut output, &display_rows, &widths);
-        // Exact contract: each row prefixed by "\n ", cells left-padded to their widths,
-        // separated by " | ". "1" pads to "1 ", "Alice" fills width 5 exactly.
-        // "2" pads to "2 ", "Bob" pads to "Bob  ".
-        assert_eq!(output, "\n 1  | Alice\n 2  | Bob  ");
+        assert_eq!(result.as_ref(), "n\n42\n(1 row)");
     }
 
     #[test]

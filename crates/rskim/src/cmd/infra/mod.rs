@@ -73,7 +73,8 @@ pub(crate) fn run(
         "docker" => docker::run(tool_args, &ctx),
         "gh" => gh::run(tool_args, &ctx),
         "kubectl" => kubectl::run(tool_args, &ctx),
-        "nslookup" => dns::run_nslookup(tool_args, &ctx),
+        // The text of nslookup has no line that a view can leave out.
+        "nslookup" => super::run_without_view("nslookup", tool_args),
         "terraform" => terraform::run(tool_args, &ctx),
         "wget" => wget::run(tool_args, &ctx),
         _ => {
@@ -234,6 +235,62 @@ pub(crate) use super::combine_output as combine_stdout_stderr;
 pub(crate) fn passthrough_parse(output: &CommandOutput) -> ParseResult<InfraResult> {
     let combined = combine_stdout_stderr(output);
     ParseResult::Passthrough(combined.into_owned())
+}
+
+/// `text` without the lines that `is_known_noise` names, and the line that counts
+/// them. `None` if no line goes.
+///
+/// `is_known_noise` gets each line in order, without its line end. It must match a
+/// whole known form. Each line that stays is byte for byte.
+pub(crate) fn without_known_lines(
+    program: &str,
+    what: &str,
+    text: &str,
+    mut is_known_noise: impl FnMut(&str) -> bool,
+) -> Option<(String, String)> {
+    let mut left_out = 0usize;
+    let kept: String = text
+        .split_inclusive('\n')
+        .filter(|line| {
+            let noise = is_known_noise(line.trim_end_matches(['\n', '\r']));
+            left_out += usize::from(noise);
+            !noise
+        })
+        .collect();
+    (left_out > 0).then(|| {
+        let marker =
+            format!("[skim] {program}: {left_out} {what} left out. SKIM_PASSTHROUGH=1 shows them");
+        (marker, kept)
+    })
+}
+
+/// The largest document that [`compact_json`] takes. It bounds the memory for the
+/// answer of a service.
+const MAX_COMPACT_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+/// `text` without the whitespace between its JSON tokens, if the whole text is one
+/// object or array. Each token stays byte for byte: no number, key order or
+/// repeated key changes. `None` for each other text.
+pub(crate) fn compact_json(text: &str) -> Option<String> {
+    let document = text.trim_matches([' ', '\t', '\r', '\n']);
+    if !document.starts_with(['{', '[']) || document.len() > MAX_COMPACT_JSON_BYTES {
+        return None;
+    }
+    serde_json::from_str::<serde::de::IgnoredAny>(document).ok()?;
+    let mut compact = String::with_capacity(document.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for c in document.chars() {
+        if in_string {
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else if matches!(c, ' ' | '\t' | '\r' | '\n') {
+            continue;
+        } else {
+            in_string = c == '"';
+        }
+        compact.push(c);
+    }
+    Some(compact)
 }
 
 /// `docker logs`, `docker compose logs` and `kubectl logs`: a view that merges the

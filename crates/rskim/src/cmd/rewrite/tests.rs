@@ -691,23 +691,6 @@ fn test_require_flags_for_tool_psql_returns_expected_flags() {
     );
 }
 
-/// `mysql` must declare the require-flags `["-e", "--execute"]`.
-///
-/// Drift-guard: keeps the wrapper D5 gate in sync with the rewrite rule table.
-#[test]
-fn test_require_flags_for_tool_mysql_returns_expected_flags() {
-    let flags = require_flags_for_tool("mysql")
-        .expect("mysql must have require_flags (interactive-session guard)");
-    assert!(
-        flags.contains(&"-e"),
-        "mysql require_flags must include '-e'; got: {flags:?}"
-    );
-    assert!(
-        flags.contains(&"--execute"),
-        "mysql require_flags must include '--execute'; got: {flags:?}"
-    );
-}
-
 /// `git` has no `require_flag` entries — `require_flags_for_tool` must return
 /// `None` so the D5 gate is a no-op for git and does not block normal dispatch.
 #[test]
@@ -718,14 +701,13 @@ fn test_require_flags_for_tool_git_returns_none() {
     );
 }
 
-/// Pins the exact return value of [`require_flags_for_tool`] for psql and mysql,
-/// verifies [`interactive_tool_for`] for all DB tools, and asserts that the shared
+/// Pins the exact return value of [`require_flags_for_tool`] for psql, verifies
+/// [`interactive_tool_for`] for each interactive tool, and asserts that the shared
 /// [`arg_matches_flag`] predicate accepts each rule-table flag in both short and
 /// long (`--flag=value`) forms.
 ///
-/// The first two blocks are the strictest of the three psql/mysql tests: the
-/// `contains`-based tests above are strictly weaker, so this equality assertion
-/// is the real regression pin.
+/// The first block is the strictest of the psql tests: the `contains`-based test
+/// above is weaker, so this equality assertion is the real regression pin.
 ///
 /// The `arg_matches_flag` block is the cross-source drift guard: both the wrapper
 /// gate and the rewrite engine route through `arg_matches_flag`, so verifying it
@@ -750,31 +732,15 @@ fn test_require_flags_exact_values_and_arg_matches_flag_cross_source_pin() {
         "interactive_tool_for(\"psql\") must be true — D5 wrapper gate must guard it"
     );
 
-    // mysql: rule table declares &["-e", "--execute"]
-    let mysql = require_flags_for_tool("mysql").expect("mysql must have require_flags");
-    let mut mysql_sorted = mysql.clone();
-    mysql_sorted.sort_unstable();
-    let mut expected_mysql = vec!["-e", "--execute"];
-    expected_mysql.sort_unstable();
-    assert_eq!(
-        mysql_sorted, expected_mysql,
-        "mysql require_flags must exactly match the rule-table declaration"
-    );
-    assert!(
-        interactive_tool_for("mysql"),
-        "interactive_tool_for(\"mysql\") must be true — D5 wrapper gate must guard it"
-    );
-
-    // sqlite3: no require_flags (None) — always interactive (any invocation
-    // can open an interactive REPL); `interactive_tool_for` must be true.
-    assert!(
-        require_flags_for_tool("sqlite3").is_none(),
-        "sqlite3 must have no require_flags (any invocation can be interactive)"
-    );
-    assert!(
-        interactive_tool_for("sqlite3"),
-        "interactive_tool_for(\"sqlite3\") must be true — no safe non-interactive flag exists"
-    );
+    // A tool with no rule has no required flag, so each run of its wrapper keeps
+    // the terminal of the user.
+    for tool in ["mysql", "sqlite3", "nslookup"] {
+        assert!(require_flags_for_tool(tool).is_none(), "{tool} has no rule");
+        assert!(
+            interactive_tool_for(tool),
+            "{tool} can read from a terminal"
+        );
+    }
 
     // Non-interactive tools: git and cargo must NOT be in the interactive set.
     assert!(
@@ -803,19 +769,6 @@ fn test_require_flags_exact_values_and_arg_matches_flag_cross_source_pin() {
             assert!(
                 arg_matches_flag(&long_form, flag),
                 "arg_matches_flag must accept psql's long flag '{flag}' with '=value' suffix"
-            );
-        }
-    }
-    for flag in &mysql_sorted {
-        assert!(
-            arg_matches_flag(flag, flag),
-            "arg_matches_flag must accept mysql's own flag '{flag}' as a self-match"
-        );
-        if flag.starts_with("--") {
-            let long_form = format!("{flag}=SELECT 1");
-            assert!(
-                arg_matches_flag(&long_form, flag),
-                "arg_matches_flag must accept mysql's long flag '{flag}' with '=value' suffix"
             );
         }
     }

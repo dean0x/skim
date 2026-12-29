@@ -1,14 +1,13 @@
-//! Database tool handler — dispatches to DB parsers (#117)
+//! Database tool handler — dispatches to the DB tools (#117)
 //!
 //! Called via flat dispatch: `skim <tool> [args...]`. Supported tools:
 //! `mysql`, `psql`, `sqlite3`.
 //!
-//! Each tool parses tabular query output into a compact [`DbResult`],
-//! reducing verbose table borders and row footers to structured column/row data.
+//! `psql` has a view: its aligned table without the padding. The batch text of
+//! `mysql` and the list text of `sqlite3` have no padding, so no view of them is
+//! shorter: both run as typed.
 
-pub(crate) mod mysql;
 pub(crate) mod psql;
-pub(crate) mod sqlite3;
 
 use std::process::ExitCode;
 
@@ -55,9 +54,8 @@ pub(crate) fn run(
     };
 
     match tool_name.as_str() {
-        "mysql" => mysql::run(tool_args, &ctx),
+        "mysql" | "sqlite3" => super::run_without_view(tool_name, tool_args),
         "psql" => psql::run(tool_args, &ctx),
-        "sqlite3" => sqlite3::run(tool_args, &ctx),
         _ => {
             let safe_tool = super::sanitize_for_display(tool_name);
             eprintln!(

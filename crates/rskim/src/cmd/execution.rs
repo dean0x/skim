@@ -1459,7 +1459,7 @@ where
         let (result, failed) = parse(output, source);
         ((result, false), failed)
     };
-    run_parsed_command_with_fallback(config, parse, None, typed, None)
+    run_parsed_command_with_fallback(config, parse, None, typed, None, None)
 }
 
 /// What an argument that skim added did to a run, next to the change of the format.
@@ -1479,6 +1479,11 @@ pub(crate) enum FlagEffect {
 
 /// Finds the [`FlagEffect`] of a run.
 type EffectOf = fn(&CommandOutput) -> Option<FlagEffect>;
+
+/// Changes the output of the child before all other work: what it takes out, no
+/// path of the run can show. It writes its own notice, so the notice comes before
+/// the body. `SKIM_PASSTHROUGH=1` streams the child and does not call it.
+pub(crate) type OutputFilter = fn(CommandOutput) -> CommandOutput;
 
 /// [`run_parsed_command_with_exit`] with a lazy raw fallback (PF-024).
 ///
@@ -1505,6 +1510,7 @@ fn run_parsed_command_with_fallback<T>(
     raw_fallback: Option<RawFallback<'_>>,
     typed: &[String],
     effect_of: Option<EffectOf>,
+    filter: Option<OutputFilter>,
 ) -> anyhow::Result<ExitCode>
 where
     T: AsRef<str> + serde::Serialize + RunView,
@@ -1615,6 +1621,10 @@ where
         without_json_reporter_notes(output)
     } else {
         output
+    };
+    let output = match filter {
+        Some(filter) => filter(output),
+        None => output,
     };
 
     // Unexpected failure (#317): the parser was never designed for this
@@ -2227,6 +2237,28 @@ where
     )
 }
 
+/// [`run_tool`] for a tool whose output goes through an [`OutputFilter`] first.
+/// Skim adds no argument.
+pub(crate) fn run_tool_filtered<T>(
+    config: ToolRunConfig<'_>,
+    args: &[String],
+    ctx: &RunContext,
+    filter: OutputFilter,
+    parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<T>,
+) -> anyhow::Result<std::process::ExitCode>
+where
+    T: AsRef<str> + serde::Serialize + RunView,
+{
+    run_tool_inner(
+        config,
+        args,
+        ctx,
+        |_| {},
+        |output, source| ((parse_fn(output), false), source.failed(|| false)),
+        ToolRoute::Filtered(filter),
+    )
+}
+
 /// Route policy belongs to the subcommand, not to the tool config.
 #[derive(Clone, Copy)]
 pub(crate) enum ToolRoute {
@@ -2237,6 +2269,8 @@ pub(crate) enum ToolRoute {
     Query(ResolvedStdin),
     /// The argument that skim adds can have a [`FlagEffect`].
     FlagMatters(EffectOf),
+    /// The output goes through an [`OutputFilter`] first.
+    Filtered(OutputFilter),
 }
 
 /// Shared execution path for plain, rerunnable, and query routes.
@@ -2293,9 +2327,14 @@ where
 
     let stdin = match route {
         ToolRoute::Query(stdin) => stdin,
-        ToolRoute::Plain | ToolRoute::Rerunnable | ToolRoute::FlagMatters(_) => {
-            StdinRead::ToEof.for_args(args).into()
-        }
+        ToolRoute::Plain
+        | ToolRoute::Rerunnable
+        | ToolRoute::FlagMatters(_)
+        | ToolRoute::Filtered(_) => StdinRead::ToEof.for_args(args).into(),
+    };
+    let filter = match route {
+        ToolRoute::Filtered(filter) => Some(filter),
+        _ => None,
     };
     let effect_of = match route {
         ToolRoute::FlagMatters(effect_of) => Some(effect_of),
@@ -2329,6 +2368,7 @@ where
         raw_fallback,
         args,
         effect_of,
+        filter,
     )
 }
 
