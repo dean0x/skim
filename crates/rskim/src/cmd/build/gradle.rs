@@ -86,17 +86,26 @@ static GRADLE_TASK_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// The lines of a passed run that tell only its progress.
 static GRADLE_PROGRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^(?:> Task :\S+(?: (?:UP-TO-DATE|FROM-CACHE|SKIPPED|NO-SOURCE))?|> Configure project .*|",
+        r"^(?:> Task :\S+(?: (?:UP-TO-DATE|FROM-CACHE|NO-SOURCE))?|> Configure project .*|",
         r"Starting a Gradle Daemon\b.*|Download(?:ing)? https?://\S+(?:, took .*)?|",
         r"\d+ actionable tasks?: [0-9a-z, -]+)$",
     ))
     .expect("valid regex")
 });
 
-/// A test task that ran no test.
-static GRADLE_NO_TEST_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^> Task :(?:\S+:)?(?:test|\w*Tests?) (?:SKIPPED|NO-SOURCE)$").expect("valid regex")
+/// A task that a condition of the build skipped, or a test task that has no test:
+/// `test`, `testSmoke`, `integrationTest`, `smoke-tests`. A test task that is up to date
+/// or comes from the cache passed before, so gradle did not need to run it.
+static GRADLE_NOT_RUN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^> Task (?:\S+ SKIPPED|",
+        r":(?:\S+:)?(?:test(?:[^a-z:\s][^:\s]*)?|[^:\s]*[tT]ests?) NO-SOURCE)$",
+    ))
+    .expect("valid regex")
 });
+
+/// The two lines that end the text of a build. A task can print other text after `BUILD `.
+const GRADLE_END: [&str; 2] = ["BUILD SUCCESSFUL", "BUILD FAILED"];
 
 /// The start of the note about the next Gradle version. No task prints it.
 const GRADLE_VERSION_NOTE: &str = "Deprecated Gradle features were used";
@@ -109,7 +118,9 @@ fn headings_of_text(text: &str) -> HashSet<&str> {
     for line in text.lines().map(str::trim_end) {
         if line.starts_with("> Task ") || line.starts_with("> Configure project ") {
             heading = Some(line);
-        } else if line.starts_with("BUILD ") || line.starts_with(GRADLE_VERSION_NOTE) {
+        } else if GRADLE_END.iter().any(|end| line.starts_with(end))
+            || line.starts_with(GRADLE_VERSION_NOTE)
+        {
             heading = None;
         } else if !line.is_empty() && !GRADLE_PROGRESS_RE.is_match(line) {
             found.extend(heading.take());
@@ -118,7 +129,7 @@ fn headings_of_text(text: &str) -> HashSet<&str> {
     found
 }
 
-/// The view of a run that passed: the result, each test task that ran no test, and each
+/// The view of a run that passed: the result, each task of [`GRADLE_NOT_RUN_RE`], and each
 /// line that is no progress with its heading, up to the bound of [`lines_of_view`]. A line
 /// of a failure gives `None`.
 fn passed_run(text: &str) -> Option<BuildResult> {
@@ -129,7 +140,7 @@ fn passed_run(text: &str) -> Option<BuildResult> {
         if let Some(time) = line.strip_prefix("BUILD SUCCESSFUL in ") {
             passed = true;
             duration = parse_gradle_duration(time);
-        } else if GRADLE_NO_TEST_RE.is_match(line) || headings.contains(line) {
+        } else if GRADLE_NOT_RUN_RE.is_match(line) || headings.contains(line) {
             return Line::Shown(line.to_string());
         } else if !GRADLE_PROGRESS_RE.is_match(line) {
             return Line::Unknown;
@@ -145,8 +156,8 @@ fn passed_run(text: &str) -> Option<BuildResult> {
     let warnings = other
         .iter()
         .filter(|line| {
-            // javac names no file for a warning about its options.
-            ["w: ", "warning: "]
+            // javac names no file for a warning about its options, and a plugin names none.
+            ["w: ", "warning: ", "WARNING:"]
                 .iter()
                 .any(|sign| line.starts_with(sign))
                 || line.contains(": warning: ")

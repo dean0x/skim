@@ -1246,7 +1246,7 @@ fn a_run_that_passes_shows_the_warnings_of_its_stderr() {
                 npm,
                 "npm warn deprecated glob@7.2.3: old\nnpm warn deprecated rimraf@3.0.2: old\n",
             ),
-            "npm install added: 5 removed: 1 changed: 0 warnings: 2\n",
+            "npm install added: 5 removed: 1 changed: 0 warning lines: 2\n",
         ),
         (
             &["pytest"],

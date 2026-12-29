@@ -140,6 +140,11 @@ static RE_PASSED_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
 static RE_RETRIED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*[✓√] .*\(retry x\d+\)").expect("valid regex"));
 
+/// The total of the files with a skipped count. jest does not name such a file.
+static RE_SKIPPED_FILES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*Test (?:Files|Suites:)\s.*\b\d+ skipped\b").expect("valid regex")
+});
+
 /// The counts and the total of a line such as `Test Files  2 passed | 1 skipped (3)` or
 /// `Test Suites: 1 skipped, 2 passed, 2 of 3 total`.
 static RE_COUNTS_AND_TOTAL: LazyLock<Regex> = LazyLock::new(|| {
@@ -198,8 +203,9 @@ fn describe_lines(lines: &[&str]) -> HashSet<usize> {
 
 /// The view of a text report of vitest or jest, only if the report is of a run that
 /// passed. It keeps each line without the form of such a run, up to the bound of
-/// [`lines_of_view`]: a printed text, an obsolete snapshot or a warning. A retried test
-/// stays too. A line of a failed test, or a total above its counts, gives `None`.
+/// [`lines_of_view`]: a printed text, an obsolete snapshot or a warning. A retried test and
+/// the count of skipped files stay too. A line of a failed test, or a total above its
+/// counts, gives `None`.
 pub(crate) fn passed_text(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
     if text_shows_failure(&cleaned, TestKind::Vitest) || cleaned.lines().any(lacks_a_result) {
@@ -243,6 +249,8 @@ pub(crate) fn passed_text(raw: &str) -> Option<TestResult> {
             return Line::Shown(line.to_string());
         } else if !RE_PASSED_PROGRESS.is_match(line) {
             return Line::Unknown;
+        } else if RE_SKIPPED_FILES.is_match(line) {
+            return Line::Shown(line.to_string());
         }
         Line::Known
     })?;

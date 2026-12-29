@@ -208,21 +208,44 @@ pub(super) fn passed_install(
     let (added, removed) = counts(&output.stdout);
     let shown = kept.iter().map(String::as_str);
     let warnings = warning_lines(shown.chain(output.stderr.lines()));
-    let operation = PkgOperation::Install {
-        added,
-        removed,
-        changed: 0,
-        warnings,
-    };
-    let result = PkgResult::new(text.tool.to_string(), operation, true, kept);
+    let result = install_view(text.tool, [added, removed, 0], warnings, kept);
     Some(result.complete_if(true))
 }
 
+/// The view of an install with the numbers of added, removed and changed packages. One
+/// warning can have more than one line, so the first line says that it counts lines.
+fn install_view(
+    tool: &str,
+    [added, removed, changed]: [usize; 3],
+    warning_lines: usize,
+    kept: Vec<String>,
+) -> PkgResult {
+    let operation = PkgOperation::Install {
+        added,
+        removed,
+        changed,
+        warnings: warning_lines,
+    };
+    let result = PkgResult::new(tool.to_string(), operation, true, kept);
+    if warning_lines == 0 {
+        return result;
+    }
+    result.with_summary(&format!(
+        "{tool} install added: {added} removed: {removed} changed: {changed} warning lines: {warning_lines}"
+    ))
+}
+
+/// A line that starts with the warning sign of a package tool: `WARNING: ` (pip, also with
+/// an indent), `npm warn `, ` WARN  ` (pnpm, also behind the folder of a workspace project
+/// and a `|`) or `warning ` (yarn).
+static RE_WARNING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\S+ *\|)?\s*(?:npm )?(?:WARNING|WARN|warning|warn)(?::|\s|$)")
+        .expect("valid regex")
+});
+
 /// The number of lines with a warning.
 fn warning_lines<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
-    lines
-        .filter(|line| line.to_ascii_lowercase().contains("warn"))
-        .count()
+    lines.filter(|line| RE_WARNING.is_match(line)).count()
 }
 
 /// Whether `stdout` is the JSON that npm prints when the command itself failed:
@@ -331,6 +354,42 @@ mod tests {
         let combined = combine_output(&output);
         assert!(matches!(combined, Cow::Owned(_)));
         assert_eq!(combined.as_ref(), "hello\nwarning");
+    }
+
+    #[test]
+    fn the_first_line_of_an_install_counts_lines_and_the_json_name_stays() {
+        let view = install_view("npm", [1, 2, 3], 5, vec!["kept".to_string()]);
+
+        assert_eq!(
+            view.to_string(),
+            "npm install added: 1 removed: 2 changed: 3 warning lines: 5\n kept"
+        );
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["operation"]["Install"]["warnings"], 5);
+    }
+
+    #[test]
+    fn a_warning_line_starts_with_the_sign_of_the_tool() {
+        let warnings = [
+            "WARNING: The script demo is installed in '/w/bin'",
+            "  WARNING: The scripts a and b are installed in '/w/bin'",
+            "npm warn deprecated glob@7.2.3: old",
+            "npm WARN deprecated glob@7.2.3: old",
+            "npm warn",
+            " WARN  deprecated glob@7.2.3",
+            "packages/web             |  WARN  Issues with peer dependencies found",
+            "warning \"demo > part@1.0.0\" has unmet peer dependency \"react@>=16\".",
+        ];
+        let others = [
+            "Successfully uninstalled pytest-warnings-0.2",
+            "+ tiny-warning 1.0.3",
+            "+ warning 4.0.3",
+            "warnings-filter is a package",
+            "npm notice a warning of the registry",
+        ];
+
+        assert_eq!(warning_lines(warnings.into_iter()), warnings.len());
+        assert_eq!(warning_lines(others.into_iter()), 0);
     }
 
     #[test]

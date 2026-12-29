@@ -10,7 +10,7 @@ use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
-use super::super::warning_lines;
+use super::super::{install_view, warning_lines};
 use super::combine_output;
 
 // ============================================================================
@@ -71,17 +71,23 @@ fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
                 false => Line::Unknown,
             }
         });
-        let result = match other {
-            Some(lines) => {
+        let result = match (other, &result.operation) {
+            (
+                Some(lines),
+                &PkgOperation::Install {
+                    added,
+                    removed,
+                    changed,
+                    warnings: findings,
+                },
+            ) => {
                 let shown = lines.iter().map(String::as_str);
-                let more = warning_lines(shown.chain(output.stderr.lines()));
-                let mut operation = result.operation;
-                if let PkgOperation::Install { warnings, .. } = &mut operation {
-                    *warnings += more;
-                }
-                PkgResult::new(result.tool, operation, result.success, lines).complete_if(true)
+                // The line that counts the findings of the audit is a warning too.
+                let warnings =
+                    warning_lines(shown.chain(output.stderr.lines())) + usize::from(findings > 0);
+                install_view("npm", [added, removed, changed], warnings, lines).complete_if(true)
             }
-            None => result,
+            _ => result,
         };
         return ParseResult::Degraded(
             result,

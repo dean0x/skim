@@ -1,18 +1,12 @@
+use std::collections::HashSet;
 use std::process::ExitCode;
-use std::sync::LazyLock;
 
-use regex::Regex;
+use serde_json::Value;
 
+use crate::cmd::execution::knows_fields;
 use crate::output::ParseResult;
 use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
-
-use super::combine_output;
-
-static RE_YARN_OUTDATED_PKG: LazyLock<Regex> = LazyLock::new(|| {
-    // yarn outdated text: package name followed by current, wanted, latest
-    Regex::new(r"^(\S+)\s+\S+\s+\S+\s+\S+").expect("valid regex")
-});
 
 pub(super) fn run_outdated(
     args: &[String],
@@ -39,100 +33,94 @@ pub(super) fn run_outdated(
 }
 
 fn parse_outdated(output: &CommandOutput) -> ParseResult<PkgResult> {
-    // Tier 1: NDJSON
-    if let Some(result) = try_parse_ndjson(&output.stdout) {
-        return ParseResult::Full(result);
+    match view_of_events(&output.stdout) {
+        Some(result) => ParseResult::Full(result),
+        // The table of the text form has no proof.
+        None => ParseResult::Passthrough(output.stdout.clone()),
     }
-
-    // Tier 2: Regex
-    let combined = combine_output(output);
-    if let Some(result) = try_parse_regex(&combined) {
-        return ParseResult::Degraded(
-            result,
-            vec!["yarn outdated: structured parse failed, using regex".to_string()],
-        );
-    }
-
-    ParseResult::Passthrough(combined.into_owned())
 }
 
-fn try_parse_ndjson(stdout: &str) -> Option<PkgResult> {
-    let mut any_json = false;
-    let mut outdated_count = 0usize;
-    let mut outdated_packages: Vec<String> = Vec::new();
-    let mut knows_each_line = true;
-
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+/// The view of the events of `yarn outdated --json`: each text of an `info` event, and each
+/// cell of the `table` event. `None` for an event, a field, a column or a cell that skim
+/// does not know, and for an output without a table.
+fn view_of_events(stdout: &str) -> Option<PkgResult> {
+    let mut details = Vec::new();
+    let mut count = None;
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let event: Value = serde_json::from_str(line).ok()?;
+        if !knows_fields(&event, &["type", "data"]) {
+            return None;
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            knows_each_line = false;
-            continue;
-        };
-        any_json = true;
-
-        let kind = v.get("type").and_then(|t| t.as_str());
-        knows_each_line &= matches!(kind, Some("table" | "info"));
-        if kind == Some("table")
-            && let Some(body) = v
-                .get("data")
-                .and_then(|d| d.get("body"))
-                .and_then(|b| b.as_array())
-        {
-            for row in body {
-                if let Some(arr) = row.as_array()
-                    && let Some(name) = arr.first().and_then(|n| n.as_str())
-                {
-                    outdated_count += 1;
-                    outdated_packages.push(name.to_string());
-                }
+        let data = event.get("data")?;
+        match event.get("type")?.as_str()? {
+            "info" => details.extend(
+                data.as_str()?
+                    .lines()
+                    .map(|line| line.trim_end().to_string()),
+            ),
+            "table" => {
+                let lines = lines_of_table(data)?;
+                count = Some(count.unwrap_or(0) + lines.len().saturating_sub(1));
+                details.extend(lines);
             }
+            _ => return None,
         }
     }
-
-    if !any_json {
-        return None;
-    }
-
-    let messages: Vec<String> = outdated_packages
-        .iter()
-        .map(|p| format!("outdated: {p}"))
-        .collect();
-
-    let result = PkgResult::new(
-        "yarn".to_string(),
-        PkgOperation::Outdated {
-            count: outdated_count,
-        },
-        true,
-        messages,
-    );
-    Some(result.complete_if(knows_each_line))
+    let operation = PkgOperation::Outdated { count: count? };
+    let result = PkgResult::new("yarn".to_string(), operation, true, details);
+    Some(result.complete_if(true))
 }
 
-fn try_parse_regex(text: &str) -> Option<PkgResult> {
-    // Detect yarn outdated output
-    if !text.contains("Package") && !text.contains("Current") && !text.contains("Latest") {
+/// The columns that skim knows. yarn adds `Workspace` in a repo with workspaces.
+const COLUMNS: [&str; 7] = [
+    "Package",
+    "Current",
+    "Wanted",
+    "Latest",
+    "Package Type",
+    "Workspace",
+    "URL",
+];
+
+/// The head of the table as one line, and one line for each package below it. A table
+/// without a package gives no line. `None` if a cell has no clear place in its line.
+fn lines_of_table(table: &Value) -> Option<Vec<String>> {
+    if !knows_fields(table, &["head", "body"]) {
         return None;
     }
-
-    let count = text
-        .lines()
-        .filter(|l| RE_YARN_OUTDATED_PKG.is_match(l) && !l.trim_start().starts_with("Package"))
-        .count();
-
-    if count == 0 && !text.contains("Done in") {
+    let head = cells(table.get("head")?)?;
+    let mut names = HashSet::new();
+    if !head
+        .iter()
+        .all(|name| COLUMNS.contains(name) && names.insert(*name))
+    {
         return None;
     }
+    let rows = table.get("body")?.as_array()?;
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    if !rows.is_empty() {
+        // One word for each column, as in the rows.
+        lines.push(head.join(" ").replace("Package Type", "Type"));
+    }
+    for row in rows {
+        let row = cells(row)?;
+        // The URL comes last, and it can be empty. Another cell needs its text: a gap
+        // would move the cells behind it.
+        let (last, others) = row.split_last()?;
+        let has_gap = others.iter().any(|cell| cell.is_empty());
+        let is_split = row.iter().any(|cell| cell.contains(char::is_whitespace));
+        if row.len() != head.len() || has_gap || is_split {
+            return None;
+        }
+        let end = if last.is_empty() { others } else { &row };
+        lines.push(end.join(" "));
+    }
+    Some(lines)
+}
 
-    Some(PkgResult::new(
-        "yarn".to_string(),
-        PkgOperation::Outdated { count },
-        true,
-        vec![],
-    ))
+/// The texts of one row. `None` for a cell that is no text.
+fn cells(row: &Value) -> Option<Vec<&str>> {
+    row.as_array()?.iter().map(Value::as_str).collect()
 }
 
 // ============================================================================
@@ -147,14 +135,16 @@ mod tests {
 
     #[test]
     fn test_yarn_outdated_tier1_ndjson() {
-        let result = try_parse_ndjson(YARN_OUTDATED_NDJSON);
-        assert!(result.is_some(), "Expected NDJSON parse to succeed");
-        let r = result.unwrap();
-        let s = format!("{r}");
-        assert!(
-            s.contains("yarn outdated") || s.contains("2"),
-            "Display: {s}"
+        let result = view_of_events(YARN_OUTDATED_NDJSON).expect("each part is known");
+
+        assert_eq!(
+            result.to_string(),
+            "yarn outdated 2 packages\n \
+             Package Current Wanted Latest Type URL\n \
+             lodash 4.17.19 4.17.21 4.17.21 dependencies\n \
+             react 17.0.2 17.0.2 18.2.0 dependencies"
         );
+        assert!(result.is_complete());
     }
 
     #[test]

@@ -75,7 +75,7 @@ static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
         r"[\w-]+ OK (?:0 issues|\(\d+ files formatted\))",
         // `npm install added: 1 removed: 0 changed: 0 warnings: 0`. This form has
         // no place for a failure.
-        r"\w+ install added: \d+ removed: \d+ changed: \d+ warnings: \d+",
+        r"\w+ install added: \d+ removed: \d+ changed: \d+ warning(?:s| lines): \d+",
         // yarn 1 gives no count.
         r"yarn install OK",
         // `npm audit critical: 0 high: 0 moderate: 0 low: 0 total: 0`

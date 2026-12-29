@@ -389,13 +389,22 @@ fn counts_below_their_total_keep_the_text() {
     }
 }
 
+/// jest does not name a skipped file, and `skip` counts tests.
 #[test]
-fn skipped_files_count_for_the_total_of_a_jest_run() {
-    let report = jest_text("").replace("8 passed, 8 total", "3 skipped, 8 passed, 8 of 11 total");
+fn skipped_files_of_a_passed_run_stay_in_the_view() {
+    let suites = "Test Suites: 3 skipped, 8 passed, 8 of 11 total";
+    let report = jest_text("").replace("Test Suites: 8 passed, 8 total", suites);
 
     let run = skim_with_stub("jest", "", &report, &["jest"]);
 
-    assert_view(&run, "pass: 24 fail: 0 skip: 0\n");
+    assert_view(&run, &format!("pass: 24 fail: 0 skip: 0\n{suites}\n"));
+
+    let files = "Test Files  8 passed | 3 skipped (11)";
+    let report = vitest_text("").replace("Test Files  8 passed (8)", files);
+
+    let run = skim_with_stub("vitest", &report, "", &["vitest", "run"]);
+
+    assert_view(&run, &format!("pass: 23 fail: 0 skip: 1\n {files}\n"));
 }
 
 #[test]
@@ -748,8 +757,149 @@ fn the_summary_of_an_install_counts_the_warnings_on_stderr() {
     let npm_run = skim_with_stub("npm", NPM_INSTALLED, &npm, &["npm", "install"]);
     let pip_run = skim_with_stub("pip", PIP_PASSED, &pip, &["pip", "install"]);
 
-    for (run, count) in [(npm_run, "warnings: 2"), (pip_run, "warnings: 1")] {
+    for (run, count) in [(npm_run, "warning lines: 2"), (pip_run, "warning lines: 1")] {
         assert!(text(&run.stdout).contains(count), "{}", both(&run));
+    }
+}
+
+/// One warning can have more than one line, so the count names the lines. A package can
+/// have `warn` in its name.
+#[test]
+fn the_summary_of_an_install_counts_only_the_lines_of_a_warning() {
+    let peer = "npm warn ERESOLVE overriding peer dependency\nnpm warn While resolving: a@1.0.0\n\
+                npm warn Found: react@18.2.0\nnpm warn node_modules/react\n\
+                npm warn   react@\"^18.2.0\" from the root project\n";
+    let pip = format!(
+        "{}      Successfully uninstalled pytest-warnings-0.2\n",
+        PIP_PASSED.replace("demo-1.0 part-2.0", "pytest-warnings-0.3 part-2.0")
+    );
+    let pnpm = PNPM_PASSED.replace("+ react 18.2.0", "+ tiny-warning 1.0.3");
+    let pnpm_warnings =
+        " WARN  deprecated a@1.0.0\n.              |  WARN  Issues with peer dependencies found\n";
+    let pip_script = "  WARNING: The script demo is installed in '/w/bin' which is not on PATH.\n";
+
+    for (tool, stdout, stderr, count) in [
+        ("npm", NPM_INSTALLED, peer, "changed: 0 warning lines: 5\n"),
+        ("pip", &pip, "", "changed: 0 warnings: 0\n"),
+        ("pip", &pip, pip_script, "changed: 0 warning lines: 1\n"),
+        ("pnpm", &pnpm, "", "changed: 0 warnings: 0\n"),
+        (
+            "pnpm",
+            &pnpm,
+            pnpm_warnings,
+            "changed: 0 warning lines: 2\n",
+        ),
+    ] {
+        let run = skim_with_stub(tool, stdout, stderr, &[tool, "install"]);
+
+        assert!(text(&run.stdout).contains(count), "{tool}: {}", both(&run));
+        assert_eq!(text(&run.stderr), stderr);
+    }
+}
+
+const YARN_OUTDATED_HEAD: &str = r#""Package","Current","Wanted","Latest","Package Type","URL""#;
+
+/// The report of `yarn outdated --json` with this head and these rows.
+fn yarn_outdated(head: &str, rows: &str) -> String {
+    format!(r#"{{"type":"table","data":{{"head":[{head}],"body":[{rows}]}}}}"#) + "\n"
+}
+
+#[test]
+fn a_yarn_outdated_view_shows_each_cell() {
+    let lodash = r#"["lodash","4.17.15","4.17.21","4.17.22","dependencies","https://lodash.com"]"#;
+    let react = r#"["react","17.0.2","17.0.2","18.2.0","devDependencies",""]"#;
+    let info = "{\"type\":\"info\",\"data\":\"Color legend : \\n \\\"<red>\\\" : Major Update\"}\n";
+    let table = yarn_outdated(YARN_OUTDATED_HEAD, &format!("{lodash},{react}"));
+
+    let run = skim_with_stub(
+        "yarn",
+        &format!("{info}{table}"),
+        "",
+        &["yarn", "outdated", "--json"],
+    );
+
+    assert_view(
+        &run,
+        "yarn outdated 2 packages\n Color legend :\n  \"<red>\" : Major Update\n \
+         Package Current Wanted Latest Type URL\n \
+         lodash 4.17.15 4.17.21 4.17.22 dependencies https://lodash.com\n \
+         react 17.0.2 17.0.2 18.2.0 devDependencies\n",
+    );
+
+    // The first line names the columns. A workspace adds a column.
+    let head = r#""Package","Current","Wanted","Latest","Workspace","Package Type","URL""#;
+    let row =
+        r#"["lodash","4.17.15","4.17.21","4.17.22","web","dependencies","https://lodash.com"]"#;
+    let report = yarn_outdated(head, row);
+
+    let run = skim_with_stub("yarn", &report, "", &["yarn", "outdated", "--json"]);
+
+    assert_view(
+        &run,
+        "yarn outdated 1 packages\n \
+         Package Current Wanted Latest Workspace Type URL\n \
+         lodash 4.17.15 4.17.21 4.17.22 web dependencies https://lodash.com\n",
+    );
+}
+
+/// yarn exits 1 if a package is outdated. The view then also has a line on stderr, so it is
+/// shorter than the report only with some packages.
+#[test]
+fn a_yarn_outdated_view_shows_at_exit_1() {
+    let rows: Vec<String> = (1..=8)
+        .map(|n| {
+            format!(
+                r#"["part-{n}","1.0.{n}","1.1.0","2.0.0","dependencies","https://example.com/{n}"]"#
+            )
+        })
+        .collect();
+    let dir = TempDir::new().expect("tempdir");
+    let report = yarn_outdated(YARN_OUTDATED_HEAD, &rows.join(","));
+    common::make_stub(dir.path(), "yarn", &report, "", 1);
+
+    let run = common::skim_sandboxed_std(dir.path(), &common::skim_bin())
+        .args(["yarn", "outdated", "--json"])
+        .env("PATH", common::stub_path(dir.path()))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("skim must start");
+
+    assert_eq!(run.status.code(), Some(1));
+    let view = text(&run.stdout);
+    assert!(view.starts_with("yarn outdated 8 packages\n"), "{view}");
+    for n in 1..=8 {
+        let line = format!(" part-{n} 1.0.{n} 1.1.0 2.0.0 dependencies https://example.com/{n}\n");
+        assert!(view.contains(&line), "{view}");
+    }
+}
+
+#[test]
+fn a_yarn_outdated_report_with_an_unknown_part_stays_raw() {
+    let row = r#"["lodash","4.17.15","4.17.21","4.17.22","dependencies","https://lodash.com"]"#;
+    let table = yarn_outdated(YARN_OUTDATED_HEAD, row);
+    let text_form = "yarn outdated v1.22.19\n\
+                     Package Current Wanted  Latest  Package Type URL               \n\
+                     lodash  4.17.15 4.17.21 4.17.22 dependencies https://lodash.com\n\
+                     Done in 0.50s.\n";
+    for report in [
+        // An event, a field, a column, a cell, a row and a line that skim does not know.
+        format!("{{\"type\":\"warning\",\"data\":\"{CAUSE}\"}}\n{table}"),
+        table.replace(
+            "\"type\":\"table\"",
+            &format!("\"type\":\"table\",\"more\":\"{CAUSE}\""),
+        ),
+        table.replace("\"URL\"", &format!("\"{CAUSE}\"")),
+        table.replace("\"URL\"", "\"Latest\""),
+        table.replace("\"4.17.21\"", "4"),
+        table.replace("\"4.17.21\",", ""),
+        table.replace("\"4.17.21\"", "\"\""),
+        table.replace("\"4.17.21\"", "\"4.17.21 or 5\""),
+        format!("{CAUSE}\n{table}"),
+        text_form.to_string(),
+    ] {
+        let run = skim_with_stub("yarn", &report, "", &["yarn", "outdated"]);
+
+        assert_raw(&run, &report, "");
     }
 }
 
@@ -999,6 +1149,27 @@ fn a_gradle_test_task_that_ran_no_test_stays_in_the_view() {
     );
 }
 
+/// gradle skips a task if a condition of the build says so. The reader can expect that it ran.
+#[test]
+fn a_skipped_gradle_task_of_any_name_stays_in_the_view() {
+    let shown = "> Task :lib:publishMavenPublicationToReleasesRepository SKIPPED\n\
+                 > Task :lib:checkstyleMain SKIPPED\n> Task :lib:testSmoke NO-SOURCE\n\
+                 > Task :lib:smoke-tests NO-SOURCE\n";
+    // gradle did not need to run a test task that is up to date.
+    let hidden = "> Task :lib:processTestResources NO-SOURCE\n> Task :lib:testClasses UP-TO-DATE\n\
+                  > Task :a:test UP-TO-DATE\n> Task :b:test FROM-CACHE\n";
+
+    let run = skim_with_stub(
+        "gradle",
+        &format!("{shown}{hidden}{GRADLE_PASSED}"),
+        "",
+        &["gradle", "publish"],
+    );
+
+    let lines: String = shown.lines().map(|line| format!(" {line}\n")).collect();
+    assert_view(&run, &format!("OK warnings: 0 errors: 0\n{lines}"));
+}
+
 /// Without its heading, a printed line does not tell its project.
 #[test]
 fn a_printed_line_of_a_gradle_task_keeps_its_heading() {
@@ -1015,17 +1186,34 @@ fn a_printed_line_of_a_gradle_task_keeps_its_heading() {
     );
 }
 
+/// Only `BUILD SUCCESSFUL` and `BUILD FAILED` end the text of a task.
+#[test]
+fn a_printed_line_that_starts_with_build_keeps_its_heading() {
+    let tasks = "> Task :a:stamp\nBUILD 41 written\n\n> Task :b:stamp\nBUILD 42 written\n\n";
+
+    let run = skim_with_stub(
+        "gradle",
+        &format!("{tasks}{GRADLE_PASSED}"),
+        "",
+        &["gradle", "stamp"],
+    );
+
+    assert_view(
+        &run,
+        "OK warnings: 0 errors: 0\n > Task :a:stamp\n BUILD 41 written\n > Task :b:stamp\n BUILD 42 written\n",
+    );
+}
+
 #[test]
 fn a_gradle_warning_without_a_file_counts() {
-    let warning = "warning: [options] source value 8 is obsolete\n";
+    for warning in [
+        "warning: [options] source value 8 is obsolete\n",
+        "WARNING: The option setting 'android.x=true' is experimental.\n",
+    ] {
+        let run = skim_with_stub("gradle", GRADLE_PASSED, warning, &["gradle", "build"]);
 
-    let run = skim_with_stub("gradle", GRADLE_PASSED, warning, &["gradle", "build"]);
-
-    assert!(
-        text(&run.stdout).starts_with("OK warnings: 1 "),
-        "{}",
-        both(&run)
-    );
+        assert_view(&run, &format!("OK warnings: 1 errors: 0\n {warning}"));
+    }
 }
 
 #[test]
@@ -1189,7 +1377,7 @@ fn a_warning_of_a_passed_install_stays() {
         let summary = if tool == "yarn" {
             "yarn install OK"
         } else {
-            "warnings: 1"
+            "warning lines: 1"
         };
         assert!(view.contains(summary), "{}", both(&few_run));
         assert!(view.contains(CAUSE), "{}", both(&few_run));
