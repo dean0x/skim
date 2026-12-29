@@ -62,6 +62,8 @@ impl SeedSet {
 #[derive(Debug)]
 pub(super) struct SeedScan {
     pub(super) stamp: Stamp,
+    /// Reported with the answer. It is not a seed loss, so `complete` does not use it.
+    pub(super) unread_macros: usize,
     names: Vec<Name>,
     long: usize,
     truncated: bool,
@@ -161,6 +163,7 @@ pub(super) fn seeds(source: &GraphSource, index: usize) -> Result<SeedScan, Targ
         .collect();
     Ok(SeedScan {
         stamp: Stamp::of(&text),
+        unread_macros: scan.unread_macros,
         names,
         long,
         truncated: scan.truncated,

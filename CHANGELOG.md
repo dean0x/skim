@@ -24,7 +24,7 @@ Use the same `--agent` and `--project` options as the first time.
 
 - `skim search`, `skim FILE --symbol` and `skim graph` find definitions inside Rust brace macro blocks, such as `cfg_rt! { }`.
   Skim does not expand macros. A block with other content, such as `bitflags!`, stays unread.
-  For a name, search and `skim graph` say how many unread blocks hold it. `--symbol` says it when it finds no declaration.
+  For a name, search and `skim graph` say how many unread blocks hold it. `skim graph impact PATH` says how many unread blocks PATH has. `--symbol` says it when it finds no declaration.
 - A word search can point to one more definition in a code file.
   Its name holds a query word, and its name, comment and body hold at least two.
 - New JSON fields: `added_definition`, `ignored_words`, `definitions.macro_blocks_not_read`, `definitions.sites_not_listed`, `definitions.sites[].macro`, `files[].occurrences[].counted` and, in `skim graph`, `query.macro_blocks_not_read`.

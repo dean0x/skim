@@ -1235,6 +1235,8 @@ pub(in crate::cmd) struct SeedDecls {
     pub(in crate::cmd) names: Vec<String>,
     pub(in crate::cmd) truncated: bool,
     pub(in crate::cmd) syntax_error: bool,
+    /// Brace macro blocks at item sites that stay unread, so their names are not listed.
+    pub(in crate::cmd) unread_macros: usize,
 }
 
 /// Cycles only needs the original static import tree.
@@ -1251,18 +1253,20 @@ fn parse_for_labels(source: &str, lang: Language, ext: &str) -> Result<MacroItem
 }
 
 impl Labels {
-    /// Return only top-level names and loss flags. Keep partial declarations.
+    /// Return only top-level names, loss flags and the unread block count.
+    /// Keep partial declarations.
     pub(in crate::cmd) fn seed_scan(
         source: &str,
         lang: Language,
         ext: &str,
     ) -> Result<SeedDecls, Unlabelled> {
-        let tree = parse_for_labels(source, lang, ext)?.tree;
+        let MacroItemParse { tree, not_read, .. } = parse_for_labels(source, lang, ext)?;
         let scan = scan_top_level_declarations(&tree, source, lang);
         Ok(SeedDecls {
             names: scan.decls.into_iter().map(|decl| decl.name).collect(),
             truncated: scan.truncated,
             syntax_error: tree.root_node().has_error(),
+            unread_macros: not_read.len(),
         })
     }
 

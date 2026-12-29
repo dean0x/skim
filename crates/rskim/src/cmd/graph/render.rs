@@ -48,6 +48,24 @@ pub(super) enum View<'a> {
 }
 
 impl View<'_> {
+    /// The unread blocks of an `impact PATH` file can hide seeds, so a hit and a
+    /// miss both need that notice first. The name counts of the other forms go
+    /// first on a hit only; on a miss they join the no-result note.
+    fn pre_content_notes(&self, graph: &Graph, found: bool) -> [Option<String>; 2] {
+        match self {
+            Self::Impact(
+                _,
+                ImpactTarget::Path {
+                    path,
+                    unread_macros,
+                    ..
+                },
+            ) => [seed_macro_note(path, *unread_macros), None],
+            _ if found => self.macro_notes(graph, true),
+            _ => [None, None],
+        }
+    }
+
     fn macro_notes(&self, graph: &Graph, include_name: bool) -> [Option<String>; 2] {
         let note = |name| macro_note(include_name.then_some(name), graph.target_unread_macros);
         match self {
@@ -76,9 +94,25 @@ fn macro_note(name: Option<&str>, count: MacroCount) -> Option<String> {
     })
 }
 
+fn seed_macro_note(path: &Path, blocks: usize) -> Option<String> {
+    if blocks == 0 {
+        return None;
+    }
+    let block_unit = counted_form(blocks == 1, "block", "blocks");
+    let owner = counted_form(blocks == 1, "its", "their");
+    let path = quote_path(path);
+    Some(format!(
+        "{path}: {blocks} macro {block_unit} not read; {owner} items are not seeds"
+    ))
+}
+
 pub(super) enum ImpactTarget<'a> {
     Name(&'a str),
-    Path { path: &'a Path, seed_bytes: usize },
+    Path {
+        path: &'a Path,
+        seed_bytes: usize,
+        unread_macros: usize,
+    },
 }
 
 /// Keep coverage and file context apart from the operation's result.
@@ -263,11 +297,11 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Only unread blocks on a hit need a notice before the result.
+    /// Only unread blocks need a notice before the result.
     pub(super) fn pre_content_notices(&self) -> impl Iterator<Item = String> {
         match &self.payload {
-            Payload::Walk { view, .. } if self.found() => view.macro_notes(self.graph, true),
-            _ => [None, None],
+            Payload::Walk { view, .. } => view.pre_content_notes(self.graph, self.found()),
+            Payload::Cycles { .. } => [None, None],
         }
         .into_iter()
         .flatten()
@@ -1041,14 +1075,22 @@ impl WalkRender<'_, '_> {
                 "name": name, "depth": flags.depth, "limit": flags.limit,
                 "offset": flags.offset, "definitions": self.report.graph.definitions,
             }),
-            ImpactTarget::Path { path, .. } => {
+            ImpactTarget::Path {
+                path,
+                unread_macros,
+                ..
+            } => {
                 let loss = &self.report.check.seed_loss;
-                json!({
+                let mut query = json!({
                     "path": quote_path(path), "path_lossy": path.to_str().is_none(),
                     "depth": flags.depth, "limit": flags.limit, "offset": flags.offset,
                     "seed_demand": loss.demand, "seed_kept": loss.kept, "seed_cut": loss.cut,
                     "seed_long": loss.long, "seed_scan": loss.scan_state().key(),
-                })
+                });
+                if *unread_macros != 0 {
+                    query["macro_blocks_not_read"] = json!(unread_macros);
+                }
+                query
             }
         }
     }

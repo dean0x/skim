@@ -507,6 +507,7 @@ fn impact_path_json_keeps_long_and_cut_seed_counts_distinct() {
             ImpactTarget::Path {
                 path,
                 seed_bytes: 0,
+                unread_macros: 0,
             },
         ),
         &graph,

@@ -54,6 +54,7 @@ enum ImpactScope<'a> {
         path: &'a std::path::Path,
         file: build::TargetFile,
         loss: seeds::SeedLoss,
+        unread_macros: usize,
     },
 }
 
@@ -86,10 +87,16 @@ impl<'a> Impact<'a> {
             stamp: scan.stamp,
             family,
         };
+        let unread_macros = scan.unread_macros;
         let (seeds, loss) = scan.select();
         Ok(Self {
             seeds,
-            scope: ImpactScope::Path { path, file, loss },
+            scope: ImpactScope::Path {
+                path,
+                file,
+                loss,
+                unread_macros,
+            },
         })
     }
 
@@ -198,10 +205,16 @@ fn execute(
         Query::Impact(flags, impact) => {
             let (target, loss) = match impact.scope {
                 ImpactScope::Name(name) => (render::ImpactTarget::Name(name), None),
-                ImpactScope::Path { path, file, loss } => (
+                ImpactScope::Path {
+                    path,
+                    file,
+                    loss,
+                    unread_macros,
+                } => (
                     render::ImpactTarget::Path {
                         path,
                         seed_bytes: file.stamp.len,
+                        unread_macros,
                     },
                     Some(loss),
                 ),
