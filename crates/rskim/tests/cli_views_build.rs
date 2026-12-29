@@ -749,6 +749,33 @@ fn another_line_of_a_passed_rubocop_run_stays() {
     assert_eq!(text(&many_run.stdout), many);
 }
 
+#[test]
+fn a_passed_golangci_lint_run_is_short() {
+    let report = r#"{"Issues":[],"Report":{"Linters":[{"Name":"govet","Enabled":true}]}}"#;
+
+    let run = skim_with_stub("golangci-lint", report, "", &["golangci-lint", "run"]);
+    // The text of golangci-lint 2 is one short line.
+    let text_run = skim_on_pipe(&["golangci-lint"], "0 issues.\n");
+
+    assert_view(&run, "");
+    assert_eq!(text(&text_run.stdout), "0 issues.\n");
+}
+
+#[test]
+fn a_warning_of_a_passed_golangci_lint_run_stays() {
+    let report = serde_json::json!({
+        "Issues": [],
+        "Report": {"Warnings": [{"Tag": "runner", "Text": CAUSE}]}
+    })
+    .to_string();
+    let stderr = format!("level=warning msg=\"{CAUSE}\"\n");
+
+    let run = skim_with_stub("golangci-lint", &report, &stderr, &["golangci-lint", "run"]);
+
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(text(&run.stderr), stderr, "{}", both(&run));
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================
