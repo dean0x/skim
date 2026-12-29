@@ -339,13 +339,24 @@ fn test_swiftlint_tier1_json_pass() {
 fn test_swiftlint_text_shows_each_finding() {
     // A view of two findings is not clearly shorter, so the text of the tool shows.
     let fixture = include_str!("fixtures/cmd/lint/swiftlint_text.txt");
+    let notice = "[skim:notice] output passed through without parsing\n";
     skim_cmd()
         .args(["--debug", "swiftlint"])
         .write_stdin(fixture)
         .assert()
         .success()
         .stdout(fixture)
-        .stderr(predicate::str::contains("[skim:warning]").not());
+        .stderr(predicate::str::contains("[skim:").count(1))
+        .stderr(predicate::str::contains(notice));
+
+    // The parser proves a view, so it has no doubt to tell.
+    skim_cmd()
+        .args(["--debug", "swiftlint"])
+        .write_stdin(include_str!("fixtures/cmd/lint/messages/swiftlint_50.txt"))
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("swiftlint "))
+        .stderr(predicate::str::contains("[skim:").not());
 }
 
 // ============================================================================

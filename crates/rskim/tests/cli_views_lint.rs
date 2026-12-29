@@ -25,6 +25,13 @@ fn report(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
+/// The lines that npm 10 prints on stdout before `eslint src`. A package without a name or
+/// a version gets the second form.
+const NPM_HEADERS: [&str; 2] = [
+    "\n> pkg@1.0.0 lint\n> eslint src\n\n",
+    "\n> lint\n> eslint src\n\n",
+];
+
 /// Run `skim <argv>` with a fake tool that saves its arguments and prints `stdout`.
 fn skim_with(argv: &[&str], stdout: &str, code: i32) -> (Output, String) {
     skim_with_stderr(argv, stdout, "", code)
@@ -286,21 +293,176 @@ fn a_report_with_an_unknown_line_stays_as_it_is() {
 fn the_json_view_has_the_findings_of_a_report_that_has_no_text_view() {
     let raw = report("eslint_10");
     let messages = messages("eslint", &raw);
+    let of_npm = NPM_HEADERS.map(|header| format!("{header}{raw}"));
 
-    let (text_run, _) = skim_with(&["npm", "run", "lint"], &raw, 1);
-    assert_eq!(text(&text_run.stdout), raw);
+    for raw in &of_npm {
+        let (text_run, _) = skim_with(&["npm", "run", "lint"], raw, 1);
+        assert_eq!(text(&text_run.stdout), *raw);
+    }
 
-    for argv in [
-        &["eslint", "src", "--json"][..],
-        &["npm", "run", "lint", "--json"],
+    for (argv, raw) in [
+        (&["eslint", "src", "--json"][..], &raw),
+        (&["npm", "run", "lint", "--json"], &of_npm[0]),
+        (&["npm", "run", "lint", "--json"], &of_npm[1]),
     ] {
-        let (run, _) = skim_with(argv, &raw, 1);
+        let (run, _) = skim_with(argv, raw, 1);
         let shown = text(&run.stdout);
         assert_eq!(run.status.code(), Some(1), "{argv:?}");
         assert!(!shown.contains("passthrough"), "{argv:?}: {shown}");
         for message in &messages {
             assert!(shown.contains(message), "{argv:?}: {message}\n{shown}");
         }
+    }
+}
+
+/// Npm prints its two lines before the report, and the view shows as without them.
+#[test]
+fn a_failed_npm_script_gets_the_view_of_eslint() {
+    let findings: String = (1..=12)
+        .map(|line| {
+            format!("  {line}:1  error  Unexpected var, use let or const instead  no-var\n")
+        })
+        .collect();
+    let report = format!("\n/w/a.js\n{findings}\n✖ 12 problems (12 errors, 0 warnings)\n\n");
+    let (run, _) = skim_with(&["eslint", "src"], &report, 1);
+    let view = text(&run.stdout);
+    assert!(view.starts_with("eslint 12 errors, 0 warnings\n"), "{view}");
+    for header in NPM_HEADERS {
+        let (run, _) = skim_with(&["npm", "run", "lint"], &format!("{header}{report}"), 1);
+        assert_eq!(text(&run.stdout).trim_end(), view.trim_end(), "{header}");
+        assert_eq!(text(&run.stderr), COMPRESSED, "{header}");
+    }
+}
+
+/// A rule of the React Compiler, with the lines that ESLint 8.57.1 prints for it, and other
+/// findings, so that a view is clearly shorter.
+fn react_compiler_report(severity: &str) -> String {
+    let findings: String = (5..=20)
+        .map(|line| format!("  {line}:3   {severity}  Unexpected console statement  no-console\n"))
+        .collect();
+    let totals = match severity {
+        "error" => "34 errors, 0 warnings",
+        _ => "0 errors, 34 warnings",
+    };
+    format!(
+        "\n/w/src/table.js\n  4:17  {severity}  Compilation Skipped: Use of incompatible library\n\n\
+         This API returns functions which cannot be memoized without leading to stale UI.\n\n\
+         /w/src/table.js:4:17\n  2 | export function DataTable(props) {{\n  \
+         3 |   const data = props.data;\n> 4 |   const table = useReactTable({{ data }});\n    \
+         |                 ^^^^^^^^^^^^^ TanStack Table's API returns functions that cannot be \
+         memoized safely\n  5 |   const first = 1;  react-hooks/incompatible-library\n\
+         {findings}\n/w/src/zed.js\n  4:1   {severity}  Unexpected var  no-var\n{findings}\n\
+         ✖ 34 problems ({totals})\n\n"
+    )
+}
+
+/// The lines of a message can look like the path of a file or like a finding. Then the text
+/// of the tool shows on each way, because a view could give a finding a wrong file or rule.
+#[test]
+fn a_message_with_more_lines_shows_as_the_text_of_the_tool() {
+    let many = |line: &str| line.repeat(20);
+    let eslint = |message: &str| {
+        let findings = many("  8:1  error  Unexpected console statement  no-console\n");
+        format!(
+            "\n/w/a.js\n  1:1  error  {message}\n{findings}\n/w/b.js\n{findings}\n\
+             ✖ 41 problems (41 errors, 0 warnings)\n\n"
+        )
+    };
+    let cases: [(&[&str], String, i32); 7] = [
+        (LINTERS[0].1, react_compiler_report("error"), 1),
+        (LINTERS[0].1, react_compiler_report("warning"), 0),
+        (
+            LINTERS[0].1,
+            eslint("Do not use debugger. See\n/docs/lint/debugger.md  no-restricted-syntax"),
+            1,
+        ),
+        (LINTERS[0].1, eslint("First line\n  second line  no-foo"), 1),
+        (LINTERS[0].1, eslint("First line\n  second line  no-foo"), 0),
+        // Recorded from ruff 0.15.6 with `banned-api` texts of the project.
+        (
+            &["ruff", "check", "--output-format", "concise"],
+            format!(
+                "m.py:2:8: TID251 `yaml` is banned: First\nhelp: see the docs\n{}\
+                 Found 21 errors.\n",
+                many("m.py:5:5: D103 Missing docstring in public function\n")
+            ),
+            1,
+        ),
+        (
+            LINTERS[2].1,
+            format!(
+                "{}/w/B.swift:3:4: warning: No Print Violation: Use the log (docs)\n\
+                 not print (no-print)\n",
+                many(
+                    "/w/A.swift:1:1: warning: Line Length Violation: Line is long (line_length)\n"
+                )
+            ),
+            0,
+        ),
+    ];
+    for (argv, raw, code) in cases {
+        let (run, _) = skim_with(argv, &raw, code);
+        assert_eq!(text(&run.stdout), raw, "{argv:?} {code}");
+        assert_eq!(text(&run.stderr), "", "{argv:?} {code}");
+        assert_eq!(after_run(&argv.join(" "), &raw), raw, "{argv:?}");
+
+        let (run, _) = skim_with(&[argv, &["--json"]].concat(), &raw, code);
+        let data: serde_json::Value = serde_json::from_slice(&run.stdout).expect("JSON");
+        assert_eq!(data["tier"], "passthrough", "{argv:?} {code}");
+        assert_eq!(data["raw"], raw, "{argv:?} {code}");
+
+        if argv[0] == "eslint" {
+            for header in NPM_HEADERS {
+                let raw = format!("{header}{raw}");
+                let (run, _) = skim_with(&["npm", "run", "lint"], &raw, code);
+                assert_eq!(text(&run.stdout), raw, "npm {code}");
+            }
+        }
+    }
+}
+
+/// The second place of a finding is a line of ruff 0.15 that a view leaves out.
+#[test]
+fn a_ruff_finding_with_a_second_place_has_a_view() {
+    let raw = report("ruff_second_place");
+    let (run, _) = skim_with(&["ruff", "check", "m.py"], &raw, 1);
+    let shown = text(&run.stdout);
+    // The place that ruff gives for `g` is the first definition. The marks have line 4.
+    let view = "ruff 3 errors, 0 warnings\nm.py\n \
+                4 Redefinition of unused `g` from line 2 [F811]\n \
+                19:9 Redefinition of unused `f` from line 8 [F811]\n \
+                24:12 [*] `yaml` imported but unused [F401]\n\
+                [*] 1 fixable with the `--fix` option.\n";
+    assert_eq!(shown, view);
+    assert_eq!(text(&run.stderr), COMPRESSED);
+
+    let (run, _) = skim_with(&["ruff", "check", "m.py", "--json"], &raw, 1);
+    let data: serde_json::Value = serde_json::from_slice(&run.stdout).expect("JSON");
+    assert_eq!(
+        (&data["tool"], &data["errors"]),
+        (&json!("ruff"), &json!(3))
+    );
+}
+
+/// The view of a run that passed has the same line about the source lines that it leaves
+/// out. A view that has each fact has no such line.
+#[test]
+fn a_passed_run_says_that_its_view_hides_source_lines() {
+    let hint = COMPRESSED.replace("exit 1", "exit 0");
+    let full = report("ruff_10");
+    let (run, _) = skim_with(&["ruff", "check", "--exit-zero", "src"], &full, 0);
+    assert!(text(&run.stdout).starts_with("ruff 10 errors, 0 warnings\n"));
+    assert_eq!(text(&run.stderr), hint);
+
+    let concise: String = (1..=10)
+        .map(|n| format!("src/a.py:{n}:1: E402 Module level import not at top of file\n"))
+        .collect();
+    let concise = format!("{concise}Found 10 errors.\n");
+    let swiftlint = report("swiftlint_50");
+    for (argv, raw) in [(LINTERS[1].1, concise), (LINTERS[2].1, swiftlint)] {
+        let (run, _) = skim_with(argv, &raw, 0);
+        assert!(text(&run.stdout).starts_with(&format!("{} ", argv[0])));
+        assert_eq!(text(&run.stderr), "", "{argv:?}");
     }
 }
 
@@ -328,7 +490,9 @@ fn the_json_view_of_a_clean_run_has_the_counts() {
 
     // Such a run does not say that there is no finding: it failed, or its report is in a
     // file, or it leaves findings out.
-    let unknown: [(&[&str], &str, i32); 5] = [
+    let unknown: [(&[&str], &str, i32); 6] = [
+        // `RUFF_OUTPUT_FILE` can put the report in a file.
+        (&["ruff", "check", "--exit-zero", "src"], "", 0),
         (&["eslint", "src"], "", 1),
         (&["eslint", "-o", "report.txt", "src"], "", 0),
         (&["ruff", "check", "src"], clean, 1),
@@ -351,15 +515,14 @@ fn a_warning_on_stderr_shows_one_time_next_to_a_view() {
         .map(|n| format!("  {n}:1  warning  Unexpected console statement  no-console\n"))
         .collect();
     let eslint = format!("\n/w/a.js\n{eslint}\n✖ 8 problems (0 errors, 8 warnings)\n\n");
-    for (argv, raw) in [
-        (LINTERS[0].1, eslint),
-        (&["ruff", "check", "--exit-zero", "src"], report("ruff_10")),
-    ] {
+    let hint = COMPRESSED.replace("exit 1", "exit 0");
+    let ruff = &["ruff", "check", "--exit-zero", "src"];
+    for (argv, raw, hint) in [(LINTERS[0].1, eslint, ""), (ruff, report("ruff_10"), &hint)] {
         let (run, _) = skim_with_stderr(argv, &raw, warning, 0);
         let start = format!("{} ", argv[0]);
         assert!(text(&run.stdout).starts_with(&start), "{argv:?}: a view");
         assert!(!text(&run.stdout).contains("4711"), "{argv:?}");
-        assert_eq!(text(&run.stderr), warning, "{argv:?}");
+        assert_eq!(text(&run.stderr), format!("{hint}{warning}"), "{argv:?}");
     }
 }
 
