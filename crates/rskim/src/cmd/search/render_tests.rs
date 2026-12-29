@@ -528,7 +528,8 @@ fn a_macro_definition_miss_counts_unread_blocks_across_the_page_limit() {
     let mut b = call_file("b.rs", FilePrior::Source, &[1]);
     a.macro_blocks_not_read = 1;
     b.macro_blocks_not_read = 2;
-    let scan = scan_of(vec![a, b, call_file("c.rs", FilePrior::Source, &[2])]);
+    let mut scan = scan_of(vec![a, b, call_file("c.rs", FilePrior::Source, &[2])]);
+    scan.counted_unread_blocks = true;
     let query = pattern("run");
     let layout = Layout {
         limit: Some(1),
