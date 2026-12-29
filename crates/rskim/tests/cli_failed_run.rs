@@ -70,8 +70,6 @@ static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
         r"docker (?:build \d+ steps|ps \d+ containers).*",
         // `aws Buckets 3 items`, `gh list 3 items`, `kubectl get 5 Pods`
         r"(?:aws|gh|kubectl) \w+ \d+ \w+",
-        // `curl response array with 3 elements`, `wget download 200 OK`
-        r"(?:curl response|wget download) .+",
         // `skim eslint --json`: `{"tool":"eslint","errors":0,"warnings":0,"groups":[]}`,
         // or the same object as the `result` of a view with `"tier":"degraded"`
         r#"(?:\{"tier":"degraded",.*"result":)?\{"tool":"[\w-]+","errors":0,"warnings":0,"groups":\[\].*"#,
@@ -1369,23 +1367,29 @@ fn a_failed_infra_tool_never_looks_like_a_success() {
             &["terraform", "plan"],
             File("infra/terraform_plan_no_changes.txt"),
         )
-        .forwarded(),
+        .forwarded()
+        .summary_never_shows(),
         row(
             &["terraform", "apply"],
             File("infra/terraform_apply_ndjson.json"),
         )
-        .forwarded(),
-        row(&["aws", "s3", "ls"], File("infra/aws_s3_ls.json")).forwarded(),
+        .forwarded()
+        .summary_never_shows(),
+        row(&["aws", "s3", "ls"], File("infra/aws_s3_ls.json"))
+            .forwarded()
+            .summary_never_shows(),
         row(
             &["curl", "http://127.0.0.1/"],
             File("infra/curl_json_array.txt"),
         )
-        .forwarded(),
+        .forwarded()
+        .summary_never_shows(),
         row(
             &["wget", "http://127.0.0.1/"],
             File("infra/wget_download.txt"),
         )
-        .forwarded(),
+        .forwarded()
+        .summary_never_shows(),
         row(
             &["kubectl", "get", "pods"],
             File("infra/kubectl_get_pods.json"),

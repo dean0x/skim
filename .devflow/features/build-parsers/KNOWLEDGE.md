@@ -574,7 +574,6 @@ Always use these functions — never construct elision notices inline. `elision_
 | table / query result rows  | `"rows"`          |
 | file body / release notes  | `"body lines"`    |
 | release / workflow assets  | `"assets"`        |
-| object keys (JSON/curl)    | `"object keys"`   |
 | generic line output        | `"lines"`         |
 
 ## `CommandRunner` and `ChildGuard` — Execution Layer
@@ -755,7 +754,7 @@ A fourth rewrite-engine-only bail, added independently of PR #340's Fix A–F (l
 
 The `rendered` field is pre-computed in `BuildResult::new()`. On success it renders as `OK warnings: N errors: 0`; on failure it appends each `error_messages` entry indented with a space. Error messages are only printed on failure — clippy warning code summaries are appended to `error_messages` but silently carried on a successful clippy run.
 
-`BuildResult::render` is a private `fn` in `canonical.rs`. The other canonical types (`LintResult`, `DbResult`, `GitResult`, `PkgResult`) follow the same pattern. As of #214, `DbResult::render` was decomposed into 5 private helper functions — the decomposition pattern is the standard for any canonical type whose render logic grows beyond a single screen.
+`BuildResult::render` is a private `fn` in `canonical.rs`. The other canonical types (`LintResult`, `DbResult`, `GitResult`, `PkgResult`) follow the same pattern. `DbResult::render` writes the names and the rows with TABs, then the row count.
 
 ## Regex Compilation
 
@@ -774,10 +773,9 @@ All build parser tests (and tests across the `cmd` subtree) use the shared helpe
 
 The module was renamed from `test_support` to `test_utils` in PR #126. All ~75 references across `crates/rskim/` were updated. Legacy `test_support` imports will not compile.
 
-The four helpers available:
+The three helpers available:
 - `make_output(stdout: &str) -> CommandOutput` — success case: stderr empty, exit_code Some(0), duration ZERO
 - `make_output_full(stdout, stderr, exit_code: Option<i32>) -> CommandOutput` — full control for non-zero exits, stderr content, signal-kill (None exit code)
-- `make_output_stderr(stderr: &str) -> CommandOutput` — all output on stderr, exit_code Some(0); for tools that default to stderr (wget, curl)
 - `load_fixture(subdir: &str, name: &str) -> String` — loads from `tests/fixtures/cmd/{subdir}/{name}`; both `subdir` and `name` must be single path components validated by a `Component::Normal` check (rejects `/`, `\`, `..`, absolute paths, and drive-relative paths); panics with a clear message if the file cannot be read
 
 The `load_fixture` traversal guard uses `std::path::Path::new(s).components()` and asserts that the path parses to exactly one `Component::Normal(_)` component. This is more robust than character exclusion — it rejects OS-level traversal sequences that don't contain `/` or `\` directly (e.g., Windows drive-relative paths).
