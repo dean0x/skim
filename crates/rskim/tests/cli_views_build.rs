@@ -348,6 +348,56 @@ fn a_passed_jest_run_is_one_line() {
     assert_view(&run, "pass: 24 fail: 0 skip: 0\n");
 }
 
+/// A passed test that needed more than one try is a flaky test.
+#[test]
+fn a_retried_test_of_a_passed_vitest_run_stays_in_the_view() {
+    let retried = format!("   ✓ {CAUSE} (retry x2) 900ms");
+    let report = vitest_text(&format!("{retried}\n"));
+    let view = format!("pass: 23 fail: 0 skip: 1\n{retried}\n");
+
+    let run = skim_with_stub("vitest", &report, "", &["vitest", "run"]);
+    assert_view(&run, &view);
+
+    let run = npm_test("vitest run", &format!("{NPM_HEADER}{report}"), "");
+    assert_view(&run, &view);
+}
+
+/// A total above the sum of its counts: a test or a file has no result.
+#[test]
+fn counts_below_their_total_keep_the_text() {
+    let vitest = vitest_text("");
+    for (counts, more) in [("8 passed (8)", "8 passed (9)"), ("(24)", "(25)")] {
+        let report = vitest.replace(counts, more);
+        assert_ne!(report, vitest);
+
+        let run = skim_with_stub("vitest", &report, "", &["vitest", "run"]);
+
+        assert_raw(&run, &report, "");
+    }
+
+    let jest = jest_text("");
+    for (counts, more) in [
+        ("8 passed, 8 total", "8 passed, 8 of 11 total"),
+        ("24 passed, 24 total", "24 passed, 25 total"),
+    ] {
+        let report = jest.replace(counts, more);
+        assert_ne!(report, jest);
+
+        let run = skim_with_stub("jest", "", &report, &["jest"]);
+
+        assert_raw(&run, "", &report);
+    }
+}
+
+#[test]
+fn skipped_files_count_for_the_total_of_a_jest_run() {
+    let report = jest_text("").replace("8 passed, 8 total", "3 skipped, 8 passed, 8 of 11 total");
+
+    let run = skim_with_stub("jest", "", &report, &["jest"]);
+
+    assert_view(&run, "pass: 24 fail: 0 skip: 0\n");
+}
+
 #[test]
 fn the_describe_lines_of_a_verbose_jest_run_are_known() {
     let tests: String = (1..=8)
@@ -513,6 +563,21 @@ fn a_passed_go_test_is_short() {
     }
 }
 
+/// A filter that fits no test gives exit 0 too.
+#[test]
+fn a_go_package_with_no_test_to_run_says_so() {
+    let line = "ok  \texample.com/demo\t0.20s [no tests to run]\n";
+    let quiet = "ok  \texample.com/other\t0.20s\n";
+    let tests: String = (1..=8)
+        .map(|n| format!("=== RUN   TestCase{n}\n--- PASS: TestCase{n} (0.00s)\n"))
+        .collect();
+    let verbose = format!("{tests}PASS\n{quiet}testing: warning: no tests to run\nPASS\n{line}");
+
+    let run = skim_with_stub("go", &verbose, "", &["go", "test", "-v", "./..."]);
+
+    assert_kept(&run, &verbose, "pass: 8 fail: 0 skip: 0", line.trim_end());
+}
+
 #[test]
 fn the_text_that_a_passed_go_test_prints_stays() {
     // Plain go prints it for the package of the local folder only.
@@ -672,6 +737,20 @@ fn an_install_with_many_lines_of_a_script_keeps_the_text() {
     let run = skim_with_stub("npm", &stdout, "", &["npm", "install"]);
 
     assert_raw(&run, &stdout, "");
+}
+
+/// The count of the first line fits the lines below it.
+#[test]
+fn the_summary_of_an_install_counts_the_warnings_on_stderr() {
+    let npm = format!("npm warn deprecated {CAUSE}\nnpm warn deprecated other\n");
+    let pip = format!("WARNING: {CAUSE}\n");
+
+    let npm_run = skim_with_stub("npm", NPM_INSTALLED, &npm, &["npm", "install"]);
+    let pip_run = skim_with_stub("pip", PIP_PASSED, &pip, &["pip", "install"]);
+
+    for (run, count) in [(npm_run, "warnings: 2"), (pip_run, "warnings: 1")] {
+        assert!(text(&run.stdout).contains(count), "{}", both(&run));
+    }
 }
 
 #[test]
@@ -903,6 +982,53 @@ fn a_passed_gradle_build_is_one_line() {
 }
 
 #[test]
+fn a_gradle_test_task_that_ran_no_test_stays_in_the_view() {
+    let tasks = "> Task :lib:compileTestJava NO-SOURCE\n> Task :lib:test SKIPPED\n\
+                 > Task :app:testDebugUnitTest NO-SOURCE\n";
+
+    let run = skim_with_stub(
+        "gradle",
+        &format!("{tasks}{GRADLE_PASSED}"),
+        "",
+        &["gradle", "test"],
+    );
+
+    assert_view(
+        &run,
+        "OK warnings: 0 errors: 0\n > Task :lib:test SKIPPED\n > Task :app:testDebugUnitTest NO-SOURCE\n",
+    );
+}
+
+/// Without its heading, a printed line does not tell its project.
+#[test]
+fn a_printed_line_of_a_gradle_task_keeps_its_heading() {
+    let tasks = "> Task :a:printVersion\n1.2.3\n\n> Task :b:printVersion\n4.5.6\n\n";
+    let footer = "Deprecated Gradle features were used in this build.\n\nBUILD SUCCESSFUL";
+    let report = format!("{tasks}{GRADLE_PASSED}").replace("BUILD SUCCESSFUL", footer);
+
+    let run = skim_with_stub("gradle", &report, "", &["gradle", "printVersion"]);
+
+    assert_view(
+        &run,
+        "OK warnings: 0 errors: 0\n > Task :a:printVersion\n 1.2.3\n > Task :b:printVersion\n 4.5.6\n \
+         Deprecated Gradle features were used in this build.\n",
+    );
+}
+
+#[test]
+fn a_gradle_warning_without_a_file_counts() {
+    let warning = "warning: [options] source value 8 is obsolete\n";
+
+    let run = skim_with_stub("gradle", GRADLE_PASSED, warning, &["gradle", "build"]);
+
+    assert!(
+        text(&run.stdout).starts_with("OK warnings: 1 "),
+        "{}",
+        both(&run)
+    );
+}
+
+#[test]
 fn a_passed_maven_build_is_short() {
     let run = skim_with_stub("mvn", MAVEN_PASSED, "", &["mvn", "test"]);
 
@@ -1023,6 +1149,25 @@ fn a_failed_step_of_a_passed_pip_install_stays() {
 
     assert!(both(&run).contains("status 'error'"), "{}", both(&run));
     assert!(!both(&clean).contains("status 'done'"), "{}", both(&clean));
+}
+
+#[test]
+fn the_version_that_pip_replaces_stays() {
+    let steps = "  Attempting uninstall: demo\n    Found existing installation: demo 0.9\n    \
+                 Uninstalling demo-0.9:\n      Successfully uninstalled demo-0.9\n";
+    let stdout = PIP_PASSED.replace(
+        "Successfully installed",
+        &format!("{steps}Successfully installed"),
+    );
+
+    let run = skim_with_stub("pip", &stdout, "", &["pip", "install", "-U", "demo"]);
+
+    assert_kept(
+        &run,
+        &stdout,
+        "pip install added: 2",
+        "Successfully uninstalled demo-0.9\n",
+    );
 }
 
 #[test]

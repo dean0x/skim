@@ -572,8 +572,8 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
     } else if row.silent_when_clean {
         passed.start().is_empty() && json_view().matches(&SUCCESS)
     } else if row.raw_when_passed {
-        // The text of the tool, and no summary of it.
-        !passed.matches(&SUCCESS)
+        // The whole text of the tool, and no summary of it.
+        passed.stdout == good && passed.stderr == row.progress
     } else if !row.summary_shows {
         passed.stdout == good
     } else if passed.matches(&SUCCESS) {

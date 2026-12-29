@@ -100,8 +100,11 @@ const JAR_TITLE: &str = "# Netscape HTTP Cookie File";
 static RE_REQUEST_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"> [A-Z]+ \S+ HTTP/\d").unwrap());
 
+/// The first line of an answer. It is not tied to the start of a line: the body before
+/// it can end without a newline. Group 1 is there if the line has the end that HTTP asks
+/// for.
 static RE_STATUS_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^HTTP/[\d.]+ \d{3}").unwrap());
+    LazyLock::new(|| Regex::new(r"HTTP/[\d.]+ \d{3}\b[^\r\n]*(?:(\r\n)|\n|$)").unwrap());
 
 /// Run `skim curl [args...]`.
 pub(crate) fn run(
@@ -185,26 +188,45 @@ fn mask_stdout(stdout: &str, count: &mut usize) -> String {
     if stdout.starts_with("  % Total") || RE_REQUEST_LINE.is_match(stdout) {
         return mask_messages(stdout, count);
     }
-    let (headers, body) = stdout.split_at(header_blocks_len(stdout));
-    let mut masked = mask(&RE_HEADER, headers, count);
-    masked.push_str(body);
+    let mut masked = String::with_capacity(stdout.len());
+    let mut rest = stdout;
+    let starts_with_headers = RE_STATUS_LINE
+        .find(stdout)
+        .is_some_and(|line| line.start() == 0);
+    while let Some(start) = next_header_block(rest, starts_with_headers) {
+        let (body, block) = rest.split_at(start);
+        let (headers, after) = block.split_at(header_block_len(block));
+        masked.push_str(body);
+        masked.push_str(&mask(&RE_HEADER, headers, count));
+        rest = after;
+    }
+    masked.push_str(rest);
     masked
 }
 
-/// The length of the header blocks at the start of `text`. Each block starts
-/// with a status line and ends with an empty line.
-fn header_blocks_len(text: &str) -> usize {
+/// The start of the next header block in `rest`. curl prints the answers of more than
+/// one address one after the other.
+///
+/// A body can show an answer as an example. So if the output does not start with a
+/// status line (`any_line_end`), only a line with the end that HTTP asks for starts a
+/// block.
+fn next_header_block(rest: &str, any_line_end: bool) -> Option<usize> {
+    RE_STATUS_LINE
+        .captures_iter(rest)
+        .find(|found| any_line_end || found.get(1).is_some())
+        .and_then(|found| found.get(0))
+        .map(|line| line.start())
+}
+
+/// The length of the header block at the start of `text`: up to and with its first
+/// empty line.
+fn header_block_len(text: &str) -> usize {
     let mut len = 0;
-    let mut in_block = false;
     for line in text.split_inclusive('\n') {
-        if in_block {
-            in_block = !line.trim_end_matches(['\r', '\n']).is_empty();
-        } else if RE_STATUS_LINE.is_match(line) {
-            in_block = true;
-        } else {
+        len += line.len();
+        if line.trim_end_matches(['\r', '\n']).is_empty() {
             break;
         }
-        len += line.len();
     }
     len
 }

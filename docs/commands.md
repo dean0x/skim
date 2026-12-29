@@ -22,7 +22,7 @@ In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed
 | Databases | `psql` |
 | Logs | `skim log` reads JSON or plain text from stdin, joins repeated lines, removes debug lines and shortens stack traces. When it leaves out times, the first line says so; `--keep-timestamps` keeps them |
 
-For `docker` and `kubectl`, only `logs` (also `docker compose logs`) has a shorter view. It joins lines that are equal apart from the time, and keeps debug lines. When the view leaves out times, the first line says so. With `--timestamps` or `-t`, you get the log as it is. All other commands of these two tools print their own output.
+For `docker` and `kubectl`, only `logs` (also `docker compose logs`) has a shorter view. It joins lines that are equal apart from the time, and keeps debug lines. When the view leaves out times, the first line says so. The frames of a stack trace show without their indent. With `--timestamps` or `-t`, you get the log as it is. All other commands of these two tools print their own output.
 
 Only `gh run watch` has a shorter view among the `gh` commands. Each other `gh` command prints what `gh` prints.
 
@@ -46,12 +46,12 @@ Some views of cloud, network and database tools:
 | `dig` | Header lines of a `NOERROR` answer |
 | `psql` | The padding of an aligned table |
 
-`skim curl` shows `***` for the value of the headers `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Private-Token`, `X-Auth-Token`, `X-Vault-Token` and `X-Amz-Security-Token`, and says so on stderr. `SKIM_PASSTHROUGH=1` gives the text of curl. The dumps of `--trace` are not masked. A header with another name, a URL and a body stay as they are. `mysql`, `sqlite3` and `nslookup` have no view: skim does not change these commands.
+`skim curl` shows `***` for the value of the headers `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Private-Token`, `X-Auth-Token`, `X-Vault-Token` and `X-Amz-Security-Token`, and says so on stderr. `SKIM_PASSTHROUGH=1` gives the text of curl. The dumps of `--trace` and a text that you ask for with `-w` stay as curl prints them. A header with another name, a URL and a body stay as they are. The PATH wrapper of `curl` runs a command with `-o`, `-X`, `-F` or `-T` as you typed it, without this change. `mysql`, `sqlite3` and `nslookup` have no view: skim does not change these commands.
 
 ## Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`
 - Extracts failures, assertions, pass/fail counts while stripping noise
-- A run that passed gives its counts. A warning, a text that a test printed and the name of a skipped test stay in the view. With more than 10 lines that skim does not know, the text of the tool shows
+- A run that passed gives its counts. A warning, a text that a test printed, the name of a skipped test and a test that needed a retry in `vitest` stay in the view. With more than 10 lines that skim does not know, the text of the tool shows
 - `skim vitest`, `skim jest`, `skim playwright` and `skim cypress` run the command as you typed it, without an added reporter
 
 ## Build Output Compression
@@ -65,11 +65,13 @@ Some views of cloud, network and database tools:
 - Extracts errors and warnings with severity grouping
 - A clean run of `eslint` or `golangci-lint` 1 prints nothing, as the tool itself does. Use the exit code in scripts
 - A warning that a linter writes on stderr shows as it is, next to the view
+- `skim dprint` and `skim gofmt` print the text of the tool
 
 ## Package Manager Compression
 - `skim npm`, `skim pnpm`, `skim pip`, `skim cargo audit`
 - Extracts vulnerabilities, version conflicts, and dependency issues
-- An install that passed keeps the names of the new packages, each warning and the stderr of the tool
+- An install that passed keeps the names of the new packages, each warning and the stderr of the tool. `pip install` also keeps each version that it replaces
+- `skim pip check`, and `skim pip list` without `--outdated`, print the text of pip
 
 ## Git Output Compression (`skim git`)
 A short view never leaves out a line that skim does not know. A warning of git on stderr always shows.

@@ -22,7 +22,8 @@ use crate::runner::CommandOutput;
 
 static RE_PIP_INSTALLED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Successfully installed\s+(.+)").unwrap());
-/// The lines of `pip install`. The names of the installed packages stay.
+/// The lines of `pip install`. The names of the installed and of the replaced packages
+/// stay.
 const INSTALL_TEXT: super::InstallText = super::InstallText {
     tool: "pip",
     progress: &RE_PIP_PROGRESS,
@@ -35,7 +36,7 @@ static RE_PIP_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
         r"^\s*(?:(?:Collecting |Downloading |Using cached |Obtaining |Requirement already satisfied: |",
         r"Installing collected packages: |Building wheels for collected packages: |Created wheel for |",
         r"Stored in directory: |Successfully built |Attempting uninstall: |",
-        r"Found existing installation: |Uninstalling .+:$|Successfully uninstalled |━).*|",
+        r"Found existing installation: |Uninstalling .+:$|━).*|",
         // A step that ended with `error` has another form.
         r"(?:Preparing metadata|Installing (?:build|backend) dependencies|",
         r"Getting requirements to build |Building (?:editable |wheel )?for )[^:]*",
@@ -44,8 +45,9 @@ static RE_PIP_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-static RE_PIP_CHANGE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Successfully installed ").expect("valid regex"));
+static RE_PIP_CHANGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:Successfully installed |\s*Successfully uninstalled )").expect("valid regex")
+});
 
 static RE_PIP_END: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:Successfully installed |Requirement already satisfied: )")

@@ -285,6 +285,22 @@ fn a_log_view_keeps_each_field_of_a_json_line() {
     }
 }
 
+/// The indent of a dump (YAML, a tree) is a part of its text.
+#[test]
+fn a_log_view_keeps_the_indent_of_a_dump() {
+    let dump = "config:\n  server:\n    port: 8080\n";
+    let log = format!("{}{dump}", repeated("INFO ready", 40));
+
+    let run = skim_with_stub("docker", &log, "", &["docker", "logs", "web"]);
+
+    let view = text(&run.stdout);
+    assert!(view.len() < log.len(), "{view}");
+    assert!(
+        view.contains("\n config:\n   server:\n     port: 8080"),
+        "{view}"
+    );
+}
+
 #[test]
 fn a_log_view_keeps_debug_lines() {
     let stdout = format!("{}DEBUG: {CAUSE}\n", repeated("INFO: tick", 30));

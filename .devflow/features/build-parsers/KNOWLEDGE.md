@@ -278,15 +278,15 @@ A passed run has a short view only if its parser matched each line that the view
 | Tool | A short view needs | Stays in the view | Raw |
 |---|---|---|---|
 | `cargo build`, `check`, `clippy` (`is_quiet_success`) | JSON events `compiler-artifact`, `build-script-executed`, `build-finished` with success | counts; few other stderr lines | any compiler message, also a warning; `-v`; a typed `--message-format` |
-| `gradle` (`passed_run`) | exit 0, `BUILD SUCCESSFUL`, task and progress lines | counts; warnings (counted); other lines | a `FAILED` or error line |
+| `gradle` (`passed_run`) | exit 0, `BUILD SUCCESSFUL`, task and progress lines | counts; warnings (counted); a test task with `SKIPPED` or `NO-SOURCE` (`GRADLE_NO_TEST_RE`); other lines, with the heading of their task (`headings_of_text`) | a `FAILED` or error line |
 | `mvn` (`passed_run`) | exit 0, `[INFO] BUILD SUCCESS`, `[INFO]` progress lines | counts, time, the total of the tests; warnings (counted); other lines | an `[ERROR]` line, a failed test |
 | `make` (`passed_run`) | folder changes, compiler and archiver commands, CMake progress | counts; warnings (counted); few other lines | many other lines; an error or a `***` line that make ignored; `-n`, `-p` (`asks_for_the_text`) |
 | `cargo test` (`passed_libtest`) | stdout lines of libtest | each ignored test with its reason; the count of filtered tests; few printed lines | `--nocapture`, `--show-output` |
 | `cargo nextest run` (`passed_nextest`) | the header, `PASS` lines and a `Summary` of passed and skipped tests only, all on stderr | counts | `SLOW`, flaky, leaky; `--no-capture` |
-| vitest, jest (`vitest::passed_text`) | header, passed and not-run lines, counts, times | counts; each skipped or todo test; few other lines | a line of a failed test |
+| vitest, jest (`vitest::passed_text`) | header, passed and not-run lines, counts, times | counts; each skipped or todo test; each test with `(retry xN)` (`RE_RETRIED`); few other lines | a line of a failed test; a total above the sum of its counts (`lacks_a_result`) |
 | `npm test`, `npm run` | one command in the script, a tool of this table, the npm header | as for the tool | a second command in the script |
 | `pytest` (`passed_lines`) | the session header, progress, passed tests, the summary line | counts; each skip line; few warnings and printed lines | an expected failure |
-| `go test` (`passed_lines` in `go.rs`) | `ok` and `?` lines; without a package argument also the text of each event | counts, coverage; each skipped test; few other lines | many other lines |
+| `go test` (`passed_lines` in `go.rs`) | `ok` and `?` lines; without a package argument also the text of each event | counts, coverage; each skipped test; a package with `[no tests to run]`; few other lines | many other lines |
 | `playwright test` (`passed_run`) | a count line of passed tests, progress of the list, line and dot reporters | counts; each skipped test of the list reporter; few printed lines | flaky, interrupted, not run |
 | `swift test` | `RE_NO_CAUSE` lines, no skipped test | counts | a skip, a compiler warning, a printed line |
 | `dotnet test` | TRX counts, `text_adds_no_cause`, no compiler warning, no line that names a skipped test | counts; few console lines | a named skip, a warning |
@@ -295,8 +295,8 @@ A passed run has a short view only if its parser matched each line that the view
 | swiftlint | a JSON report with known fields, `Done linting! Found 0 violations`, or on stdout only violation and progress lines (`warnings_text`) | few other stderr lines | a field or severity that skim does not know |
 | `biome format` (`read_write_run`) | one line, `Formatted N files in …` | both counts | each other line |
 | black (`clean_run`) | exit 0 and `N files would be left unchanged` | few other lines, also a warning | `would reformat`, an error line |
-| `npm install` | on stdout only counts, the funding note and `found 0 vulnerabilities` | counts; stderr | an install script, an audit finding |
-| `pip install`, `pnpm install`, `yarn install` (`passed_install`, `pkg/mod.rs`) | exit 0, the end line, progress lines | counts (yarn 1 prints none, so the view says only `yarn install OK`); the names of the added packages; few other lines, also a pip step that ended with `error`; stderr | a line that starts with `ERR` or `error` |
+| `npm install` | on stdout only counts, the funding note and `found 0 vulnerabilities` | counts, with the warning lines of stdout and stderr; stderr | an install script, an audit finding |
+| `pip install`, `pnpm install`, `yarn install` (`passed_install`, `pkg/mod.rs`) | exit 0, the end line, progress lines | counts (yarn 1 prints none, so the view says only `yarn install OK`); the names of the added packages, for pip also `Successfully uninstalled`; few other lines, also a pip step that ended with `error`; stderr | a line that starts with `ERR` or `error` |
 | `npm ls` (`passed_tree`) | the root line and direct dependencies without a mark | each package; few other lines | a deeper level, a mark such as `extraneous` |
 | `pip list --outdated` (`passed_outdated_table`) | the four-column head | each row; few other lines | `pip list` alone, an editable install |
 
@@ -689,12 +689,13 @@ The before-run hook leaves `python3 -m pytest`, `python -m pytest`, `python3 -m 
 The after-run hook can supply a view of their output.
 The before-run hook also leaves all `cargo fmt` commands as typed.
 
+**No rule for a command without a view.** The parsers of `cypress run` (text), `dprint`, `gofmt`, `pip check` and `pip list` without `--outdated` never prove a view, so a rewrite only adds words. If a wrapper needs the flags of such a tool, the row stays with `AFTER_RUN_ONLY` (`gofmt`, `cypress run`, `git fetch`): `skip_flags_for_tool` and `require_flags_for_tool` read the same table.
+
 **`WRAPPER_REINJECTS` allowlist** — only the `python -m` rows, which give an after-run view. Each other rule keeps its flags in `rewrite_to`, because a formatter handler adds no mode flag.
 
 **Affected rules corrected**:
 - `ls -la` → `rewrite_to: ["skim", "ls", "-la"]`
 - `ls -R` → `rewrite_to: ["skim", "ls", "-R"]`
-- `gofmt -d` → `rewrite_to: ["skim", "gofmt", "-d"]`
 - `ruff format --check` → `rewrite_to: ["skim", "ruff", "format", "--check"]`
 - `ruff format` → `rewrite_to: ["skim", "ruff", "format"]`
 

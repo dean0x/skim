@@ -263,6 +263,60 @@ fn curl_included_headers_stay_and_their_credentials_are_masked() {
     assert!(text(&run.stderr).contains("2 credential values"));
 }
 
+/// curl prints one answer after the other. A body can end without a newline.
+#[test]
+fn curl_masks_the_headers_of_each_address() {
+    let answer = |n: usize, body: &str| {
+        format!("HTTP/1.1 200 OK\r\nSet-Cookie: a=invented-{n}\r\nServer: x\r\n\r\n{body}")
+    };
+    let first = "{\"id\":1}";
+    let body = "Set-Cookie: a line of the body\n";
+    let stdout = format!(
+        "{}{}{}",
+        answer(1, first),
+        answer(2, body),
+        answer(3, first)
+    );
+    let argv = [
+        "curl",
+        "-si",
+        "http://127.0.0.1:9/x",
+        "http://127.0.0.1:9/y",
+    ];
+
+    let run = skim_with_stub("curl", &stdout, "", 0, &argv);
+
+    let mut expected = stdout.clone();
+    for n in 1..=3 {
+        expected = expected.replace(&format!("a=invented-{n}"), "***");
+    }
+    assert_eq!(text(&run.stdout), expected);
+    assert!(text(&run.stderr).contains("3 credential values"));
+
+    // Only the second address has `-i` (`--next`).
+    let stdout = format!("{first}{}", answer(1, first));
+
+    let run = skim_with_stub("curl", &stdout, "", 0, &argv);
+
+    assert_eq!(text(&run.stdout), stdout.replace("a=invented-1", "***"));
+}
+
+/// A body that shows an answer as an example is no answer.
+#[test]
+fn curl_leaves_an_example_answer_in_a_body() {
+    let stdout = "# Login\n\nHTTP/1.1 200 OK\nSet-Cookie: sid=example\n\nDone.\n";
+
+    let run = skim_with_stub(
+        "curl",
+        stdout,
+        "",
+        0,
+        &["curl", "-s", "http://127.0.0.1:9/x"],
+    );
+
+    assert_eq!(text(&run.stdout), stdout);
+}
+
 #[test]
 fn curl_masks_the_values_of_the_common_api_key_headers() {
     let names = [

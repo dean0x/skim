@@ -206,10 +206,8 @@ pub(super) fn passed_install(
         return None;
     }
     let (added, removed) = counts(&output.stdout);
-    let warnings = kept
-        .iter()
-        .filter(|line| line.to_ascii_lowercase().contains("warn"))
-        .count();
+    let shown = kept.iter().map(String::as_str);
+    let warnings = warning_lines(shown.chain(output.stderr.lines()));
     let operation = PkgOperation::Install {
         added,
         removed,
@@ -218,6 +216,13 @@ pub(super) fn passed_install(
     };
     let result = PkgResult::new(text.tool.to_string(), operation, true, kept);
     Some(result.complete_if(true))
+}
+
+/// The number of lines with a warning.
+fn warning_lines<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
+    lines
+        .filter(|line| line.to_ascii_lowercase().contains("warn"))
+        .count()
 }
 
 /// Whether `stdout` is the JSON that npm prints when the command itself failed:

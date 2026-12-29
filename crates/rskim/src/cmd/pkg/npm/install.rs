@@ -10,6 +10,7 @@ use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::output::kept_lines::{Line, lines_of_view};
 use crate::runner::CommandOutput;
 
+use super::super::warning_lines;
 use super::combine_output;
 
 // ============================================================================
@@ -71,8 +72,15 @@ fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
             }
         });
         let result = match other {
-            Some(lines) => PkgResult::new(result.tool, result.operation, result.success, lines)
-                .complete_if(true),
+            Some(lines) => {
+                let shown = lines.iter().map(String::as_str);
+                let more = warning_lines(shown.chain(output.stderr.lines()));
+                let mut operation = result.operation;
+                if let PkgOperation::Install { warnings, .. } = &mut operation {
+                    *warnings += more;
+                }
+                PkgResult::new(result.tool, operation, result.success, lines).complete_if(true)
+            }
             None => result,
         };
         return ParseResult::Degraded(

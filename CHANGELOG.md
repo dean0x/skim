@@ -15,9 +15,13 @@ This is true for `skim <command>` and for the views in auto mode of Claude Code.
 
 **Read this before you upgrade:**
 
-- **Some output gets longer.** Correct wins over short. Examples: `docker ps`, `kubectl get`, `gh pr list`, `terraform plan`, `git commit`, `git fetch` and `git push`.
+- **Some output gets longer.** Correct wins over short. You see it most in three commands:
+  - `terraform plan` shows the whole plan, without the progress lines.
+  - `gh pr list` and all other `gh` commands except `gh run watch` print what `gh` prints.
+  - `docker ps` and `kubectl get` print the table of the tool.
 - **`cargo build`, `cargo check` and `cargo clippy` with compiler warnings show the whole text of cargo.** A clean build still gives one line.
 - **`mysql`, `sqlite3` and `nslookup` have no view now.** Skim does not change these commands.
+- **The hook leaves more commands as you typed them.** `cypress run`, `dprint check`, `gofmt`, `pip check`, and `pip list` without `--outdated` have no shorter form.
 
 ### Changed
 
@@ -35,8 +39,13 @@ This is true for `skim <command>` and for the views in auto mode of Claude Code.
 - Views of tests, builds, linters and installs keep each line that skim does not know. With more than 10 such lines, the text of the tool shows.
 - `mvn` keeps the test count and the time. `pip install` and `pnpm install` keep the names and versions of the new packages. These views are a little longer.
 - `make`, `gradle` and `mvn` keep their warnings. `yarn install` no longer shows a wrong count.
-- Views of test runs name each skipped test. A flaky test in `playwright` shows the text of the tool.
+- Views of test runs name each skipped test that the tool names. A flaky test in `playwright` shows the text of the tool.
+- `vitest` names each test that passed only after a retry. A `vitest` or `jest` report with a total above its counts prints as it is.
+- `go test -v` shows a package with no test to run.
+- `gradle` names each test task that ran no test, and keeps the task name above a printed text.
+- `pip install` shows each version that it replaces. The first line of an install also counts the warnings on stderr.
 - Log views keep all JSON fields, the first stack frames and the newest line. They say when they leave out times.
+  They also keep the indent of a line without a level.
   A log of more than 100,000 lines prints as it is. `skim log` keeps a debug record that has a stack trace.
 - `git status` shows an open rebase, merge or other operation, conflicts, a detached HEAD, the stash, a sparse checkout and submodule changes.
 - `git log` counts hidden notes and merge parents, and keeps ref names and warnings.
@@ -44,7 +53,7 @@ This is true for `skim <command>` and for the views in auto mode of Claude Code.
 - `tree` gives an exact count of hidden names, and the way to see them.
 - `terraform plan` and `terraform apply` keep each line except progress lines and the legend.
 - `aws` and `curl` keep each body. A JSON body loses only whitespace. `wget` keeps the body and the log, except dot progress lines.
-- `skim curl` shows `***` for the values of credential headers.
+- `skim curl` shows `***` for the values of credential headers, also with more than one address.
 - `psql` views keep each value. `dig` has a view only for a `NOERROR` answer.
 - `skim init --uninstall --project` removes the skim guide of each agent from the project, also when your home folder has no folder for that agent.
 - `skim init --agent codex --project` tells you when `AGENTS.override.md` hides the guide.

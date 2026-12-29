@@ -12,6 +12,7 @@
 //! (`--stacktrace`, `--info`, `--debug`, `--full-stacktrace`), falls through
 //! to passthrough to avoid suppressing developer-requested detail.
 
+use std::collections::HashSet;
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
@@ -92,15 +93,44 @@ static GRADLE_PROGRESS_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-/// The view of a run that passed: the result, and each line that is no progress, up
-/// to the bound of [`lines_of_view`]. A line of a failure gives `None`.
+/// A test task that ran no test.
+static GRADLE_NO_TEST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^> Task :(?:\S+:)?(?:test|\w*Tests?) (?:SKIPPED|NO-SOURCE)$").expect("valid regex")
+});
+
+/// The start of the note about the next Gradle version. No task prints it.
+const GRADLE_VERSION_NOTE: &str = "Deprecated Gradle features were used";
+
+/// The lines that are a heading (`> Task :a:run`, `> Configure project :a`)
+/// above a printed text. Without its heading, the text does not tell its project.
+fn headings_of_text(text: &str) -> HashSet<&str> {
+    let mut found = HashSet::new();
+    let mut heading = None;
+    for line in text.lines().map(str::trim_end) {
+        if line.starts_with("> Task ") || line.starts_with("> Configure project ") {
+            heading = Some(line);
+        } else if line.starts_with("BUILD ") || line.starts_with(GRADLE_VERSION_NOTE) {
+            heading = None;
+        } else if !line.is_empty() && !GRADLE_PROGRESS_RE.is_match(line) {
+            found.extend(heading.take());
+        }
+    }
+    found
+}
+
+/// The view of a run that passed: the result, each test task that ran no test, and each
+/// line that is no progress with its heading, up to the bound of [`lines_of_view`]. A line
+/// of a failure gives `None`.
 fn passed_run(text: &str) -> Option<BuildResult> {
     let mut duration = None;
     let mut passed = false;
+    let headings = headings_of_text(text);
     let other = lines_of_view(text.lines(), |line| {
         if let Some(time) = line.strip_prefix("BUILD SUCCESSFUL in ") {
             passed = true;
             duration = parse_gradle_duration(time);
+        } else if GRADLE_NO_TEST_RE.is_match(line) || headings.contains(line) {
+            return Line::Shown(line.to_string());
         } else if !GRADLE_PROGRESS_RE.is_match(line) {
             return Line::Unknown;
         }
@@ -114,7 +144,13 @@ fn passed_run(text: &str) -> Option<BuildResult> {
     }
     let warnings = other
         .iter()
-        .filter(|line| line.starts_with("w: ") || line.contains(": warning: "))
+        .filter(|line| {
+            // javac names no file for a warning about its options.
+            ["w: ", "warning: "]
+                .iter()
+                .any(|sign| line.starts_with(sign))
+                || line.contains(": warning: ")
+        })
         .count();
     let result = BuildResult::new(true, warnings, 0, duration, vec![]);
     let result = result.with_warnings(WarningChannel::Detail(other));

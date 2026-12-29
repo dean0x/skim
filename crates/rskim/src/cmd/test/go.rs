@@ -272,6 +272,10 @@ static RE_PASSED_LINE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
+/// A package where no test fits the filter of the run. Go gives exit code 0 for it.
+static RE_NO_TEST_TO_RUN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ok  \t.*\[no tests to run\]$").expect("valid regex"));
+
 /// A skipped test of verbose text. Its reason is a line of its own, with no known form.
 static RE_SKIPPED_TEST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*--- SKIP: (\S+) \([\d.]+s\)$").expect("valid regex"));
@@ -291,7 +295,11 @@ fn passed_lines(text: &str, shown_coverage: &str) -> Option<Vec<String>> {
     lines_of_view(text.lines(), |line| {
         if let Some(skipped) = RE_SKIPPED_TEST.captures(line) {
             Line::Shown(format!(" SKIP: {}", &skipped[1]))
-        } else if RE_PASSED_LINE.is_match(line) || shows_the_coverage(shown_coverage, line) {
+        } else if shows_the_coverage(shown_coverage, line) {
+            Line::Known
+        } else if RE_NO_TEST_TO_RUN.is_match(line) {
+            Line::Shown(line.to_string())
+        } else if RE_PASSED_LINE.is_match(line) {
             Line::Known
         } else {
             Line::Unknown

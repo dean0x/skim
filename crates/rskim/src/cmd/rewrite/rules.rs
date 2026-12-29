@@ -150,7 +150,8 @@ const TEST_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["cypress", "run"],
         rewrite_to: &["skim", "cypress"],
-        skip_if_flag_prefix: &["--reporter"],
+        // The text of cypress has no short view. The row holds the flag of the wrapper.
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--reporter"],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -398,6 +399,7 @@ const GIT_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
+    // `git fetch` has no short view. The row holds the flags of the wrapper.
     RewriteRule {
         prefix: &["git", "fetch"],
         rewrite_to: &["skim", "git", "fetch"],
@@ -410,7 +412,7 @@ const GIT_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// LINT rules (30)
+// LINT rules (27)
 // ============================================================================
 
 const LINT_RULES: &[RewriteRule] = &[
@@ -601,33 +603,12 @@ const LINT_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
-    // gofmt (longest prefix first)
-    RewriteRule {
-        prefix: &["gofmt", "-l"],
-        rewrite_to: &["skim", "gofmt", "-l"],
-        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-w", "--w"],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // Fix A (fix/rewrite-hook-falseneg): `-d` included in `rewrite_to`.
-    // gofmt.rs:prepare_args injects `-l` only when no mode flag is present;
-    // without `-d` in the args the wrapper would inject `-l` instead, silently
-    // switching from diff output to file-list output.
-    RewriteRule {
-        prefix: &["gofmt", "-d"],
-        rewrite_to: &["skim", "gofmt", "-d"],
-        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-w", "--w"],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
+    // gofmt has no short view. The row holds the flags of the wrapper: without `-l` or `-d`
+    // gofmt prints code, and with `-w` it changes files.
     RewriteRule {
         prefix: &["gofmt"],
         rewrite_to: &["skim", "gofmt"],
-        skip_if_flag_prefix: &["-w", BEFORE_RUN_ONLY_FLAGS, "--w"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "-w", "--w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -760,15 +741,6 @@ const LINT_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
-    RewriteRule {
-        prefix: &["dprint", "check"],
-        rewrite_to: &["skim", "dprint", "check"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
     // oxlint
     RewriteRule {
         prefix: &["npx", "oxlint"],
@@ -876,7 +848,7 @@ const LINT_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// PKG rules (14)
+// PKG rules (13)
 // ============================================================================
 
 const PKG_RULES: &[RewriteRule] = &[
@@ -965,17 +937,9 @@ const PKG_RULES: &[RewriteRule] = &[
         require_flag: &[],
     },
     RewriteRule {
-        prefix: &["pip", "check"],
-        rewrite_to: &["skim", "pip", "check"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["pip", "list"],
-        rewrite_to: &["skim", "pip", "list"],
+        // Plain `pip list` has no short view.
+        prefix: &["pip", "list", "--outdated"],
+        rewrite_to: &["skim", "pip", "list", "--outdated"],
         skip_if_flag_prefix: &["--format"],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -983,8 +947,8 @@ const PKG_RULES: &[RewriteRule] = &[
         require_flag: &[],
     },
     RewriteRule {
-        prefix: &["pip3", "list"],
-        rewrite_to: &["skim", "pip", "list"],
+        prefix: &["pip3", "list", "--outdated"],
+        rewrite_to: &["skim", "pip", "list", "--outdated"],
         skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--format"],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -1553,7 +1517,7 @@ mod tests {
     }
 
     /// Expected number of rows across all category arrays.
-    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 30 + 14 + 10 + 1 + 11;
+    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 27 + 13 + 10 + 1 + 11;
 
     #[test]
     fn test_rule_count_matches_expected() {
@@ -1575,15 +1539,14 @@ mod tests {
     const COMMANDS_WITHOUT_PATH_CHECK: &[&str] = &[
         "./gradlew", "./mvnw", "aws", "biome", "biome check", "biome format", "biome lint",
         "black --check", "cargo audit", "cargo build", "cargo check", "cargo clippy",
-        "cargo nextest run", "cargo test", "curl", "cypress run", "df", "dig",
-        "docker compose logs", "docker logs", "dotnet test", "dprint check", "du", "env", "eslint",
+        "cargo nextest run", "cargo test", "curl", "df", "dig",
+        "docker compose logs", "docker logs", "dotnet test", "du", "env", "eslint",
         "gh run watch",
-        "git log", "git show", "git status", "go test", "gofmt", "gofmt -d", "gofmt -l",
-        "golangci-lint run", "gradle", "gradlew", "jest",
+        "git log", "git show", "git status", "go test", "golangci-lint run", "gradle", "gradlew", "jest",
         "kubectl logs", "make", "mvn", "mvnw", "mypy", "npm audit", "npm list",
         "npm ls", "npm outdated", "npm run", "npm run-script", "npm t", "npm test", "npx biome",
         "npx biome check", "npx biome format", "npx biome lint", "npx eslint", "npx oxlint",
-        "npx prettier --check", "npx tsc", "oxlint", "pip check", "pip list",
+        "npx prettier --check", "npx tsc", "oxlint", "pip list --outdated",
         "playwright test", "pnpm audit", "pnpm outdated", "prettier --check", "printenv", "ps",
         "psql", "pytest", "rubocop", "ruff check", "ruff format --check", "rustfmt --check",
         "swift test", "swiftlint", "terraform plan", "tree", "tsc", "vitest",

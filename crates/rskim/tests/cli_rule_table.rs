@@ -1083,17 +1083,30 @@ fn hook_changes_a_formatter_only_with_a_typed_check_mode() {
     assert_hook_choice(
         &commands,
         &[
-            "gofmt -l .",
-            "gofmt -s -l .",
-            "gofmt -d a.go",
             "rustfmt --check a.rs",
             "prettier --check a.js",
             "black --check a.py",
             "ruff format --check a.py",
             "biome format a.js",
-            "dprint check",
         ],
     );
+}
+
+/// Skim gives the text of these tools as it is, so a change would only add words.
+#[test]
+fn hook_leaves_a_command_that_has_no_short_view() {
+    let commands = [
+        "gofmt -l .",
+        "gofmt -s -l .",
+        "gofmt -d a.go",
+        "dprint check",
+        "cypress run",
+        "pip check",
+        "pip list",
+        "pip list --user",
+    ]
+    .map(str::to_string);
+    assert_hook_choice(&commands, &["pip list --outdated"]);
 }
 
 #[test]

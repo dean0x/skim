@@ -628,7 +628,6 @@ pub const REWRITE_RULE_TABLE_PROGRAMS: &[&str] = &[
     "dig",
     "docker",
     "dotnet",
-    "dprint",
     "du",
     "env",
     "eslint",

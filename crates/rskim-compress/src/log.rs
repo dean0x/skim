@@ -986,8 +986,11 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         if let Some((level, message)) = classify_log_line(without_ts) {
             all_entries.push((Some(level), message));
             found_structured = true;
-        } else {
+        } else if without_ts.len() < trimmed.len() {
             all_entries.push((None, without_ts.to_string()));
+        } else {
+            // The indent of a dump, for example YAML, is a part of its text.
+            all_entries.push((None, line.trim_end().to_string()));
         }
     }
 
