@@ -57,33 +57,12 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         }
     }
     FileScan {
-        path: path.into(),
-        prior,
         lines: (defs.len() + rest.len()) as u32,
-        word_lines: Vec::new(),
-        exact: None,
-        protected_defs: Vec::new(),
-        counted_view: false,
-        uncounted_defs: Vec::new(),
-        ignored_only: Vec::new(),
-        name_hit: false,
-        unlabelled: None,
-        markdown_sections_not_shown: false,
         roles,
         assigned_calls: rest.iter().filter(|r| r.call_def.is_some()).count() as u32,
-        call_shape_counts: Default::default(),
-        links: Default::default(),
-        best_declaration: None,
-        best_name: None,
-        added_place: None,
-        unmatched_name_line: None,
-        rank_name_words: 0,
         defs,
-        def_declarations: 0,
-        macro_blocks_not_read: 0,
-        def_body: None,
         records: rest,
-        context: Vec::new(),
+        ..FileScan::fixture(path, prior)
     }
 }
 

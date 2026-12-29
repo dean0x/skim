@@ -429,6 +429,40 @@ pub(super) struct FileScan {
 }
 
 impl FileScan {
+    /// A file with no line and no count. A test sets the fields that it needs.
+    #[cfg(test)]
+    pub(super) fn fixture(path: impl Into<PathBuf>, prior: FilePrior) -> Self {
+        Self {
+            path: path.into(),
+            prior,
+            lines: 0,
+            word_lines: Vec::new(),
+            exact: None,
+            protected_defs: Vec::new(),
+            counted_view: false,
+            uncounted_defs: Vec::new(),
+            ignored_only: Vec::new(),
+            name_hit: false,
+            unlabelled: None,
+            markdown_sections_not_shown: false,
+            roles: RoleCounts::default(),
+            assigned_calls: 0,
+            call_shape_counts: Default::default(),
+            links: NameLinks::default(),
+            best_declaration: None,
+            best_name: None,
+            added_place: None,
+            unmatched_name_line: None,
+            rank_name_words: 0,
+            defs: Vec::new(),
+            def_declarations: 0,
+            macro_blocks_not_read: 0,
+            def_body: None,
+            records: Vec::new(),
+            context: Vec::new(),
+        }
+    }
+
     /// A cut that removes the only definition must also remove its assignments,
     /// including the exact count of call lines beyond the stored-line quota.
     fn clear_call_assignments(&mut self) {
