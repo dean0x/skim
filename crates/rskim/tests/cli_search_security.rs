@@ -600,19 +600,23 @@ fn a_word_definition_pointer_quotes_the_path_and_escapes_the_name() {
     let repo = SearchRepo::new();
     let path = "src/bad\n\u{202e}.js";
     let name = "AlphaBeta_\u{202e}\u{7f}";
-    repo.write(path, format!("// alpha beta\nfunction {name}() {{}}\n"));
+    // Two lines hold all three words, so only the pointer shows the name.
+    repo.write(
+        path,
+        format!("{0}{0}function {name}() {{}}\n", "// alpha beta gamma\n"),
+    );
     repo.track_all();
 
-    let run = repo.search(&["alpha beta"]);
+    let run = repo.search(&["alpha beta gamma"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.lines()
-            .contains(&r#"def "src/bad\n\342\200\256.js":2-2: AlphaBeta_\u{202e}\x7F"#),
+            .contains(&r#"def "src/bad\n\342\200\256.js":3-3: AlphaBeta_\u{202e}\x7F, doc: gamma"#),
         "{}",
         run.stdout
     );
     assert!(!run.stdout.contains(['\u{202e}', '\u{7f}']));
-    let value = json_of(&repo.search(&["alpha beta", "--json"]));
+    let value = json_of(&repo.search(&["alpha beta gamma", "--json"]));
     assert_eq!(value["files"][0]["path"], path);
     assert_eq!(value["files"][0]["definition"]["name"], name);
 }
@@ -645,7 +649,7 @@ fn markdown_search_omits_section_names_for_shared_heading_rows() {
         word.stdout
             .contains("def main.rs:1-1:\nfn needle_guide() {}")
     );
-    assert_eq!(word.stderr, expected);
+    assert_eq!(word.stderr, "", "no Markdown line prints");
     for query in ["needle", "needle guide"] {
         let run = repo.search(&[query, "--json"]);
         assert_eq!(run.code, 0, "{}", run.stderr);
@@ -659,7 +663,7 @@ fn markdown_search_escapes_controls_in_section_prefixes_and_source() {
     let repo = SearchRepo::new();
     repo.write(
         "guide.md",
-        "Alpha\x1b\u{202e}\rBeta needle\n-----\n\nneedle below it: ALPHA BETA\n",
+        "Alpha\x1b\u{202e}\rBeta needle\n-----\n\nneedle below it: ALPHA BETA GAMMA\n\nALPHA BETA GAMMA\n",
     );
     repo.track_all();
 
@@ -668,17 +672,17 @@ fn markdown_search_escapes_controls_in_section_prefixes_and_source() {
     assert!(!run.stdout.contains(['\x1b', '\u{202e}', '\r']));
     for line in [
         r"guide.md:1: Alpha\x1B\u{202e}\x0DBeta needle",
-        r"guide.md:4: [Alpha\x1B\u{202e}\x0DBeta needle] needle below it: ALPHA BETA",
+        r"guide.md:4: [Alpha\x1B\u{202e}\x0DBeta needle] needle below it: ALPHA BETA GAMMA",
     ] {
         assert!(run.lines().contains(&line), "{}", run.stdout);
     }
 
-    let word = repo.search(&["ALPHA BETA"]);
+    let word = repo.search(&["ALPHA BETA GAMMA"]);
     assert_eq!(word.code, 0, "{}", word.stderr);
     assert!(!word.stdout.contains(['\x1b', '\u{202e}', '\r']));
     assert!(
         word.lines()
-            .contains(&r"def guide.md:1-4: Alpha\x1B\u{202e}\x0DBeta needle"),
+            .contains(&r"def guide.md:1-6: Alpha\x1B\u{202e}\x0DBeta needle"),
         "{}",
         word.stdout
     );
@@ -817,12 +821,15 @@ fn a_markdown_file_above_the_heading_cap_does_not_block_a_unique_code_body() {
     repo.write("main.rs", "fn work() {\n    ready();\n}\n");
     repo.track_all();
 
-    let run = bounded_search(&repo, &["work", "--def"]);
-    assert_eq!(run.code, 0, "{}", run.stderr);
+    let lines = bounded_search(&repo, &["work", "--all"]);
+    assert_eq!(lines.code, 0, "{}", lines.stderr);
     assert_eq!(
-        run.stderr,
+        lines.stderr,
         "skim search: 1 Markdown file has too many headings or headings that share a line; its sections are not shown\n"
     );
+    let run = bounded_search(&repo, &["work", "--def"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stderr, "", "no Markdown line prints");
     assert!(
         run.stdout
             .contains("def main.rs:1-3:\nfn work() {\n    ready();\n}\n")
@@ -833,7 +840,10 @@ fn a_markdown_file_above_the_heading_cap_does_not_block_a_unique_code_body() {
 fn markdown_search_names_sections_only_in_markdown_files() {
     let repo = SearchRepo::new();
     for file in [".env", "data.yaml", "data.toml", "data.json", "guide.md"] {
-        repo.write(file, "# Alpha beta\n\nneedle = 1\n\nALPHA BETA\n");
+        repo.write(
+            file,
+            "# Alpha beta\n\nneedle = 1\n\nALPHA BETA GAMMA\nALPHA BETA GAMMA\n",
+        );
     }
     repo.track_all();
 
@@ -852,14 +862,14 @@ fn markdown_search_names_sections_only_in_markdown_files() {
         }
     }
 
-    let word = repo.search(&["ALPHA BETA"]);
+    let word = repo.search(&["ALPHA BETA GAMMA"]);
     assert_eq!(word.code, 0, "{}", word.stderr);
     let pointers: Vec<_> = word
         .lines()
         .into_iter()
         .filter(|line| line.starts_with("def "))
         .collect();
-    assert_eq!(pointers, ["def guide.md:1-5: Alpha beta"]);
+    assert_eq!(pointers, ["def guide.md:1-6: Alpha beta"]);
 }
 
 #[test]
