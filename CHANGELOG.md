@@ -39,6 +39,7 @@ This is true for `skim <command>` and for the views in auto mode of Claude Code.
 - Views of tests, builds, linters and installs keep each line that skim does not know. With more than 10 such lines, the text of the tool shows.
 - `mvn` keeps the test count and the time. `pip install` and `pnpm install` keep the names and versions of the new packages. These views are a little longer.
 - `make`, `gradle` and `mvn` keep their warnings. `yarn install` no longer shows a wrong count.
+- `skim yarn audit --json` names each finding with its version and path. If the report holds more than the view can show, it prints as it is.
 - Views of test runs name each skipped test that the tool names. A flaky test in `playwright` shows the text of the tool.
 - `vitest` names each test that passed only after a retry. A `vitest` or `jest` report with a total above its counts prints as it is.
 - `go test -v` shows a package with no test to run.

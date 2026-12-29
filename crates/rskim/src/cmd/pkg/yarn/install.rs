@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::cmd::execution::knows_fields;
 use crate::output::ParseResult;
 use crate::output::canonical::{PkgOperation, PkgResult};
 use crate::runner::CommandOutput;
@@ -21,6 +22,12 @@ const INSTALL_TEXT: super::super::InstallText = super::super::InstallText {
     end: &RE_YARN_DONE,
 };
 
+/// The events of `yarn install --json`, as [`text_of_events`] gives them.
+const INSTALL_EVENTS: super::super::InstallText = super::super::InstallText {
+    end: &RE_YARN_SUCCESS,
+    ..INSTALL_TEXT
+};
+
 static RE_YARN_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(?:yarn install v\S+|\[\d/\d\] .*\.\.\.|",
@@ -37,8 +44,8 @@ static RE_YARN_SAVED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"success Saved lockfile").expect("valid regex"));
 static RE_YARN_WARNING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^warning\s+(.+)").expect("valid regex"));
-static RE_YARN_INFO_RESOLVED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^info\s+Resolved\s+(\d+)\s+packages?").expect("valid regex"));
+static RE_YARN_SUCCESS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^success ").expect("valid regex"));
 static RE_YARN_DONE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Done in \d+").expect("valid regex"));
 
@@ -71,13 +78,22 @@ pub(super) fn run_install(
 
 fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
     // Tier 1: NDJSON (yarn --json per-line)
-    if let Some(result) = try_parse_ndjson(&output.stdout) {
-        return ParseResult::Full(result);
+    if output.stdout.trim_start().starts_with('{') {
+        return match text_of_events(&output.stdout).and_then(|stdout| {
+            let events = CommandOutput {
+                stdout,
+                stderr: output.stderr.clone(),
+                ..*output
+            };
+            passed_view(&INSTALL_EVENTS, &events)
+        }) {
+            Some(result) => ParseResult::Full(result),
+            None => ParseResult::Passthrough(output.stdout.clone()),
+        };
     }
 
-    // yarn 1 prints no count of the packages, so the first line gives none.
-    if let Some(result) = super::super::passed_install(&INSTALL_TEXT, output, |_| (0, 0)) {
-        return ParseResult::Full(result.with_summary("yarn install OK"));
+    if let Some(result) = passed_view(&INSTALL_TEXT, output) {
+        return ParseResult::Full(result);
     }
 
     // Tier 2: Regex on text
@@ -93,70 +109,43 @@ fn parse_install(output: &CommandOutput) -> ParseResult<PkgResult> {
     ParseResult::Passthrough(combined.into_owned())
 }
 
-/// Parse yarn NDJSON output (one JSON object per line).
-/// yarn v1 `--json` produces lines like: `{"type":"step","data":{"message":"Resolving packages","current":1,"total":4}}`
-fn try_parse_ndjson(stdout: &str) -> Option<PkgResult> {
-    let mut any_json = false;
-    let mut saved_lockfile = false;
-    let mut warnings = 0usize;
-    let mut added = 0usize;
+/// yarn 1 prints no count of the packages, so the first line gives none.
+fn passed_view(text: &super::super::InstallText, output: &CommandOutput) -> Option<PkgResult> {
+    super::super::passed_install(text, output, |_| (0, 0))
+        .map(|result| result.with_summary("yarn install OK"))
+}
 
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+/// The events of `yarn install --json` as the lines that yarn prints without `--json`.
+///
+/// Each line is one event: `{"type":"step","data":{"message":"Resolving packages",
+/// "current":1,"total":4}}` or `{"type":"success","data":"Saved lockfile."}`. `None` for
+/// an event or a field that skim does not know, for example an error, and for a run
+/// that does not end with a success.
+fn text_of_events(stdout: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut ended = false;
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let event: serde_json::Value = serde_json::from_str(line).ok()?;
+        if !knows_fields(&event, &["type", "data"]) {
+            return None;
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            continue;
-        };
-        any_json = true;
-
-        let type_str = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        match type_str {
-            "success" => {
-                if v.get("data")
-                    .and_then(|d| d.as_str())
-                    .map(|s| s.contains("Saved lockfile"))
-                    .unwrap_or(false)
-                {
-                    saved_lockfile = true;
-                }
-                // Parse package count from success messages like "Saved 42 new packages."
-                if let Some(data) = v.get("data").and_then(|d| d.as_str())
-                    && let Some(caps) = LazyLock::force(&RE_YARN_INFO_RESOLVED).captures(data)
-                {
-                    added = caps[1].parse().unwrap_or(0);
-                }
+        let kind = event.get("type")?.as_str()?;
+        let data = event.get("data")?;
+        match kind {
+            "step" if knows_fields(data, &["message", "current", "total"]) => {
+                let number = |field| data.get(field).and_then(serde_json::Value::as_u64);
+                let message = data.get("message")?.as_str()?;
+                let (current, total) = (number("current")?, number("total")?);
+                text.push_str(&format!("[{current}/{total}] {message}...\n"));
             }
-            "warning" => {
-                warnings += 1;
+            "info" | "success" | "warning" => {
+                text.push_str(&format!("{kind} {}\n", data.as_str()?));
             }
-            "info" => {
-                if let Some(data) = v.get("data").and_then(|d| d.as_str())
-                    && let Some(caps) = LazyLock::force(&RE_YARN_INFO_RESOLVED).captures(data)
-                {
-                    added = caps[1].parse().unwrap_or(added);
-                }
-            }
-            _ => {}
+            _ => return None,
         }
+        ended = kind == "success";
     }
-
-    if !any_json {
-        return None;
-    }
-
-    Some(PkgResult::new(
-        "yarn".to_string(),
-        PkgOperation::Install {
-            added,
-            removed: 0,
-            changed: 0,
-            warnings,
-        },
-        saved_lockfile || warnings == 0,
-        vec![],
-    ))
+    ended.then_some(text)
 }
 
 fn try_parse_regex(text: &str) -> Option<PkgResult> {
@@ -188,6 +177,7 @@ fn try_parse_regex(text: &str) -> Option<PkgResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::canonical::ReportsFailure;
 
     const YARN_INSTALL_NDJSON: &str = r#"{"type":"step","data":{"message":"Resolving packages","current":1,"total":4}}
 {"type":"step","data":{"message":"Fetching packages","current":2,"total":4}}
@@ -199,13 +189,48 @@ mod tests {
 
     const YARN_INSTALL_TEXT: &str = "yarn install v1.22.19\n[1/4] Resolving packages...\n[2/4] Fetching packages...\n[3/4] Linking dependencies...\n[4/4] Building fresh packages...\nsuccess Saved lockfile.\nDone in 3.45s.\n";
 
+    fn passed(stdout: &str) -> CommandOutput {
+        CommandOutput {
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            duration: std::time::Duration::ZERO,
+        }
+    }
+
     #[test]
     fn test_yarn_install_tier1_ndjson() {
-        let result = try_parse_ndjson(YARN_INSTALL_NDJSON);
-        assert!(result.is_some(), "Expected NDJSON parse to succeed");
-        let r = result.unwrap();
-        let s = format!("{r}");
-        assert!(s.contains("yarn install"), "Display: {s}");
+        let ParseResult::Full(result) = parse_install(&passed(YARN_INSTALL_NDJSON)) else {
+            panic!("expected Full");
+        };
+        assert!(result.is_complete());
+        assert_eq!(
+            result.to_string(),
+            "yarn install OK\n info Resolved 42 packages\n \
+             warning unmet peer dependency react@>=16\n success Saved lockfile\n \
+             success Saved 42 new packages."
+        );
+    }
+
+    #[test]
+    fn events_without_a_proof_stay_as_they_are() {
+        let step =
+            r#"{"type":"step","data":{"message":"Resolving packages","current":1,"total":4}}"#;
+        let saved = r#"{"type":"success","data":"Saved lockfile."}"#;
+        for events in [
+            // The run did not end.
+            step.to_string(),
+            format!("{saved}\n{step}"),
+            format!("{}\n{saved}", r#"{"type":"error","data":"Done in 1s"}"#),
+            format!("{}\n{saved}", r#"{"type":"tree","data":{"trees":[]}}"#),
+            format!("{}\n{saved}", r#"{"type":"info","data":"a","cause":"b"}"#),
+            format!("{saved}\nno event"),
+        ] {
+            let ParseResult::Passthrough(text) = parse_install(&passed(&events)) else {
+                panic!("expected Passthrough: {events}");
+            };
+            assert_eq!(text, events);
+        }
     }
 
     #[test]

@@ -289,7 +289,7 @@ A passed run has a short view only if its parser matched each line that the view
 | `go test` (`passed_lines` in `go.rs`) | `ok` and `?` lines; without a package argument also the text of each event | counts, coverage; each skipped test; a package with `[no tests to run]`; few other lines | many other lines |
 | `playwright test` (`passed_run`) | a count line of passed tests, progress of the list, line and dot reporters | counts; each skipped test of the list reporter; few printed lines | flaky, interrupted, not run |
 | `swift test` | `RE_NO_CAUSE` lines, no skipped test | counts | a skip, a compiler warning, a printed line |
-| `dotnet test` | TRX counts, `text_adds_no_cause`, no compiler warning, no line that names a skipped test | counts; few console lines | a named skip, a warning |
+| `dotnet test` | TRX counts, `text_adds_no_cause`, no compiler warning, no line that names a skipped test. Without a TRX name in the text (piped text): one console summary for each project whose numbers add up (`console_proves_a_pass`) | counts; few console lines | a named skip, a warning, a TRX file that skim cannot read |
 | eslint | JSON or text whose totals equal the findings | each rule group; few other lines | a failed run with an unknown line |
 | mypy, rubocop (`clean_text`), oxlint, biome check (`clean_text`) | the line that says no finding, for text without an exit code too | few other lines | a finding line that the parser does not group |
 | swiftlint | a JSON report with known fields, `Done linting! Found 0 violations`, or on stdout only violation and progress lines (`warnings_text`) | few other stderr lines | a field or severity that skim does not know |
@@ -297,6 +297,8 @@ A passed run has a short view only if its parser matched each line that the view
 | black (`clean_run`) | exit 0 and `N files would be left unchanged` | few other lines, also a warning | `would reformat`, an error line |
 | `npm install` | on stdout only counts, the funding note and `found 0 vulnerabilities` | counts, with the warning lines of stdout and stderr; stderr | an install script, an audit finding |
 | `pip install`, `pnpm install`, `yarn install` (`passed_install`, `pkg/mod.rs`) | exit 0, the end line, progress lines | counts (yarn 1 prints none, so the view says only `yarn install OK`); the names of the added packages, for pip also `Successfully uninstalled`; few other lines, also a pip step that ended with `error`; stderr | a line that starts with `ERR` or `error` |
+| `yarn install --json` (`text_of_events`) | only `step`, `info`, `success` and `warning` events, and a success at the end; then the rule of `yarn install` | as for `yarn install` | each other event or field |
+| `yarn audit --json` | `auditAdvisory` events whose fields all fit in one line (`finding_line`), and one `auditSummary` with the same counts | counts; each finding with ID, version, title, severity, URL, path and flags; the package counts | an advisory with another field: the usual yarn 1 report has an `overview`, so it stays raw |
 | `npm ls` (`passed_tree`) | the root line and direct dependencies without a mark | each package; few other lines | a deeper level, a mark such as `extraneous` |
 | `pip list --outdated` (`passed_outdated_table`) | the four-column head | each row; few other lines | `pip list` alone, an editable install |
 
