@@ -1329,10 +1329,23 @@ impl Parser {
     /// Returns `SkimError::ParseError` if parsing fails.
     /// Returns `SkimError::ComplexityLimit` at the Markdown nesting limit.
     pub fn parse(&mut self, source: &str) -> Result<tree_sitter::Tree> {
+        self.parse_from(source, None)
+    }
+
+    /// As [`Parser::parse`], and take the unchanged parts from `old_tree`, the
+    /// tree of an earlier text. The caller must first give each change between
+    /// the two texts to `old_tree` with `Tree::edit`.
+    pub(crate) fn parse_from(
+        &mut self,
+        source: &str,
+        old_tree: Option<&tree_sitter::Tree>,
+    ) -> Result<tree_sitter::Tree> {
         self.check_limits(source)?;
-        self.tree_sitter_parser.parse(source, None).ok_or_else(|| {
-            SkimError::ParseError(format!("Failed to parse {} source", self.language.name()))
-        })
+        self.tree_sitter_parser
+            .parse(source, old_tree)
+            .ok_or_else(|| {
+                SkimError::ParseError(format!("Failed to parse {} source", self.language.name()))
+            })
     }
 
     /// Parse source code into AST, stopping once `limit` has passed.

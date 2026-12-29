@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, ops::Range};
 
-use tree_sitter::{Node, Tree};
+use tree_sitter::{InputEdit, Node, Point, Tree};
 
 use crate::{AstWalkConfig, AstWalkIter, Language, Parser, Result};
 
@@ -365,6 +365,54 @@ fn is_line_end(byte: u8) -> bool {
     matches!(byte, b'\r' | b'\n')
 }
 
+/// Parse `copy` with the first tree as the old tree, so that only the changed
+/// parts cost a new parse. `None` means that the caller must parse `copy` from
+/// the start: a first tree with an error is not reused, and error recovery
+/// never sees a reused tree. `copy` must have the length and the line ends of
+/// `source`.
+fn parse_from_first(parser: &mut Parser, first: &Tree, source: &str, copy: &str) -> Option<Tree> {
+    if first.root_node().has_error() {
+        return None;
+    }
+    let mut old = first.clone();
+    edit_changed_bytes(&mut old, source.as_bytes(), copy.as_bytes());
+    let tree = parser.parse_from(copy, Some(&old)).ok()?;
+    (!tree.root_node().has_error()).then_some(tree)
+}
+
+/// Give `tree` one edit for each run of bytes that differs. No run holds a
+/// line end, so no byte, row or column of the tree moves.
+fn edit_changed_bytes(tree: &mut Tree, source: &[u8], copy: &[u8]) {
+    let mut line_start = 0;
+    for (row, line) in source.split_inclusive(|&byte| byte == b'\n').enumerate() {
+        let mut run = None;
+        // The one step past the line closes a run at the end of the source.
+        for column in 0..=line.len() {
+            let differs = column < line.len() && copy.get(line_start + column) != line.get(column);
+            if differs {
+                run.get_or_insert(column);
+            } else if let Some(start) = run.take() {
+                tree.edit(&same_length_edit(line_start, row, start..column));
+            }
+        }
+        line_start += line.len();
+    }
+}
+
+/// The edit that replaces the bytes at `columns` of one row with as many bytes.
+fn same_length_edit(line_start: usize, row: usize, columns: Range<usize>) -> InputEdit {
+    let end = line_start + columns.end;
+    let end_position = Point::new(row, columns.end);
+    InputEdit {
+        start_byte: line_start + columns.start,
+        old_end_byte: end,
+        new_end_byte: end,
+        start_position: Point::new(row, columns.start),
+        old_end_position: end_position,
+        new_end_position: end_position,
+    }
+}
+
 /// Replace the first tree only after all checks pass. A cut walk cannot
 /// prove the copy has no new ERROR or MISSING nodes.
 fn parse_copy(
@@ -387,7 +435,9 @@ fn parse_copy(
     {
         return false;
     }
-    let Ok(tree) = parser.parse(copy) else {
+    let Some(tree) =
+        parse_from_first(parser, &parsed.tree, source, copy).or_else(|| parser.parse(copy).ok())
+    else {
         return false;
     };
     let mut new_issue = false;
@@ -538,5 +588,140 @@ mod tests {
         let copy = "        \nfn kept() {}  \n";
         assert_eq!(copy.len(), source.len());
         assert_bad_copy_keeps_first_tree(source, copy);
+    }
+
+    /// What `parse_copy` blanks in a source with no text between the `!` and
+    /// the `{` of each call.
+    fn blanked(source: &str, calls: &[MacroItemCall]) -> String {
+        let mut copy = source.as_bytes().to_vec();
+        for call in calls {
+            let open = call.byte_range.start + source[call.byte_range.clone()].find('{').unwrap();
+            let close = call.byte_range.end - 1;
+            for byte in &mut copy[call.byte_range.start..=open] {
+                if !is_line_end(*byte) {
+                    *byte = b' ';
+                }
+            }
+            copy[close] = b' ';
+        }
+        String::from_utf8(copy).unwrap()
+    }
+
+    /// All that a reader can get from each node, in walk order.
+    fn shape(tree: &Tree) -> Vec<String> {
+        let mut cursor = tree.walk();
+        let mut shape = Vec::new();
+        for _ in 0..tree.root_node().descendant_count() {
+            let node = cursor.node();
+            shape.push(format!(
+                "{} {:?} {:?} {:?} {:?} {} {}",
+                node.kind_id(),
+                node.byte_range(),
+                (node.start_position(), node.end_position()),
+                cursor.field_name(),
+                (node.is_named(), node.is_extra()),
+                (node.is_error() || node.is_missing()),
+                node.child_count(),
+            ));
+            if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() && cursor.goto_parent() {}
+        }
+        shape
+    }
+
+    fn assert_reuse_matches_fresh(source: &str, calls: usize) {
+        let mut parser = Parser::new(Language::Rust).unwrap();
+        let first = parser.parse(source).unwrap();
+        assert!(!first.root_node().has_error(), "{source:?}");
+        let parsed = parse_macro_items(&mut parser, source).unwrap();
+        assert_eq!(parsed.calls.len(), calls, "{source:?}");
+        let copy = blanked(source, &parsed.calls);
+
+        let reused = parse_from_first(&mut parser, &first, source, &copy);
+        let fresh = parser.parse(&copy).unwrap();
+        assert!(reused.is_some(), "no reuse: {source:?}");
+        let reused = reused.unwrap();
+        assert_eq!(shape(&reused), shape(&fresh), "{source:?}");
+        assert_eq!(shape(&parsed.tree), shape(&fresh), "{source:?}");
+    }
+
+    #[test]
+    fn a_parse_from_the_first_tree_equals_a_fresh_parse() {
+        for (source, calls) in [
+            ("wrap! { fn a() {} }\n", 1),
+            (
+                "wrap! { fn a() {} }\nfn mid() {}\nwrap! {\n    struct B;\n}\nwrap! { const C: u8 = 1; }\n",
+                3,
+            ),
+            (
+                "outer! {\n    inner! {\n        fn a() {}\n    }\n    fn b() {}\n}\n",
+                2,
+            ),
+            (
+                "struct S;\nimpl S {\n    wrap! { fn a(&self) {} }\n}\nmod m {\n    wrap! { fn b() {} }\n}\n",
+                2,
+            ),
+            (
+                "fn x() {}\r\nwrap! {\r\n    fn a() {}\r\n}\r\nfn y() {}\r\n",
+                1,
+            ),
+            (
+                "const S: &str = \"caf\u{e9} \u{1f600}\"; caf\u{e9}::wrap! { fn a() {} } fn z() {}\n",
+                1,
+            ),
+            (
+                "const A: &str = r#\"}\"#; /* 1 /* 2 */ */\nwrap! {\n    /* 3 /* 4 */ { */\n    const B: &str = r##\"\n}\"# \"##;\n}\nconst C: &str = r\"!{\"; /* 5 /* } */ */\n",
+                1,
+            ),
+            ("wrap!{fn a(){}}", 1),
+            ("wrap!{fn a(){}}\nfn mid() {}\nwrap!{fn z(){}}", 2),
+        ] {
+            assert_reuse_matches_fresh(source, calls);
+        }
+    }
+
+    /// A subtree that the parse took from the first tree keeps its node ids.
+    #[test]
+    fn a_parse_from_the_first_tree_takes_the_unchanged_parts() {
+        let source = "fn kept() { one(); two(); }\nfn gap() {}\nwrap! { fn a() {} }\n";
+        let copy = "fn kept() { one(); two(); }\nfn gap() {}\n        fn a() {}  \n";
+        let statement = |tree: &Tree| {
+            let function = tree.root_node().child(0).unwrap();
+            let body = function.child_by_field_name("body").unwrap();
+            body.named_child(0).unwrap().id()
+        };
+        let mut parser = Parser::new(Language::Rust).unwrap();
+        let first = parser.parse(source).unwrap();
+
+        let reused = parse_from_first(&mut parser, &first, source, copy).unwrap();
+
+        assert_eq!(statement(&reused), statement(&first));
+    }
+
+    #[test]
+    fn a_first_tree_with_an_error_is_not_reused() {
+        let source = "const BROKEN: u8 = ;\nwrap! { fn a() {} }\n";
+        let copy = "const BROKEN: u8 = ;\n        fn a() {}  \n";
+        let mut parser = Parser::new(Language::Rust).unwrap();
+        let first = parser.parse(source).unwrap();
+
+        assert!(parse_from_first(&mut parser, &first, source, copy).is_none());
+        assert_eq!(
+            parse_macro_items(&mut parser, source).unwrap().calls.len(),
+            1
+        );
+    }
+
+    /// A copy that does not parse cleanly is parsed again from the start.
+    #[test]
+    fn a_reused_tree_with_an_error_is_thrown_away() {
+        let source = "fn kept() {}\nwrap! { fn a() {} }\n";
+        let copy = "fn kept() {}\nwrap! { fn a(  {} }\n";
+        let mut parser = Parser::new(Language::Rust).unwrap();
+        let first = parser.parse(source).unwrap();
+
+        assert!(parse_from_first(&mut parser, &first, source, copy).is_none());
     }
 }
