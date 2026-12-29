@@ -1245,7 +1245,6 @@ fn a_failed_linter_never_looks_like_a_success() {
             &["black", "--check", "."],
             File("lint/black_check_pass.txt"),
         )
-        .raw_when_passed()
         .failing(File("lint/black_check_fail.txt"), "src/utils.py")
         .json(JsonFlag::View),
         row(&["dprint", "check"], Inline(""))

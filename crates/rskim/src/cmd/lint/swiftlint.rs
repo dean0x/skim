@@ -150,7 +150,10 @@ const ENTRY_FIELDS: &[&str] = &[
 
 fn is_known_entry(entry: &serde_json::Value) -> bool {
     let severity = entry.get("severity").and_then(|severity| severity.as_str());
-    knows_fields(entry, ENTRY_FIELDS) && matches!(severity, Some("Warning" | "Error"))
+    let known = |severity: &str| {
+        severity.eq_ignore_ascii_case("warning") || severity.eq_ignore_ascii_case("error")
+    };
+    knows_fields(entry, ENTRY_FIELDS) && severity.is_some_and(known)
 }
 
 /// Parse SwiftLint JSON output format.
