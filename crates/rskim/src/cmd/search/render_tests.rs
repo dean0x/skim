@@ -73,6 +73,7 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         links: Default::default(),
         best_declaration: None,
         best_name: None,
+        added_place: None,
         unmatched_name_line: None,
         rank_name_words: 0,
         defs,
@@ -1704,6 +1705,7 @@ fn a_word_definition_pointer_adds_metadata_but_not_an_occurrence() {
         doc_words: Vec::new(),
         doc_limited: false,
         name_column: 7,
+        range: 0..0,
     });
     let scan = scan_of(vec![file]);
     let query = words(&["fetch", "data"]);
@@ -1749,6 +1751,7 @@ fn the_word_definition_pointer_shows_when_the_name_line_is_not_listed() {
             doc_words: Vec::new(),
             doc_limited: false,
             name_column: 7,
+            range: 0..0,
         });
         let scan = scan_of(vec![file]);
 

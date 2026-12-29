@@ -3686,3 +3686,26 @@ fn a_word_list_names_the_ignored_words_in_its_header_and_json() {
     assert_eq!(result["files_with_all_words"], 3);
     assert_eq!(result["files"][0]["words_total"], 2);
 }
+
+#[test]
+fn a_stronger_new_rival_does_not_change_a_body_that_just_fits_its_budget() {
+    let repo = SearchRepo::new();
+    // `fetch_all` has one more word than `fetch_data`, but only with its body.
+    repo.write(
+        "a.rs",
+        "fn fetch_data() { let amber = 1; }\n\n\
+         fn fetch_all() {\n    let data = 1;\n    let lock = 2;\n}\n",
+    );
+    let query = ["fetch data lock", "--def", "--tokens"];
+    let wide = repo.search(&[query[0], query[1], query[2], "5000"]);
+    let limit = budget_tokens(&wide.stdout).to_string();
+    let run = repo.search(&[query[0], query[1], query[2], &limit]);
+    assert_eq!(run.code, 0);
+    assert_eq!(
+        run.stdout,
+        "def a.rs:1-1:\nfn fetch_data() { let amber = 1; }\n\
+         3 matching lines not shown; use the same search without --def\n\
+         total: 4 lines in 1 file holds a word; 1 files searched, 0 left out\n"
+    );
+    assert_eq!(run.stdout, wide.stdout);
+}

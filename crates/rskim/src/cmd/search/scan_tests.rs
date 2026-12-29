@@ -2878,7 +2878,7 @@ fn a_name_line_that_the_combined_pattern_skips_is_kept() {
         text,
         &Labelling::Unlabelled(Unlabelled::Budget),
         LinePlan::Words(&words.matchers),
-        Some(words),
+        Some(CountedPass { words, added: None }),
         false,
         LineQuota {
             records: 10,
@@ -2891,4 +2891,97 @@ fn a_name_line_that_the_combined_pattern_skips_is_kept() {
         file.unmatched_name_line,
         Some(("fn other() {}".to_owned(), 0))
     );
+}
+
+/// The name of the added place of `path`.
+fn added_name<'a>(out: &'a ScanOutput, path: &str) -> Option<&'a str> {
+    file(out, path)
+        .added_place
+        .as_ref()
+        .map(|place| place.site.name.as_str())
+}
+
+#[test]
+fn a_counted_scan_stores_the_added_place_and_keeps_the_winners_and_lines() {
+    let tree = Tree::new();
+    let winner = "fn fetch_data() {}\n";
+    let rival = "fn fetch_all() {\n    let data = 1;\n}\n";
+    tree.write("a.rs", format!("{winner}{rival}"));
+    tree.write("b.rs", winner);
+    let out = scan(&tree, &default_query("fetch data"), Limits::default(), 0);
+    assert_eq!(added_name(&out, "a.rs"), Some("fetch_all"));
+    assert_eq!(added_name(&out, "b.rs"), None);
+    let a = file(&out, "a.rs");
+    for winner in [&a.best_declaration, &a.best_name] {
+        assert_eq!(winner.as_ref().unwrap().site.name, "fetch_data");
+    }
+    assert_eq!(a.records.iter().map(|r| r.line).collect::<Vec<_>>(), [1, 2]);
+}
+
+#[test]
+fn a_body_line_past_the_stored_line_quota_still_gives_its_words() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn fetch_all() {\n    let data = 1;\n}\n");
+    let limits = Limits {
+        max_stored_lines: 0,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &default_query("fetch data"), limits, 0);
+    assert!(file(&out, "a.rs").records.is_empty());
+    assert_eq!(added_name(&out, "a.rs"), Some("fetch_all"));
+}
+
+#[test]
+fn a_second_scan_and_its_merge_give_the_added_place_of_a_single_scan() {
+    let tree = Tree::new();
+    let text = "fn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n";
+    tree.write("single.rs", text);
+    // A line with a word in the typed case puts the file in the exact group.
+    tree.write("twice.rs", format!("{text}// the Fetch\n"));
+    let query = default_query("Fetch the Data");
+    let out = scan(&tree, &query, Limits::default(), 0);
+    assert!(file(&out, "single.rs").exact.is_none());
+    assert!(file(&out, "twice.rs").exact.is_some());
+    let single = file(&out, "single.rs").added_place.clone();
+    assert_eq!(single.as_ref().unwrap().site.name, "fetch_all");
+    assert_eq!(file(&out, "twice.rs").added_place, single);
+}
+
+#[test]
+fn a_merged_file_keeps_the_added_place_clear_of_the_shown_winners() {
+    let tree = Tree::new();
+    // The typed words match case, so this file has a second, counted scan.
+    // The shown name winner holds the rival, so none is added.
+    tree.write(
+        "a.rs",
+        "// the\nfn Fetch_Data() {\n    fn fetch_inner() {\n        let data = 1;\n    }\n}\n",
+    );
+    let out = scan(
+        &tree,
+        &default_query("the fetch data"),
+        Limits::default(),
+        0,
+    );
+    let a = file(&out, "a.rs");
+    assert!(a.exact.is_some());
+    assert_eq!(a.best_name.as_ref().unwrap().site.name, "Fetch_Data");
+    assert_eq!(added_name(&out, "a.rs"), None);
+}
+
+#[test]
+fn a_legacy_word_rule_and_a_pattern_give_no_added_place() {
+    let tree = Tree::new();
+    // The rival has its two words in name and comment, so it needs no line pass.
+    tree.write(
+        "a.rs",
+        "fn fetch_data_lock() {}\n// data\nfn fetch_all() {}\n",
+    );
+    let legacy = words(&["fetch", "data", "lock"]);
+    for query in [legacy, pattern("fetch_all", true)] {
+        let out = scan(&tree, &query, Limits::default(), 0);
+        assert_eq!(added_name(&out, "a.rs"), None);
+    }
+    let query = default_query("fetch data lock");
+    let out = scan(&tree, &query, Limits::default(), 0);
+    assert_eq!(added_name(&out, "a.rs"), Some("fetch_all"));
 }

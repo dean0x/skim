@@ -55,6 +55,7 @@ fn scan(lines: &[&str]) -> ScanOutput {
         links: Default::default(),
         best_declaration: None,
         best_name: None,
+        added_place: None,
         unmatched_name_line: None,
         rank_name_words: 0,
         defs: Vec::new(),

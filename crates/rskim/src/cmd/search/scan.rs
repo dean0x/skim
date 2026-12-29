@@ -52,9 +52,9 @@ use super::rank::{
     file_name_hit, file_prior, rank_labelled, rank_word_view, rank_words,
 };
 use super::roles::{
-    BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts,
-    SingleDef, Unlabelled, WordDeclaration, WordDefinition, WordDefinitions, declaration_keywords,
-    has_declaration_keyword, is_partial, scope_holds,
+    AddedSearch, BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role,
+    RoleCounts, SingleDef, Unlabelled, WordDeclaration, WordDefinition, WordDefinitions,
+    declaration_keywords, has_declaration_keyword, is_partial, scope_holds,
 };
 use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, Read};
 use crate::output::escape_text;
@@ -395,6 +395,8 @@ pub(super) struct FileScan {
     pub(super) best_declaration: Option<BestDeclaration>,
     /// Name evidence is independent of the definition or heading pointer.
     pub(super) best_name: Option<BestDeclaration>,
+    /// One more definition for the word view to point to, chosen with body words.
+    pub(super) added_place: Option<BestDeclaration>,
     /// A declaration line without a literal hit is not an occurrence.
     pub(super) unmatched_name_line: Option<(String, u32)>,
     /// Unfiltered definition-name evidence for rank, even without a selected definition.
@@ -1403,6 +1405,31 @@ fn limit_definitions(file: &mut FileScan, cap: usize, used: &mut usize) -> bool 
     cut
 }
 
+/// Whether the name winner of the counted scan replaces the one of the exact scan.
+fn takes_counted_name(exact: Option<&BestDeclaration>, counted: Option<&BestDeclaration>) -> bool {
+    exact.is_none_or(|old| counted.is_some_and(|new| old.site == new.site))
+}
+
+/// The winners that a file shows after its two scans are merged: the best
+/// declaration and the best name.
+fn merged_winners<'a>(
+    exact: &'a FileScan,
+    counted: &'a FileScan,
+) -> (Option<&'a BestDeclaration>, Option<&'a BestDeclaration>) {
+    let (old, new) = (exact.best_name.as_ref(), counted.best_name.as_ref());
+    (
+        exact
+            .best_declaration
+            .as_ref()
+            .or(counted.best_declaration.as_ref()),
+        if takes_counted_name(old, new) {
+            new
+        } else {
+            old
+        },
+    )
+}
+
 fn merge_counted_file(
     file: &mut FileScan,
     mut counted: FileScan,
@@ -1427,15 +1454,12 @@ fn merge_counted_file(
     if file.best_declaration.is_none() {
         file.best_declaration = counted.best_declaration;
     }
-    let same_name = file
-        .best_name
-        .as_ref()
-        .zip(counted.best_name.as_ref())
-        .is_some_and(|(old, new)| old.site == new.site);
-    if file.best_name.is_none() || same_name {
+    if takes_counted_name(file.best_name.as_ref(), counted.best_name.as_ref()) {
         file.best_name = counted.best_name;
         file.unmatched_name_line = counted.unmatched_name_line;
     }
+    // Chosen beside the merged winners, so the counted scan holds it.
+    file.added_place = counted.added_place;
     // Exact definitions already occupy their slots. Use their label on a
     // shared line and spend only the remaining slots on new definitions.
     for exact in &mut file.defs {
@@ -1525,6 +1549,7 @@ fn file_scan(
         links: NameLinks::default(),
         best_declaration: None,
         best_name: None,
+        added_place: None,
         unmatched_name_line: None,
         rank_name_words: 0,
         defs: Vec::new(),
@@ -1647,6 +1672,13 @@ fn phase_b_file(
         ),
     };
     file.counted_view = exact.is_none() && prefilter.is_some();
+    // Without an exact group, the first pass is the counted one.
+    let mut added = word_definitions
+        .as_ref()
+        .filter(|_| file.counted_view)
+        .and_then(|scored| {
+            scored.added_search(file.best_declaration.as_ref(), file.best_name.as_ref())
+        });
     let quota = LineQuota {
         records: job.record_quota,
         defs: config.limits.max_def_sites_per_file,
@@ -1655,28 +1687,42 @@ fn phase_b_file(
         &text,
         &labelling,
         line_plan,
-        prefilter,
+        prefilter.map(|words| CountedPass {
+            words,
+            added: added.as_mut(),
+        }),
         config.query.identifier,
         quota,
         &mut file,
     );
+    file.added_place = added.and_then(AddedSearch::choose);
     let counted = if exact.is_some()
         && let Some(words) = prefilter
         && m.lines > 0
     {
         let mut supplemental = file_scan(candidate, m, unlabelled, RoleCounts::default());
         supplemental.counted_view = true;
+        let rescored = match &labelling {
+            Labelling::Labelled(labels) if names != config.query.words => Some(
+                labels.word_definitions(&text, &config.query.words, config.limits.max_name_bytes),
+            ),
+            _ => None,
+        };
         if names == config.query.words {
             supplemental.rank_name_words = file.rank_name_words;
             supplemental.best_declaration = file.best_declaration.clone();
             supplemental.best_name = file.best_name.clone();
-        } else if let Labelling::Labelled(labels) = &labelling {
-            let scored =
-                labels.word_definitions(&text, &config.query.words, config.limits.max_name_bytes);
+        } else if let Some(scored) = &rescored {
             supplemental.rank_name_words = scored.rank_name_words;
             supplemental.best_declaration = scored.best_word_declaration();
             supplemental.best_name = scored.best_name_declaration();
         }
+        // The page shows the merged winners, so the added place keeps clear of those.
+        let (declaration, name) = merged_winners(&file, &supplemental);
+        let mut added = rescored
+            .as_ref()
+            .or(word_definitions.as_ref())
+            .and_then(|scored| scored.added_search(declaration, name));
         let quota = LineQuota {
             records: quota.records + job.extra_records,
             defs: quota.defs,
@@ -1685,11 +1731,15 @@ fn phase_b_file(
             &text,
             &labelling,
             LinePlan::Words(&words.matchers),
-            Some(words),
+            Some(CountedPass {
+                words,
+                added: added.as_mut(),
+            }),
             false,
             quota,
             &mut supplemental,
         ));
+        supplemental.added_place = added.and_then(AddedSearch::choose);
         Some(supplemental)
     } else {
         None
@@ -2113,6 +2163,13 @@ enum LinePlan<'a> {
     Words(&'a [Matcher]),
 }
 
+/// What only the counted word rule adds to a pass over the lines of a file.
+struct CountedPass<'p, 's, 'a> {
+    words: &'p CountedWords,
+    /// Takes the body words of the hit lines, for the added place.
+    added: Option<&'p mut AddedSearch<'s, 'a>>,
+}
+
 /// Decide the role of every matching line of `text`, count the roles, and keep
 /// the line records up to `quota` (definitions are kept apart). Give unscoped
 /// definitions priority. Drop the last scoped definition to keep source order.
@@ -2121,7 +2178,7 @@ fn collect_lines(
     text: &str,
     labelling: &Labelling,
     plan: LinePlan<'_>,
-    prefilter: Option<&CountedWords>,
+    mut counted_pass: Option<CountedPass<'_, '_, '_>>,
     identifier: bool,
     quota: LineQuota,
     file: &mut FileScan,
@@ -2142,6 +2199,7 @@ fn collect_lines(
         }
         _ => None,
     };
+    let prefilter = counted_pass.as_ref().map(|pass| pass.words);
     let pattern = prefilter.and_then(|words| words.prefilter.as_ref());
     for (number, start, line) in matching_lines(text, pattern) {
         let (hit, distinct) = match plan {
@@ -2171,6 +2229,9 @@ fn collect_lines(
             }
             continue;
         };
+        if let Some(added) = counted_pass.as_mut().and_then(|pass| pass.added.as_mut()) {
+            added.note_line(start, line);
+        }
         file.roles.add(hit.role);
         let call_shapes = match (&target, plan, labelling) {
             (Some(target), LinePlan::Pattern(matcher), Labelling::Labelled(labels))

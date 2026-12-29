@@ -43,6 +43,7 @@ use crate::output::counted_form;
 use super::classifier::{classify_data_format, classify_tree};
 use super::doc_comment::{CommentMatch, CommentedFunction, word_mask, word_masks};
 use super::field::SearchField;
+use super::matcher::name_tokens;
 use super::scan::{MAX_NAME_BYTES, clip_line};
 
 /// How many wrapper nodes (a scoped name, a member access) are climbed from an
@@ -252,6 +253,134 @@ pub(super) struct SingleDef<'a> {
     pub(super) scope: Option<&'a Range<usize>>,
 }
 
+/// The word view points to at most this many definitions of one file.
+const MAX_SHOWN_PLACES: usize = 2;
+
+/// A definition with more lines gives no body words to the added place: a long
+/// body holds most query words by chance.
+const MAX_BODY_WORD_LINES: usize = 200;
+
+/// The definitions that the word view points to in one file, each one time.
+/// The two winners can be the same definition: that is one place. A match line
+/// that shows a name, and so hides its pointer, does not change the count.
+pub(super) fn shown_places<'a>(
+    best_declaration: Option<&'a BestDeclaration>,
+    best_name: Option<&'a BestDeclaration>,
+) -> impl Iterator<Item = &'a BestDeclaration> {
+    let second = best_name.filter(|name| {
+        best_declaration.is_none_or(|first| {
+            (&first.range, &first.site, first.name_column)
+                != (&name.range, &name.site, name.name_column)
+        })
+    });
+    best_declaration.into_iter().chain(second)
+}
+
+/// Whether one byte range is around or inside the other.
+fn nests(a: &Range<usize>, b: &Range<usize>) -> bool {
+    (a.start <= b.start && b.end <= a.end) || (b.start <= a.start && a.end <= b.end)
+}
+
+fn takes_body_words(decl: &Declaration) -> bool {
+    decl.last_row.saturating_sub(decl.first_row) < MAX_BODY_WORD_LINES
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BODY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The definitions that can be the added place of one file, and the body words
+/// found for them. The line pass supplies the words, so this needs no second
+/// read and no second walk.
+pub(super) struct AddedSearch<'s, 'a> {
+    scored: &'s WordDefinitions<'a>,
+    tree: &'a Tree,
+    rivals: Vec<&'s WordDefinition<'a>>,
+    /// The byte ranges that can take a body word: sorted and disjoint.
+    spans: Vec<Range<usize>>,
+    /// The counted words, as bits of `distinct_words`.
+    counted: u16,
+    /// For each distinct word, the file byte offsets of its whole-word hits.
+    hits: Vec<Vec<usize>>,
+}
+
+impl AddedSearch<'_, '_> {
+    /// Keep the whole-word hits of one line. A word is a whole name token, as in
+    /// a name or a comment. Give the lines in file order.
+    pub(super) fn note_line(&mut self, line_start: usize, line: &str) {
+        let next = self.spans.partition_point(|span| span.end <= line_start);
+        if self
+            .spans
+            .get(next)
+            .is_none_or(|span| span.start >= line_start + line.len())
+        {
+            return;
+        }
+        for token in name_tokens(line) {
+            // A token is a slice of `line`.
+            let at = line_start + (token.as_ptr() as usize - line.as_ptr() as usize);
+            for (index, (word, hits)) in self
+                .scored
+                .distinct_words
+                .iter()
+                .zip(&mut self.hits)
+                .enumerate()
+            {
+                if self.counted & (1 << index) != 0 && token.eq_ignore_ascii_case(word) {
+                    hits.push(at);
+                }
+            }
+        }
+    }
+
+    /// The counted words of `rival` in its name, comment and body. Each word
+    /// that the name and comment lack costs one lookup.
+    fn all_words(&self, rival: &WordDefinition<'_>) -> u16 {
+        let decl = rival.declaration.as_ref();
+        let mut all = rival.name_mask | rival.comment_mask;
+        if !takes_body_words(decl) {
+            return all;
+        }
+        for (index, hits) in self.hits.iter().enumerate() {
+            let bit = 1 << index;
+            if self.counted & bit == 0 || all & bit != 0 {
+                continue;
+            }
+            #[cfg(test)]
+            BODY_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
+            let from = hits.partition_point(|&at| at < decl.byte_range.start);
+            if hits.get(from).is_some_and(|&at| at < decl.byte_range.end) {
+                all |= bit;
+            }
+        }
+        all
+    }
+
+    /// The rival with at least two counted words. Most words in name, comment
+    /// and body win, then in name and comment, then in the name, then the
+    /// shorter definition, then the first one.
+    pub(super) fn choose(self) -> Option<BestDeclaration> {
+        let (_, best) = self
+            .rivals
+            .iter()
+            .filter_map(|&rival| {
+                let decl = rival.declaration.as_ref();
+                let all = self.all_words(rival).count_ones();
+                let order = (
+                    Reverse(all),
+                    Reverse((rival.name_mask | rival.comment_mask).count_ones()),
+                    Reverse(rival.name_mask.count_ones()),
+                    decl.byte_range.len(),
+                    decl.name_bytes.start,
+                );
+                (all >= 2).then_some((order, rival))
+            })
+            .min_by_key(|&(order, _)| order)?;
+        self.scored.code_site(self.tree, best, true)
+    }
+}
+
 /// A scoped declaration can only mark a call inside its block.
 pub(crate) fn scope_holds(scope: Option<&Range<usize>>, byte: usize) -> bool {
     scope.is_none_or(|range| range.contains(&byte))
@@ -290,12 +419,17 @@ pub(super) struct BestDeclaration {
     pub(super) doc_limited: bool,
     /// Zero-based byte offset of the name on its line.
     pub(super) name_column: usize,
+    /// The bytes of the whole declaration or heading.
+    pub(super) range: Range<usize>,
 }
 
 #[derive(Default)]
 pub(super) struct WordDefinitions<'a> {
     source: Option<WordViewSource<'a>>,
     pub(super) matches: Vec<WordDefinition<'a>>,
+    /// Definitions with a counted word in the name, for the added place. They
+    /// stay apart from `matches`, which also supplies the bodies of `--def`.
+    rivals: Vec<WordDefinition<'a>>,
     pub(super) distinct_words: Vec<&'a str>,
     pub(super) long_names: u64,
     pub(super) rank_name_words: usize,
@@ -387,6 +521,12 @@ impl<'a> WordDefinitions<'a> {
                 comment_mask: comment.mask & counted,
                 doc_limited: comment.limited,
             };
+            if candidate.name_mask != 0 {
+                self.rivals.push(WordDefinition {
+                    declaration: Cow::Borrowed(decl),
+                    ..candidate
+                });
+            }
             if candidate.score().0 >= 2 {
                 self.matches.push(candidate);
             }
@@ -465,6 +605,65 @@ impl<'a> WordDefinitions<'a> {
         }
     }
 
+    /// Start the search for the added place beside the shown winners. `None`
+    /// means that there is no work: two places show, the query has fewer than
+    /// two counted words, or no definition can be added.
+    pub(super) fn added_search<'s>(
+        &'s self,
+        best_declaration: Option<&BestDeclaration>,
+        best_name: Option<&BestDeclaration>,
+    ) -> Option<AddedSearch<'s, 'a>> {
+        let WordViewSource::Code(tree, _) = self.source.as_ref()? else {
+            return None;
+        };
+        let counted = definition_words(&self.distinct_words)
+            .fold(0u16, |mask, (index, _)| mask | (1 << index));
+        let mut shown = shown_places(best_declaration, best_name);
+        let shown: [Option<&BestDeclaration>; MAX_SHOWN_PLACES] =
+            std::array::from_fn(|_| shown.next());
+        if counted.count_ones() < 2 || shown.iter().all(Option::is_some) {
+            return None;
+        }
+        let rivals: Vec<_> = self
+            .rivals
+            .iter()
+            .filter(|rival| {
+                let range = &rival.declaration.byte_range;
+                !shown
+                    .iter()
+                    .flatten()
+                    .any(|place| nests(&place.range, range))
+            })
+            .collect();
+        if rivals.is_empty() {
+            return None;
+        }
+        let mut spans: Vec<Range<usize>> = rivals
+            .iter()
+            .filter(|rival| {
+                takes_body_words(&rival.declaration)
+                    && (rival.name_mask | rival.comment_mask) != counted
+            })
+            .map(|rival| rival.declaration.byte_range.clone())
+            .collect();
+        spans.sort_unstable_by_key(|span| span.start);
+        spans.dedup_by(|next, kept| {
+            let overlaps = next.start <= kept.end;
+            if overlaps {
+                kept.end = kept.end.max(next.end);
+            }
+            overlaps
+        });
+        Some(AddedSearch {
+            scored: self,
+            tree,
+            rivals,
+            spans,
+            counted,
+            hits: vec![Vec::new(); self.distinct_words.len()],
+        })
+    }
+
     /// Byte order is name position order. Look up the point only for the winner.
     pub(super) fn best_word_declaration(&self) -> Option<BestDeclaration> {
         let (tree, macros) = match self.source.as_ref()? {
@@ -486,6 +685,7 @@ impl<'a> WordDefinitions<'a> {
                     doc_words: Vec::new(),
                     doc_limited: false,
                     name_column,
+                    range: heading.byte_range.clone(),
                 });
             }
         };
@@ -544,6 +744,7 @@ impl<'a> WordDefinitions<'a> {
             },
             doc_limited: with_comment && best.doc_limited,
             name_column: point.column,
+            range: decl.byte_range.clone(),
         })
     }
 }
