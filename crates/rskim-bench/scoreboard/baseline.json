@@ -690,7 +690,7 @@
         "bytes.rg_text_median": 669.0,
         "bytes.rg_text_p90": 6308.0,
         "bytes.text_median": 1035.0,
-        "bytes.text_p90": 3199.0,
+        "bytes.text_p90": 3369.0,
         "concept.def_body_complete": 0.8333,
         "concept.def_graded": 6.0,
         "concept.def_in_answer": 1.0,
@@ -730,7 +730,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.python": 1.0,
         "tokens.def_budget_median": 629.0,
-        "tokens.def_two_call_median": 1168.0,
+        "tokens.def_two_call_median": 1217.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -1421,12 +1421,12 @@
         "bytes.rg_first_correct_median": 622.0,
         "bytes.rg_text_median": 1439.0,
         "bytes.rg_text_p90": 16252.0,
-        "bytes.text_median": 1640.0,
-        "bytes.text_p90": 4298.0,
+        "bytes.text_median": 1650.0,
+        "bytes.text_p90": 4577.0,
         "clash.split_assigned": 4.0,
         "concept.def_body_complete": 0.8,
         "concept.def_graded": 10.0,
-        "concept.def_in_answer": 0.8,
+        "concept.def_in_answer": 0.9,
         "concept.first_right_mrr": 0.775,
         "concept.p10": 0.7556,
         "concept.p10.baseline_alpha": 0.7622,
@@ -1461,7 +1461,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.7027,
         "tokens.def_budget_median": 565.0,
-        "tokens.def_two_call_median": 1081.0,
+        "tokens.def_two_call_median": 1211.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -1491,7 +1491,7 @@
           "def_body_complete": true
         },
         "ripgrep-C23": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": false
         },
         "ripgrep-C24": {
@@ -2253,10 +2253,10 @@
         "bytes.rg_text_median": 1692.0,
         "bytes.rg_text_p90": 20251.0,
         "bytes.text_median": 1586.0,
-        "bytes.text_p90": 5068.0,
+        "bytes.text_p90": 5580.0,
         "concept.def_body_complete": 0.3333,
         "concept.def_graded": 9.0,
-        "concept.def_in_answer": 0.6667,
+        "concept.def_in_answer": 0.7778,
         "concept.first_right_mrr": 0.6889,
         "concept.p10": 0.6633,
         "concept.p10.baseline_alpha": 0.6433,
@@ -2292,7 +2292,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.9683,
         "tokens.def_budget_median": 683.0,
-        "tokens.def_two_call_median": 1455.0,
+        "tokens.def_two_call_median": 1573.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -2310,7 +2310,7 @@
           "def_body_complete": true
         },
         "skim-C09": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": false
         },
         "skim-C21": {
@@ -3016,11 +3016,11 @@
         "bytes.rg_text_median": 1582.0,
         "bytes.rg_text_p90": 26252.0,
         "bytes.text_median": 1519.0,
-        "bytes.text_p90": 4152.0,
+        "bytes.text_p90": 4341.0,
         "clash.split_assigned": 9.0,
         "concept.def_body_complete": 0.2857,
         "concept.def_graded": 7.0,
-        "concept.def_in_answer": 0.2857,
+        "concept.def_in_answer": 0.5714,
         "concept.first_right_mrr": 0.7381,
         "concept.p10": 0.7195,
         "concept.p10.baseline_alpha": 0.5195,
@@ -3058,7 +3058,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.typescript": 1.0,
         "tokens.def_budget_median": 615.0,
-        "tokens.def_two_call_median": 1493.0,
+        "tokens.def_two_call_median": 1530.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -3068,7 +3068,7 @@
           "def_body_complete": true
         },
         "zod-C08": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": true
         },
         "zod-C21": {
@@ -3076,7 +3076,7 @@
           "def_body_complete": false
         },
         "zod-C23": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": false
         },
         "zod-C24": {
@@ -3101,11 +3101,11 @@
     "bytes.rg_text_median": 1284.0,
     "bytes.rg_text_p90": 16146.0,
     "bytes.text_median": 1509.0,
-    "bytes.text_p90": 4152.0,
+    "bytes.text_p90": 4539.0,
     "clash.split_assigned": 13.0,
     "concept.def_body_complete": 0.5625,
     "concept.def_graded": 32.0,
-    "concept.def_in_answer": 0.6875,
+    "concept.def_in_answer": 0.8125,
     "concept.first_right_mrr": 0.7849,
     "concept.p10": 0.709,
     "concept.p10.baseline_alpha": 0.6349,
@@ -3150,7 +3150,7 @@
     "roles.precision.rust": 0.87,
     "roles.precision.typescript": 1.0,
     "tokens.def_budget_median": 630.0,
-    "tokens.def_two_call_median": 1271.0,
+    "tokens.def_two_call_median": 1350.0,
     "universe.delta": 0.0,
     "universe.skipped_by_reason_mismatch": 0.0
   },
@@ -4014,6 +4014,19 @@
         "ripgrep/concept.p5: 0.88 -> 0.8",
         "flask/concept.p10: 0.7405 -> 0.6976",
         "flask/concept.p5: 0.6714 -> 0.6429"
+      ]
+    },
+    {
+      "reason": "A listed code file can show one more definition, so the text is longer. This is the one cause of the 8 worse rows: bytes.text_p90 and tokens.def_two_call_median, each for skim, ripgrep, flask and zod.",
+      "regressions": [
+        "skim/bytes.text_p90: 5068 -> 5580",
+        "skim/tokens.def_two_call_median: 1455 -> 1573",
+        "ripgrep/bytes.text_p90: 4298 -> 4577",
+        "ripgrep/tokens.def_two_call_median: 1081 -> 1211",
+        "flask/bytes.text_p90: 3199 -> 3369",
+        "flask/tokens.def_two_call_median: 1168 -> 1217",
+        "zod/bytes.text_p90: 4152 -> 4341",
+        "zod/tokens.def_two_call_median: 1493 -> 1530"
       ]
     }
   ]
