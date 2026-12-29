@@ -418,6 +418,15 @@ pub(crate) fn of_the_run(report: LintResult, exit_code: Option<i32>) -> LintResu
     }
 }
 
+/// `report` with its proof as the run allows it: a run that failed needs an error
+/// as its cause, so warnings alone are no summary of it.
+pub(crate) fn of_a_run(report: LintResult, exit_code: Option<i32>) -> LintResult {
+    let no_cause = report.errors == 0 && report.reports_failure();
+    let failed = !matches!(exit_code, None | Some(0));
+    let complete = report.is_complete() && !(no_cause && failed);
+    report.complete_if(complete)
+}
+
 /// The issues one by one, in the order of the tool. The path shows one time for each run of
 /// issues in the same file. The other lines of a message and the source lines follow.
 ///

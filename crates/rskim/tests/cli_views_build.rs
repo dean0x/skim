@@ -654,6 +654,58 @@ fn a_warning_of_npm_shows_next_to_the_view() {
     assert_eq!(text(&run.stderr), warning, "{}", both(&run));
 }
 
+/// Run `skim <argv>` on piped `input`, with no program to start.
+fn skim_on_pipe(argv: &[&str], input: &str) -> Output {
+    let dir = TempDir::new().expect("tempdir");
+    common::skim_sandboxed(dir.path())
+        .args(argv)
+        .write_stdin(input)
+        .output()
+        .expect("skim must start")
+}
+
+// ============================================================================
+// Linters
+// ============================================================================
+
+#[test]
+fn a_clean_eslint_run_prints_nothing() {
+    let report = r#"[{"filePath":"/w/a.js","messages":[],"errorCount":0,"warningCount":0}]"#;
+
+    let run = skim_with_stub("eslint", report, "", &["eslint", "src"]);
+
+    assert_view(&run, "");
+}
+
+#[test]
+fn the_warnings_of_a_passed_eslint_run_show_in_the_view() {
+    let report = serde_json::json!([{
+        "filePath": "/w/a.js",
+        "messages": [{"ruleId": CAUSE, "severity": 1, "message": "unused", "line": 3, "column": 1}],
+        "errorCount": 0, "warningCount": 1
+    }])
+    .to_string();
+
+    let run = skim_with_stub("eslint", &report, "", &["eslint", "src"]);
+
+    let view = text(&run.stdout);
+    assert_eq!(run.status.code(), Some(0));
+    assert!(view.contains(CAUSE), "{}", both(&run));
+    assert!(!view.starts_with('['), "a view, not the JSON: {view}");
+}
+
+#[test]
+fn another_line_of_a_passed_eslint_text_stays() {
+    let warnings: String = (1..=8)
+        .map(|n| format!("  {n}:1  warning  'x{n}' is defined but never used  no-unused-vars\n"))
+        .collect();
+    let report = format!("/w/a.js\n{warnings}{CAUSE}\n\n✖ 8 problems (0 errors, 8 warnings)\n");
+
+    let run = skim_on_pipe(&["eslint"], &report);
+
+    assert_kept(&run, &report, "eslint 0 errors, 8 warnings", CAUSE);
+}
+
 // ============================================================================
 // Runs that passed and have no short view
 // ============================================================================
