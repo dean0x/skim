@@ -42,11 +42,14 @@ This is true for `skim <command>` and for the views in auto mode of Claude Code.
 - `skim yarn audit --json` names each finding with its version and path. If the report holds more than the view can show, it prints as it is.
 - Views of test runs name each skipped test that the tool names. A flaky test in `playwright` shows the text of the tool.
 - `vitest` names each test that passed only after a retry. A `vitest` or `jest` report with a total above its counts prints as it is.
+  The count of skipped files shows.
 - `go test -v` shows a package with no test to run.
-- `gradle` names each test task that ran no test, and keeps the task name above a printed text.
-- `pip install` shows each version that it replaces. The first line of an install also counts the warnings on stderr.
+- `gradle` names each task that it skipped and each test task without tests, and keeps the task name above a printed text.
+  A test task that is up to date or comes from the cache does not show.
+- `pip install` shows each version that it replaces. The first line of an install also counts the warning lines on stderr.
+- `skim yarn outdated --json` shows each value of each package. Without `--json`, it prints the text of yarn.
 - Log views keep all JSON fields, the first stack frames and the newest line. They say when they leave out times.
-  They also keep the indent of a line without a level.
+  They also keep the indent of a line without a level, with or without a time.
   A log of more than 100,000 lines prints as it is. `skim log` keeps a debug record that has a stack trace.
 - `git status` shows an open rebase, merge or other operation, conflicts, a detached HEAD, the stash, a sparse checkout and submodule changes.
 - `git log` counts hidden notes and merge parents, and keeps ref names and warnings.
@@ -54,7 +57,7 @@ This is true for `skim <command>` and for the views in auto mode of Claude Code.
 - `tree` gives an exact count of hidden names, and the way to see them.
 - `terraform plan` and `terraform apply` keep each line except progress lines and the legend.
 - `aws` and `curl` keep each body. A JSON body loses only whitespace. `wget` keeps the body and the log, except dot progress lines.
-- `skim curl` shows `***` for the values of credential headers, also with more than one address.
+- `skim curl` shows `***` for the values of credential headers, also with more than one address. An example answer in a body stays, unless its lines end with CRLF.
 - `psql` views keep each value. `dig` has a view only for a `NOERROR` answer.
 - `skim init --uninstall --project` removes the skim guide of each agent from the project, also when your home folder has no folder for that agent.
 - `skim init --agent codex --project` tells you when `AGENTS.override.md` hides the guide.

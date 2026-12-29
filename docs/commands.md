@@ -22,7 +22,7 @@ In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed
 | Databases | `psql` |
 | Logs | `skim log` reads JSON or plain text from stdin, joins repeated lines, removes debug lines and shortens stack traces. When it leaves out times, the first line says so; `--keep-timestamps` keeps them |
 
-For `docker` and `kubectl`, only `logs` (also `docker compose logs`) has a shorter view. It joins lines that are equal apart from the time, and keeps debug lines. When the view leaves out times, the first line says so. The frames of a stack trace show without their indent. With `--timestamps` or `-t`, you get the log as it is. All other commands of these two tools print their own output.
+For `docker` and `kubectl`, only `logs` (also `docker compose logs`) has a shorter view. It joins lines that are equal apart from the time, and keeps debug lines. When the view leaves out times, the first line says so. A line without a level keeps its indent. The frames of a stack trace show without their indent. With `--timestamps` or `-t`, you get the log as it is. All other commands of these two tools print their own output.
 
 Only `gh run watch` has a shorter view among the `gh` commands. Each other `gh` command prints what `gh` prints.
 
@@ -46,18 +46,19 @@ Some views of cloud, network and database tools:
 | `dig` | Header lines of a `NOERROR` answer |
 | `psql` | The padding of an aligned table |
 
-`skim curl` shows `***` for the value of the headers `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Private-Token`, `X-Auth-Token`, `X-Vault-Token` and `X-Amz-Security-Token`, and says so on stderr. `SKIM_PASSTHROUGH=1` gives the text of curl. The dumps of `--trace` and a text that you ask for with `-w` stay as curl prints them. A header with another name, a URL and a body stay as they are. The PATH wrapper of `curl` runs a command with `-o`, `-X`, `-F` or `-T` as you typed it, without this change. `mysql`, `sqlite3` and `nslookup` have no view: skim does not change these commands.
+`skim curl` shows `***` for the value of the headers `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Private-Token`, `X-Auth-Token`, `X-Vault-Token` and `X-Amz-Security-Token`, and says so on stderr. `SKIM_PASSTHROUGH=1` gives the text of curl. The dumps of `--trace` and a text that you ask for with `-w` stay as curl prints them. A header with another name, a URL and a body stay as they are, with one exception: a body with CRLF lines that looks like an HTTP answer can show `***`. The PATH wrapper of `curl` runs a command with `-o`, `-X`, `-F` or `-T` as you typed it, without this change. `mysql`, `sqlite3` and `nslookup` have no view: skim does not change these commands.
 
 ## Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`
 - Extracts failures, assertions, pass/fail counts while stripping noise
-- A run that passed gives its counts. A warning, a text that a test printed, the name of a skipped test and a test that needed a retry in `vitest` stay in the view. With more than 10 lines that skim does not know, the text of the tool shows
+- A run that passed gives its counts. A warning, a text that a test printed, the name of a skipped test, the count of skipped files in `vitest` and `jest`, and a test that needed a retry in `vitest` stay in the view. With more than 10 lines that skim does not know, the text of the tool shows
 - `skim vitest`, `skim jest`, `skim playwright` and `skim cypress` run the command as you typed it, without an added reporter
 
 ## Build Output Compression
 - `skim cargo build`, `skim cargo clippy`, `skim make`, `skim tsc`
 - A clean build gives one line. A build with a compiler warning in `cargo` shows the whole text of cargo
 - `make`, `gradle` and `mvn` keep each warning and each line that is no known build step
+- `gradle` names each task with `SKIPPED`, and each test task with `NO-SOURCE`. A test task with `UP-TO-DATE` or `FROM-CACHE` does not show: gradle did not need to run it
 - `make -n` and `make -p` print their own output
 
 ## Lint Output Compression
@@ -71,6 +72,8 @@ Some views of cloud, network and database tools:
 - `skim npm`, `skim pnpm`, `skim pip`, `skim cargo audit`
 - Extracts vulnerabilities, version conflicts, and dependency issues
 - An install that passed keeps the names of the new packages, each warning and the stderr of the tool. `pip install` also keeps each version that it replaces
+- `warning lines: 5` in the first line of an install counts the lines with a warning sign, such as `npm warn`. One warning can have more than one line
+- `skim yarn outdated --json` shows the table of yarn as text, with each value of each package. Without `--json`, you get the text of yarn
 - `skim pip check`, and `skim pip list` without `--outdated`, print the text of pip
 
 ## Git Output Compression (`skim git`)
