@@ -32,7 +32,7 @@ A call inside that value has the named function or class around it as its holder
 
 A list of words ignores case. It also ignores common English words such as `the`, `is` and `where`. If fewer than two other words remain, all words count. A query can have at most 16 words that count. With `-i`, `-S`, `-w` or `--def`, this rule is off: no word is ignored.
 
-The list has two groups. First come the files of the exact rule, which reads each word as typed, with its case. Then come the files that match only without case and common words. The exact rule is not used for more than 16 typed words. A file that holds only common words is not listed. Each rule adds files with fewer words only if fewer than three files hold all its words. Thus a file with only some of the typed words can be before a file with all words.
+The list has two groups. First come the files of the exact rule, which reads each word as typed, with its case. Then come the files that match only without case and common words. The exact rule is not used for more than 16 typed words. A file that holds only ignored words is not listed. Each rule adds files with fewer words only if fewer than three files hold all its words. Thus a file with only some of the typed words can be before a file with all words.
 
 The view lists ten files by default. Use `--limit N` to list more. If files with all the words are after the page, skim gives their count and the flag that lists them. With `--json`, `ignored_words` lists the ignored words, and `case` is `insensitive`.
 
@@ -71,7 +71,7 @@ A comment or docstring can add a `def` pointer. It does not replace the best nam
 
 In a code file, skim can point to one more definition. Skim adds it only if the file shows fewer than two definitions, so it never replaces one. The added definition has a query word in its name. Its name, comment and body hold at least two query words as whole tokens. It is not around or inside a shown definition. A body above 200 lines gives no words. The most words in name, comment and body win. Markdown headings and C and C++ functions get no added definition. With `-i`, `-S`, `-w` or `--def`, there is none. JSON gives it in `added_definition`. Text prints no `def` line for it if a listed line shows the name and the line would have no `doc:` words and no `[doc limited]` mark.
 
-The `called:` block lists callable definitions that the listed source files call when the definition name holds a query word. Each definition appears once, with its source range and first caller. Skim skips definitions that the page shows, every definition in a listed file of the exact rule, and function variables inside blocks. The block uses only files that skim already parsed. It links by name and does not resolve imports or calls. Bounds give exact counts and a remedy.
+The `called:` block lists callable definitions that the listed source files call when the definition name holds a query word. Each definition appears once, with its source range and first caller. Skim skips definitions that the page shows, every definition in a listed file of the exact rule, and function variables inside blocks. The block uses only files that skim already parsed. A file that is not in the list because it holds only ignored words gives no `called:` pointer for its calls. It links by name and does not resolve imports or calls. Bounds give exact counts and a remedy.
 
 ### Markdown sections
 

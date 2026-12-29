@@ -169,7 +169,7 @@ fn the_help_text_states_the_counted_word_rule_and_the_added_pointer() {
         "If fewer than two other words remain, all words count.",
         "First come the files of the exact rule: each word as typed, with case.",
         "Then come files that match only without case and common words.",
-        "A file that holds only common words is not listed.",
+        "A file that holds only ignored words is not listed.",
         "-i, -S, -w and --def turn this rule off.",
         "One more pointer can name a definition with a query word in its name",
         "and two or more in its name, comment and body.",

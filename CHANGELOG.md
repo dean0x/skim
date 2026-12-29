@@ -17,7 +17,7 @@ Use the same `--agent` and `--project` options as the first time.
 
 **Read this before you upgrade:**
 
-- **A search for several words can list more files.** A file that holds only common words is no longer listed.
+- **A search for several words can list more files.** A file that holds only ignored words is no longer listed.
 - **The JSON of `skim search` and `skim graph` has more fields.** In a word search, `words`, `word_counts` and `words_total` now hold only the words that count, and `case` is `insensitive`.
 
 ### Added

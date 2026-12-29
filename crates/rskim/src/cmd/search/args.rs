@@ -863,7 +863,7 @@ The PATTERN is a literal. It gives one of two views.
   one argument         If fewer than two other words remain, all words count.
                        First come the files of the exact rule: each word as typed, with case.
                        Then come files that match only without case and common words.
-                       A file that holds only common words is not listed.
+                       A file that holds only ignored words is not listed.
                        -i, -S, -w and --def turn this rule off.
                        Each of the two groups of files has this order.
                        For the first five files: file kind, then a definition name
