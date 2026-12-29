@@ -34,6 +34,25 @@ const CARGO_MIXED: &str = "build/failed_run/cargo_mixed_errors.json";
 const CLIPPY_DENY: &str = "build/failed_run/clippy_deny_warnings.json";
 /// Two warnings of rustc in a run that passes.
 const CARGO_WARNINGS: &str = "../plain_parity/cargo_warnings.json";
+/// The text that cargo prints for the messages of [`CARGO_WARNINGS`].
+const RENDERED_WARNINGS: &str = "\
+warning: unused variable: `left_over`
+ --> src/lib.rs:5:9
+  |
+5 |     let left_over = 1;
+  |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_left_over`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `helper` is never used
+ --> src/lib.rs:1:4
+  |
+1 | fn helper() -> i32 { 3 }
+  |    ^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+";
 
 /// The JSON of a tool that could not make its report.
 const ERROR_REPORT: &str =
@@ -122,6 +141,9 @@ struct Row {
     /// Whether skim has no proof for a run that passed. Then the text of the tool
     /// shows as it is.
     raw_when_passed: bool,
+    /// The whole stderr of such a run, if the typed command prints its text there and
+    /// not the JSON that skim asked for. Its stdout is empty.
+    raw_stderr: Option<&'static str>,
     /// Whether the tool prints nothing when it finds nothing. Then skim prints nothing
     /// too, and only its JSON view shows that the parser knows the report.
     silent_when_clean: bool,
@@ -173,6 +195,7 @@ const fn row(argv: &'static [&'static str], good: Text) -> Row {
         parsed: true,
         summary_shows: true,
         raw_when_passed: false,
+        raw_stderr: None,
         silent_when_clean: false,
         script: None,
         json: JsonFlag::Unknown,
@@ -209,6 +232,11 @@ impl Row {
     const fn raw_when_passed(mut self) -> Self {
         self.raw_when_passed = true;
         self
+    }
+
+    const fn raw_stderr_when_passed(mut self, text: &'static str) -> Self {
+        self.raw_stderr = Some(text);
+        self.raw_when_passed()
     }
 
     const fn silent_when_clean(mut self) -> Self {
@@ -573,7 +601,10 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
         passed.start().is_empty() && json_view().matches(&SUCCESS)
     } else if row.raw_when_passed {
         // The whole text of the tool, and no summary of it.
-        passed.stdout == good && passed.stderr == row.progress
+        match row.raw_stderr {
+            Some(text) => passed.stdout.is_empty() && passed.stderr == text,
+            None => passed.stdout == good && passed.stderr == row.progress,
+        }
     } else if !row.summary_shows {
         passed.stdout == good
     } else if passed.matches(&SUCCESS) {
@@ -648,12 +679,10 @@ fn a_failed_test_runner_never_looks_like_a_success() {
             .failing(File("test/playwright_fail.json"), "should work"),
         row(&["cypress", "run"], File("test/cypress_pass.json"))
             .failing(File("test/cypress_fail.json"), "should login successfully"),
-        row(&["dotnet", "test"], File("test/dotnet_pass.txt"))
-            .raw_when_passed()
-            .failing(
-                File("test/dotnet_fail.txt"),
-                "Add_TwoPositiveNumbers_ReturnsSum",
-            ),
+        row(&["dotnet", "test"], File("test/dotnet_pass.txt")).failing(
+            File("test/dotnet_fail.txt"),
+            "Add_TwoPositiveNumbers_ReturnsSum",
+        ),
         row(&["swift", "test"], File("test/swift_pass.txt"))
             .failing(File("test/swift_fail.txt"), "testFailingExample"),
         row(&["npm", "test"], vitest_pass)
@@ -1177,7 +1206,9 @@ fn a_failed_build_never_looks_like_a_success() {
             .progress(progress)
             .failing(File(CLIPPY_DENY), "unused import")
             .code(101),
-        row(&["cargo", "clippy"], File(CARGO_WARNINGS)).raw_when_passed().code(101),
+        row(&["cargo", "clippy"], File(CARGO_WARNINGS))
+            .raw_stderr_when_passed(RENDERED_WARNINGS)
+            .code(101),
         row(&["cargo", "fmt", "--check"], Inline(""))
             .failing(File("lint/rustfmt_check_fail.txt"), "src/lib.rs")
             .summary_never_shows(),
