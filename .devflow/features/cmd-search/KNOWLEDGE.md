@@ -522,7 +522,9 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   border. Case is ignored. Key: `new_order_kind` ascending, then the sum over the words of
   `ln(1 + N/df) * ln(1 + count)` descending (rounded with `WORD_TAIL_KEY_SCALE`), then path. `N` = searched files,
   `count` = lines of the file with such a hit, `df` = files with such a line. A file with no such line is not in the
-  order. It has no all-words or three-file condition.
+  order. It has no all-words or three-file condition. `Matcher::word_hit` limits the work on one line: the refused hits
+  cover the line at most `REFUSED_HIT_READS` (4) times, then the line counts as a hit inside a word. Only a word that
+  overlaps itself more often than that gets there.
 - `new_order_kind` is `file_prior`, but a file below a `VENDORED_FOLDERS` folder, `.min.js`, `.min.css`, `.po` and `.pot`
   count as generated (case exact). Only the new order uses it: today's list and the labelled view keep their answers.
 - **Mixed list** (`merge_word_lists`): place `i` of today, then place `i` of the new order, for `i` up to

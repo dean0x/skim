@@ -62,7 +62,8 @@ Use the same `--agent` and `--project` options as the first time.
 
 - Many questions still find no right answer. Some of them need synonyms, and skim has no list of synonyms.
 - The one-name search and the first list do not move vendored files. Only the second list does.
-- One line of 5 MiB that is full of hits inside words needs 1.75 times the CPU time (0.11 s, before: 0.07 s). This is a rare case.
+- One line of 5 MiB that is full of hits inside words needs 1.75 times the CPU time (0.11 s, before: 0.07 s).
+  If the line and the word repeat one letter, it is up to 4 times (0.36 s, before: 0.09 s). These are rare cases.
 
 ## [3.20.0] - 2026-12-30
 
