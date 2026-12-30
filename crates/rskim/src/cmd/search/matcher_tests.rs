@@ -518,7 +518,7 @@ fn a_hit_in_text_without_case_or_with_a_leading_separator_starts_a_word_part() {
 }
 
 #[test]
-fn a_refused_hit_goes_on_by_one_character_of_any_width() {
+fn a_refused_hit_goes_on_at_the_next_word_part_after_letters_of_any_width() {
     // Lower-case letters of two, three and four bytes.
     for word in ["ébis", "ḁbis", "𐐨bis"] {
         assert_hits(word, &[&format!("x{word}{word}")], WordHit::Inside);
@@ -533,34 +533,40 @@ fn a_refused_hit_goes_on_by_one_character_of_any_width() {
 }
 
 #[test]
-fn the_word_part_checks_are_at_most_the_hits() {
+fn the_word_part_checks_are_at_most_the_characters() {
     let matcher = any_case("aa");
-    for (line, hits) in [
+    for (line, most) in [
         ("none here".to_owned(), 0),
-        (format!("x{}", "a".repeat(100)), 99),
-        (format!("x{} aa", "a".repeat(100)), 100),
+        // One check for each letter after the first one.
+        (format!("x{}", "a".repeat(100)), 100),
+        // The space starts a word part, and the hit after it is accepted.
+        (format!("x{} aa", "a".repeat(100)), 102),
         // The first accepted hit ends the search.
         ("aa aa aa".to_owned(), 1),
     ] {
         let before = PART_CHECKS.with(std::cell::Cell::get);
         matcher.word_hit(&line);
         let checks = PART_CHECKS.with(std::cell::Cell::get) - before;
-        assert_eq!(checks, hits, "{line:?}");
+        assert_eq!(checks, most, "{line:?}");
     }
 }
 
 #[test]
 fn the_refused_hits_of_a_long_word_read_a_line_a_bounded_number_of_times() {
+    // The word holds a digit, so a word part starts in each refused hit.
+    let word = "a1a".repeat(400);
+    let line = format!("{} {word}", "aa1".repeat(8_000));
+    assert_hits(&word, &[&line], WordHit::Inside);
+    // A short word of the same kind reads the whole line.
+    assert_hits(
+        "a1a",
+        &[&format!("{} a1a", "aa1".repeat(8_000))],
+        WordHit::PartStart,
+    );
+    // One long run has no such place, so the search goes on after it at once.
     let run = "a".repeat(10_000);
     let word = "a".repeat(1_000);
-    let line = format!("x{run} {word}");
-    let before = PART_CHECKS.with(std::cell::Cell::get);
-    assert_hits(&word, &[&line], WordHit::Inside);
-    let checks = PART_CHECKS.with(std::cell::Cell::get) - before;
-    // 11,002 bytes, 4 times, at 1,000 bytes for each hit, and the last hit.
-    assert_eq!(checks, 45);
-    // A short word reads the whole line, also when it overlaps itself.
-    assert_hits("aaaa", &[&format!("x{run} aaaa")], WordHit::PartStart);
+    assert_hits(&word, &[&format!("x{run} {word}")], WordHit::PartStart);
     // A long word that does not overlap itself reads the whole line too.
     let plain = format!("b{}", "a".repeat(999));
     let line = format!("{} {plain}", format!("x{plain}").repeat(20));

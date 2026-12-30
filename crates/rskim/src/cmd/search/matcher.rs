@@ -180,15 +180,15 @@ impl Matcher {
     /// the start of a word part. It stops at the first such hit.
     ///
     /// A refused hit can hold the start of the next one, so the search goes on
-    /// one whole character after its start. Each step starts later than the one
-    /// before it, so the steps and the checks are at most the hits of the line,
-    /// and those are at most its characters. A check reads at most one
-    /// character before the hit and two from its start.
+    /// at the next start of a word part after the start of the hit. A hit before
+    /// that place would be refused too. The place only moves forward, so all the
+    /// checks of one line are at most its characters.
     ///
     /// Each step can read the whole word again, so the refused hits may hold
     /// at most [`REFUSED_HIT_READS`] times the bytes of the line. After that,
     /// the line counts as [`WordHit::Inside`]. The limit needs a word that
-    /// overlaps itself more often than that, along most of the line.
+    /// holds the start of a word part and overlaps itself more often than that,
+    /// along most of the line.
     pub(super) fn word_hit(&self, line: &str) -> WordHit {
         let mut found = WordHit::None;
         let mut from = 0;
@@ -202,10 +202,10 @@ impl Matcher {
                 break;
             }
             left -= hit.len();
-            let Some(first) = line[hit.start()..].chars().next() else {
+            let Some(next) = next_word_part(line, hit.start()) else {
                 break;
             };
-            from = hit.start() + first.len_utf8();
+            from = next;
         }
         found
     }
@@ -256,6 +256,15 @@ fn starts_word_part(line: &str, at: usize) -> bool {
         }
         _ => true,
     }
+}
+
+/// The first start of a word part after byte `at` of `line`.
+fn next_word_part(line: &str, at: usize) -> Option<usize> {
+    line[at..]
+        .char_indices()
+        .skip(1)
+        .map(|(offset, _)| at + offset)
+        .find(|&next| starts_word_part(line, next))
 }
 
 /// The matches of one line; see [`Matcher::matches`].
