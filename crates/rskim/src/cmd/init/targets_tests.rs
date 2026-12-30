@@ -110,7 +110,7 @@ const STALE_BLOCK: &str = "<!-- skim-start v0.0.1 -->\nold text\n<!-- skim-end -
 // ============================================================================
 
 #[test]
-fn the_table_names_the_five_agents_with_their_folders_and_frontmatter() {
+fn the_table_names_the_agents_with_their_folders_and_frontmatter() {
     let rows: Vec<_> = TARGETS
         .iter()
         .map(|a| (a.name, a.root, a.dir, a.file, a.frontmatter))
@@ -136,6 +136,7 @@ fn the_table_names_the_five_agents_with_their_folders_and_frontmatter() {
                 "skim.md",
                 Some("---\ntrigger: always_on\n---\n\n")
             ),
+            ("Grok Build", ".grok", ".grok", "AGENTS.md", None),
         ]
     );
 }
@@ -159,15 +160,25 @@ const FIRST_MATCH_FILES: &[&str] = &[
 ];
 
 #[test]
-fn no_row_names_a_file_that_an_agent_reads_before_other_instruction_files() {
+fn a_row_for_a_first_match_file_lists_the_other_guides_and_skim_does_not_own_it() {
     for agent in TARGETS {
-        assert!(
-            !FIRST_MATCH_FILES.contains(&agent.file),
-            "{}: {} is a shared or first-match file",
+        let is_first_match = FIRST_MATCH_FILES.contains(&agent.file);
+        assert_eq!(
+            is_first_match,
+            !agent.other_guides.is_empty(),
+            "{}: {}",
             agent.name,
             agent.file
         );
-        assert_eq!(agent.file, "skim.md", "{}: skim owns skim.md", agent.name);
+        assert_eq!(agent.format().owned, !is_first_match, "{}", agent.name);
+        assert!(
+            is_first_match || agent.file == "skim.md",
+            "{}: skim owns skim.md",
+            agent.name
+        );
+        for name in agent.other_guides {
+            assert_eq!(*name, name.to_ascii_lowercase(), "{}", agent.name);
+        }
     }
 }
 
@@ -187,7 +198,8 @@ fn every_row_stays_inside_its_root_in_the_home_folder() {
         }
         let dir = Path::new(agent.dir);
         assert!(
-            dir.starts_with(agent.root) && dir != Path::new(agent.root),
+            dir.starts_with(agent.root)
+                && (dir != Path::new(agent.root) || !agent.other_guides.is_empty()),
             "{}: the rules folder {} is not inside the root {}",
             agent.name,
             agent.dir,

@@ -88,7 +88,9 @@ fn verify_agent_installed(
         AgentKind::Crush => ("crush", "Install Crush: npm install -g @charmland/crush"),
         AgentKind::ClaudeCode => return Ok(()),
     };
-    if !(env.is_installed(agent)? || named && crate::runner::program_resolves(program)) {
+    let named_and_there =
+        || named && (state.config_dir.is_dir() || crate::runner::program_resolves(program));
+    if !(env.is_installed(agent)? || named_and_there()) {
         anyhow::bail!(
             "{} does not appear to be installed (config dir not found: {})\nhint: {}",
             agent.display_name(),

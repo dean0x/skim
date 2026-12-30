@@ -71,10 +71,13 @@ Global auto-detect also adds guidance for these agents without hooks:
 | Roo Code | `~/.roo/rules/skim.md` | None |
 | Cline | `~/.cline/rules/skim.md` | `CLINE_DIR` |
 | Augment | `~/.augment/rules/skim.md` | None |
-| Windsurf/Devin | `~/.devin/rules/skim.md` | None |
+| Windsurf, Devin CLI | `~/.devin/rules/skim.md` | None |
+| Grok Build | `~/.grok/AGENTS.md` | None |
 
 Crush also uses `~/.local/share/crush` as an install marker. Cursor also uses its desktop and CLI data folders.
-Skim finds Windsurf/Devin if `~/.devin` or `~/.config/devin` exists.
+A `~/.cursor` folder shows Cursor only if it holds a file that skim did not write.
+Skim finds Devin CLI if `~/.config/devin` exists, and Windsurf if only `~/.devin` exists. Both read the same file.
+`~/.grok/AGENTS.md` is your file: skim adds a marked block to it. Skim does not make this file if the folder holds a guide with another name, for example `CLAUDE.md`.
 Skim skips guidance-only agents with `--agent`, `--project` or `--no-guidance`.
 
 After an upgrade, run `skim init` again in the same scope to refresh the guidance.

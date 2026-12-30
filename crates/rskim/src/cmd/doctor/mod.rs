@@ -841,8 +841,9 @@ fn print_guidance_section() {
     }
 }
 
-/// Mark each project file whose first agent takes no project install here, so
-/// that the remedy is a command that works in this folder.
+/// Mark each project file whose first agent takes no project install here, and
+/// each global file whose only reader is an agent that is not installed. Then the
+/// remedy is a command that fits.
 fn mark_global_setups(
     facts: &mut [crate::cmd::init::GuidanceFact],
     env: &crate::cmd::session::DetectionEnv,
@@ -855,6 +856,11 @@ fn mark_global_setups(
             && project_install_is_global(agent, env)
         {
             fact.scope = FileScope::ProjectOfGlobalSetup;
+        }
+        if let (FileScope::Global, &[Reader::Agent(agent)]) = (fact.scope, &fact.readers[..])
+            && !env.is_installed(agent).unwrap_or(true)
+        {
+            fact.scope = FileScope::GlobalOfAbsentAgent;
         }
     }
 }
@@ -901,10 +907,14 @@ fn guidance_line(fact: &crate::cmd::init::GuidanceFact, version: &str) -> String
     let path = crate::cmd::display_path(&fact.shown);
     let remedy = guidance_remedy(fact);
     let verb = match fact.scope {
-        FileScope::ProjectOfGlobalSetup => "remove",
+        FileScope::ProjectOfGlobalSetup | FileScope::GlobalOfAbsentAgent => "remove",
         FileScope::Global | FileScope::Project => "replace",
     };
     let (glyph, detail) = match &fact.state {
+        GuidanceState::Current if fact.scope == FileScope::GlobalOfAbsentAgent => (
+            "⚠",
+            format!("current (v{version}), but the agent is not installed — {remedy} to remove it"),
+        ),
         GuidanceState::Current => ("✓", format!("current (v{version})")),
         GuidanceState::Stale {
             marker: Marker::Semver(found),
@@ -958,6 +968,9 @@ fn guidance_remedy(fact: &crate::cmd::init::GuidanceFact) -> String {
     match (agent, fact.scope) {
         (None, _) => "run `skim init`".to_string(),
         (Some(agent), FileScope::Global) => format!("run `skim init --agent {agent}`"),
+        (Some(agent), FileScope::GlobalOfAbsentAgent) => {
+            format!("run `skim init --uninstall --agent {agent}`")
+        }
         (Some(agent), FileScope::Project) => {
             format!("run `skim init --project --agent {agent}` in this folder")
         }

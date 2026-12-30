@@ -393,6 +393,9 @@ impl DetectionEnv {
     }
 
     /// Detect from folders only. An alternate install marker does not move the setup path.
+    ///
+    /// Other programs make an empty `~/.cursor`. So this folder shows Cursor only
+    /// if it holds a file other than the rule of skim.
     pub(crate) fn is_installed(&self, agent: AgentKind) -> Result<bool, RelativeOverride> {
         self.checked_override(agent)?;
         let extra: &[&str] = match agent {
@@ -404,13 +407,50 @@ impl DetectionEnv {
             AgentKind::Crush => &[".local/share/crush"],
             _ => &[],
         };
-        Ok(self
-            .global_config(agent)
-            .is_some_and(|path| path.is_absolute() && path.is_dir())
-            || self.home_dir.as_ref().is_some_and(|home| {
-                home.is_absolute() && extra.iter().any(|path| home.join(path).is_dir())
-            }))
+        Ok(self.global_config(agent).is_some_and(|path| {
+            path.is_absolute()
+                && path.is_dir()
+                && (agent != AgentKind::Cursor || holds_other_files(&path, "rules/skim.mdc"))
+        }) || self.home_dir.as_ref().is_some_and(|home| {
+            home.is_absolute() && extra.iter().any(|path| home.join(path).is_dir())
+        }))
     }
+}
+
+/// The most entries that [`holds_other_files`] looks at.
+const MAX_FOLDER_ENTRIES: usize = 256;
+
+/// Whether the folder `dir` holds a file other than `own`, a path in `dir`.
+///
+/// Folders and the `.DS_Store` files of macOS do not count. The answer is `true`
+/// for a folder that cannot be read and for more than [`MAX_FOLDER_ENTRIES`].
+fn holds_other_files(dir: &Path, own: &str) -> bool {
+    let own = dir.join(own);
+    let mut folders = vec![dir.to_path_buf()];
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return true;
+        };
+        for entry in entries {
+            seen += 1;
+            let Ok((entry, kind)) = entry.and_then(|entry| {
+                let kind = entry.file_type()?;
+                Ok((entry, kind))
+            }) else {
+                return true;
+            };
+            if seen > MAX_FOLDER_ENTRIES {
+                return true;
+            }
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if entry.file_name() != ".DS_Store" && entry.path() != own {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Time-based filter for session scanning.
