@@ -184,3 +184,63 @@ fn a_binary_named_like_a_tool_sweeps_and_does_not_run_the_tool() {
     assert!(gone(&old), "the old entry goes");
     assert!(!ran.exists(), "the tool did not run");
 }
+
+/// The cache entries of `cache`.
+fn entries(cache: &Path) -> Vec<PathBuf> {
+    fs::read_dir(cache)
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect()
+}
+
+/// The stderr of a read without the line about a `--tokens` step-down. A read
+/// from the cache does not print that line.
+fn without_step_line(stderr: &str) -> String {
+    stderr
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("[skim] token budget: escalated"))
+        .collect()
+}
+
+/// A lost entry costs one new transform and changes no byte of a read. A
+/// `--symbol` read and a `--tokens` read keep their notice in the entry.
+#[test]
+fn a_read_after_a_sweep_prints_what_it_printed_before() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("shapes.ts");
+    let source: String = ["area", "volume", "weight"]
+        .iter()
+        .map(|name| {
+            format!(
+                "export function {name}(sides: number[]): number {{\n{}  return total;\n}}\n\n",
+                "  const total = sides.reduce((sum, side) => sum * side, 1);\n".repeat(6)
+            )
+        })
+        .collect();
+    fs::write(&file, source).unwrap();
+
+    for args in [&[][..], &["--symbol", "volume"], &["--tokens", "30"]] {
+        let cache = TempDir::new().unwrap();
+        let cold = read(cache.path(), args, &file);
+        let written = entries(cache.path());
+        assert_eq!(written.len(), 1, "{args:?}: the cold read writes an entry");
+        let warm = read(cache.path(), args, &file);
+
+        set_age(&written[0], 4 * DAY);
+        isolate(&mut common::skim(), cache.path())
+            .arg("--sweep-cache")
+            .assert()
+            .success();
+        assert!(
+            !written[0].exists(),
+            "{args:?}: the sweep removes the entry"
+        );
+        let again = read(cache.path(), args, &file);
+
+        assert!(cold.1.contains("[skim]"), "{args:?}: {cold:?}");
+        assert_eq!(warm.0, cold.0, "{args:?}: a warm read");
+        assert_eq!(warm.1, without_step_line(&cold.1), "{args:?}: a warm read");
+        assert_eq!(again, cold, "{args:?}: a read after the sweep");
+    }
+}
