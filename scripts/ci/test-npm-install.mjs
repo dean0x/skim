@@ -2,7 +2,7 @@
 /**
  * Install the packed npm packages with npm, and check the `skim` command.
  *
- * Usage: node scripts/ci/test-npm-install.mjs <skim-binary>
+ * Usage: node scripts/ci/test-npm-install.mjs target/<folder>/skim
  *
  * It runs only in CI, because it runs `npm install -g`. The prefix, the npm cache
  * and the home folder are new temporary folders.
@@ -30,9 +30,9 @@ if (!process.env.CI) {
   console.error('test-npm-install: it runs `npm install -g`, so it runs only in CI.');
   process.exit(2);
 }
-const [binary] = process.argv.slice(2);
-if (!binary) {
-  console.error('Usage: node scripts/ci/test-npm-install.mjs <skim-binary>');
+const binary = path.resolve(process.argv[2] ?? '');
+if (!binary.startsWith(path.join(ROOT, 'target') + path.sep) || path.basename(binary) !== BINARY_NAME) {
+  console.error(`Usage: node scripts/ci/test-npm-install.mjs target/<folder>/${BINARY_NAME}`);
   process.exit(2);
 }
 
@@ -100,8 +100,8 @@ function pack(version) {
   return packDir(mainDir);
 }
 
-const version = run(path.resolve(binary), ['--version']).trim().split(/\s+/)[1];
-assert.match(version, /^\d+\.\d+\.\d+/);
+const version = run(binary, ['--version']).trim().split(/\s+/)[1];
+assert.match(version, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/);
 const newerVersion = version.replace(/^(\d+\.\d+\.)(\d+)/, (_, start, last) => `${start}${Number(last) + 1}`);
 
 function install(prefix) {
