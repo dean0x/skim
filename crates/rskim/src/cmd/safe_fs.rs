@@ -16,7 +16,7 @@
 //! The parent folders of a path are not checked here. A caller that must stay
 //! inside a root checks them before it opens.
 
-use std::fs::{File, Permissions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read, Write as _};
 use std::path::Path;
 
@@ -41,12 +41,21 @@ pub(crate) enum OpenFailure {
 /// (`O_NOFOLLOW`) and does not block on a FIFO (`O_NONBLOCK`); the caller
 /// checks the handle with `fstat` before it reads. `O_NONBLOCK` has no effect
 /// on a regular file, so no read of a checked handle is non-blocking.
-#[cfg(unix)]
 pub(crate) fn open_no_follow(path: &Path) -> Result<File, OpenFailure> {
+    open_no_follow_with(File::options().read(true), path)
+}
+
+/// Open an existing file for writing by the rules of [`open_no_follow`]. It
+/// does not create the file and does not truncate it.
+pub(crate) fn open_no_follow_to_write(path: &Path) -> Result<File, OpenFailure> {
+    open_no_follow_with(File::options().write(true), path)
+}
+
+#[cfg(unix)]
+fn open_no_follow_with(options: &mut OpenOptions, path: &Path) -> Result<File, OpenFailure> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
-    File::options()
-        .read(true)
+    options
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
         .map_err(|e| match e.raw_os_error() {
@@ -56,17 +65,17 @@ pub(crate) fn open_no_follow(path: &Path) -> Result<File, OpenFailure> {
         })
 }
 
-/// Open for reading where `O_NOFOLLOW` does not exist: check the link status
-/// first, then open, then let the caller check the handle.
+/// Where `O_NOFOLLOW` does not exist: check the link status first, then open,
+/// then let the caller check the handle.
 #[cfg(not(unix))]
-pub(crate) fn open_no_follow(path: &Path) -> Result<File, OpenFailure> {
+fn open_no_follow_with(options: &mut OpenOptions, path: &Path) -> Result<File, OpenFailure> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => return Err(OpenFailure::Symlink),
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(OpenFailure::Missing),
         Err(e) => return Err(OpenFailure::Other(e)),
     }
-    File::open(path).map_err(|e| {
+    options.open(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             OpenFailure::Missing
         } else {

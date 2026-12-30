@@ -75,13 +75,16 @@ pub(crate) fn cache_root_from(override_dir: Option<PathBuf>) -> Option<PathBuf> 
         .or_else(|| dirs::cache_dir().map(|c| c.join("skim")))
 }
 
+/// The variable that moves the cache folder.
+const CACHE_DIR_ENV: &str = "SKIM_CACHE_DIR";
+
 /// Read `SKIM_CACHE_DIR` from the process environment as a `PathBuf`, if set.
 ///
 /// Single env-read entry point shared by [`cache_root`] and
 /// [`crate::cmd::hook_log::CacheEnv::from_process`] so the variable name is
 /// only referenced in one place (avoids PF-002 drift).
 pub(crate) fn read_cache_dir_env() -> Option<PathBuf> {
-    std::env::var_os("SKIM_CACHE_DIR").map(PathBuf::from)
+    std::env::var_os(CACHE_DIR_ENV).map(PathBuf::from)
 }
 
 /// Resolve the cache root from the process environment.
@@ -488,7 +491,8 @@ pub(crate) fn write_cache(params: &CacheWriteParams<'_>) -> Result<()> {
         hash,
         source_sha256,
     } = cache_key(&params.key)?;
-    let cache_file = get_cache_dir()?.join(format!("{hash}.json"));
+    let cache_dir = get_cache_dir()?;
+    let cache_file = cache_dir.join(format!("{hash}.json"));
 
     let mode = params.key.mode;
     let entry = CacheEntry {
@@ -525,6 +529,9 @@ pub(crate) fn write_cache(params: &CacheWriteParams<'_>) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&cache_file, fs::Permissions::from_mode(0o600))?;
     }
+
+    // Only a write adds to the cache, so only a write looks for a due sweep.
+    sweep::start_if_due(&cache_dir);
 
     Ok(())
 }

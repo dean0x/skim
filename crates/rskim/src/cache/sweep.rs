@@ -9,7 +9,10 @@
 
 use std::cmp::Reverse;
 use std::fs;
+use std::io;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// An entry goes when its last write is older than this.
@@ -114,6 +117,113 @@ fn sweep(dir: &Path, now: SystemTime, limits: &Limits) -> anyhow::Result<usize> 
         removed += usize::from(fs::remove_file(dir.join(&names[i])).is_ok());
     }
     Ok(removed)
+}
+
+/// The empty file whose mtime is the time of the last sweep claim.
+const STAMP_NAME: &str = "cache-sweep.stamp";
+/// The least time between two sweeps of one cache folder.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Claim the sweep of `dir`. At most one process gets `true` in each
+/// [`SWEEP_INTERVAL`].
+///
+/// A missing stamp is created and gives `false`, so a new cache folder is not
+/// swept before one interval.
+fn claim(dir: &Path) -> bool {
+    let stamp = dir.join(STAMP_NAME);
+    match fs::symlink_metadata(&stamp) {
+        Ok(meta) => meta.is_file() && is_due(&meta) && take_stamp(&stamp),
+        Err(error) => {
+            if error.kind() == io::ErrorKind::NotFound {
+                // A stamp that cannot be made means no sweep.
+                let _ = create_stamp(&stamp);
+            }
+            false
+        }
+    }
+}
+
+/// True unless the stamp is younger than [`SWEEP_INTERVAL`]. A time in the
+/// future is due: a clock that was wrong must not stop the sweep for ever.
+///
+/// The clock is read after `meta`, so a claim of another process that `meta`
+/// holds is not in the future.
+fn is_due(meta: &fs::Metadata) -> bool {
+    meta.modified().is_ok_and(|claimed| {
+        !SystemTime::now()
+            .duration_since(claimed)
+            .is_ok_and(|age| age < SWEEP_INTERVAL)
+    })
+}
+
+fn create_stamp(stamp: &Path) -> io::Result<()> {
+    let mut options = fs::File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(stamp).map(drop)
+}
+
+/// Set the time of a due stamp to now, under its lock. It follows no link, and
+/// a lock that another process holds gives `false`.
+fn take_stamp(stamp: &Path) -> bool {
+    let Ok(file) = crate::cmd::open_no_follow_to_write(stamp) else {
+        return false;
+    };
+    if file.try_lock().is_err() {
+        return false;
+    }
+    // Another process can claim between the first look and the lock.
+    let claimed = file
+        .metadata()
+        .is_ok_and(|meta| meta.is_file() && is_due(&meta))
+        && file.set_modified(SystemTime::now()).is_ok();
+    // The close of the file also releases the lock.
+    let _ = file.unlock();
+    claimed
+}
+
+/// Start a sweep of `dir` in a new process if one is due. Call it after a cache
+/// write. It does not wait for the sweep.
+pub(super) fn start_if_due(dir: &Path) {
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+    start_if_due_once(&CHECKED, dir);
+}
+
+/// [`start_if_due`], at most one time for each `checked`: a run that writes many
+/// entries looks at the stamp one time.
+fn start_if_due_once(checked: &AtomicBool, dir: &Path) {
+    if checked.swap(true, Ordering::Relaxed) || !claim(dir) {
+        return;
+    }
+    if let Err(error) = start_sweeper(dir) {
+        crate::debug_log!("[skim] the cache sweep did not start: {error:#}");
+    }
+}
+
+/// Start skim with [`SWEEP_FLAG`] for `dir`, with no input and no output.
+fn start_sweeper(dir: &Path) -> anyhow::Result<()> {
+    // The binary itself, not a wrapper link to it.
+    let mut command = Command::new(crate::cmd::resolve_skim_binary()?);
+    command
+        .arg(SWEEP_FLAG)
+        .env(super::CACHE_DIR_ENV, dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // The name selects what skim does, so no file name of the binary can
+        // select a wrapped tool. A group of its own keeps a signal for the
+        // group of the caller away from the sweep.
+        command.arg0("skim").process_group(0);
+    }
+    command.spawn()?;
+    Ok(())
 }
 
 /// Sweep the cache folder of this process. It prints nothing.
@@ -318,5 +428,117 @@ mod tests {
 
         assert_eq!(sweep(dir.path(), now, &limits).unwrap(), 1);
         assert_eq!(names(dir.path()), vec![entry_name(2)]);
+    }
+
+    fn stamp_of(dir: &Path) -> PathBuf {
+        dir.join(STAMP_NAME)
+    }
+
+    fn mtime(path: &Path) -> SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn claim_creates_a_missing_stamp_and_is_not_due() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!claim(dir.path()));
+        assert!(stamp_of(dir.path()).is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(stamp_of(dir.path())).unwrap().permissions();
+            assert_eq!(mode.mode() & 0o777, 0o600);
+        }
+        assert!(!claim(dir.path()), "a new stamp is young");
+    }
+
+    #[test]
+    fn claim_is_not_due_while_the_stamp_is_young() {
+        let dir = tempfile::tempdir().unwrap();
+        let young = SystemTime::now() - DAY + Duration::from_secs(600);
+        write_at(&stamp_of(dir.path()), young);
+        let before = mtime(&stamp_of(dir.path()));
+        assert!(!claim(dir.path()));
+        assert_eq!(mtime(&stamp_of(dir.path())), before);
+    }
+
+    #[test]
+    fn claim_of_an_old_stamp_succeeds_one_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = SystemTime::now();
+        write_at(&stamp_of(dir.path()), start - 2 * DAY);
+        assert!(claim(dir.path()));
+        assert!(mtime(&stamp_of(dir.path())) > start - DAY);
+        assert!(!claim(dir.path()));
+    }
+
+    /// A clock that was wrong must not stop the sweep for ever.
+    #[test]
+    fn claim_of_a_stamp_from_the_future_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        write_at(&stamp_of(dir.path()), SystemTime::now() + 30 * DAY);
+        assert!(claim(dir.path()));
+        assert!(!claim(dir.path()));
+    }
+
+    #[test]
+    fn two_claims_at_one_time_give_one_sweep() {
+        for round in 0..50 {
+            let dir = tempfile::tempdir().unwrap();
+            write_at(&stamp_of(dir.path()), SystemTime::now() - 2 * DAY);
+            let barrier = std::sync::Barrier::new(2);
+            let claimed = std::thread::scope(|scope| {
+                let one = || {
+                    barrier.wait();
+                    claim(dir.path())
+                };
+                let first = scope.spawn(one);
+                let second = scope.spawn(one);
+                usize::from(first.join().unwrap()) + usize::from(second.join().unwrap())
+            });
+            assert_eq!(claimed, 1, "round {round}");
+        }
+    }
+
+    #[test]
+    fn claim_does_nothing_while_another_holds_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        write_at(&stamp_of(dir.path()), SystemTime::now() - 2 * DAY);
+        let holder = fs::File::options()
+            .write(true)
+            .open(stamp_of(dir.path()))
+            .unwrap();
+        holder.lock().unwrap();
+        assert!(!claim(dir.path()));
+        holder.unlock().unwrap();
+        assert!(claim(dir.path()));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn claim_refuses_a_stamp_that_is_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        write_at(&target, SystemTime::now() - 2 * DAY);
+        let before = mtime(&target);
+        std::os::unix::fs::symlink(&target, stamp_of(dir.path())).unwrap();
+
+        assert!(!claim(dir.path()));
+        // A link that takes the place of the stamp after the first look.
+        assert!(!take_stamp(&stamp_of(dir.path())));
+
+        assert_eq!(mtime(&target), before);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "{}");
+    }
+
+    #[test]
+    fn one_process_looks_at_the_stamp_one_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let checked = AtomicBool::new(false);
+        start_if_due_once(&checked, dir.path());
+        assert!(stamp_of(dir.path()).is_file(), "the first write looks");
+        fs::remove_file(stamp_of(dir.path())).unwrap();
+        start_if_due_once(&checked, dir.path());
+        assert!(!stamp_of(dir.path()).exists(), "a later write does not");
     }
 }

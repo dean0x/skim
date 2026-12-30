@@ -51,3 +51,136 @@ fn sweep_flag_removes_old_entries_and_prints_nothing() {
     assert!(!old.exists(), "the old entry goes");
     assert!(young.exists(), "the young entry stays");
 }
+
+/// A source file in its own folder.
+fn source() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("greet.ts");
+    fs::write(
+        &file,
+        "export function greet(name: string): string {\n  return `Hello ${name}`;\n}\n",
+    )
+    .unwrap();
+    (dir, file)
+}
+
+fn read(cache: &Path, args: &[&str], file: &Path) -> (String, String) {
+    let output = isolate(&mut common::skim(), cache)
+        .args(args)
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+fn stamp(cache: &Path) -> PathBuf {
+    cache.join("cache-sweep.stamp")
+}
+
+/// A stamp that makes a sweep due.
+fn old_stamp(cache: &Path) {
+    fs::write(stamp(cache), "").unwrap();
+    set_age(&stamp(cache), 2 * DAY);
+}
+
+fn mtime(path: &Path) -> SystemTime {
+    fs::metadata(path).unwrap().modified().unwrap()
+}
+
+/// Wait at most 10 seconds for the sweep process to remove `path`.
+fn gone(path: &Path) -> bool {
+    for _ in 0..200 {
+        if !path.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn first_write_creates_the_stamp_and_sweeps_nothing() {
+    let cache = TempDir::new().unwrap();
+    let (_dir, file) = source();
+    let old = entry(cache.path(), 1, 4 * DAY);
+
+    read(cache.path(), &[], &file);
+
+    assert!(stamp(cache.path()).is_file());
+    assert!(old.exists());
+}
+
+#[test]
+fn cold_read_with_an_old_stamp_sweeps_and_prints_the_same() {
+    let (_dir, file) = source();
+    let without = TempDir::new().unwrap();
+    let expected = read(without.path(), &[], &file);
+    let cache = TempDir::new().unwrap();
+    old_stamp(cache.path());
+    let old = entry(cache.path(), 1, 4 * DAY);
+    let young = entry(cache.path(), 2, DAY);
+
+    assert_eq!(read(cache.path(), &[], &file), expected);
+
+    assert!(gone(&old), "the old entry goes");
+    assert!(young.exists());
+}
+
+/// The claim runs before the read ends. So an old stamp that stays old shows
+/// that nothing started.
+#[test]
+fn a_read_that_writes_no_entry_starts_nothing() {
+    let cache = TempDir::new().unwrap();
+    let (_dir, file) = source();
+    let cold = read(cache.path(), &[], &file);
+    old_stamp(cache.path());
+    let before = mtime(&stamp(cache.path()));
+    let old = entry(cache.path(), 1, 4 * DAY);
+
+    assert_eq!(read(cache.path(), &[], &file), cold, "a warm read");
+    read(cache.path(), &["--no-cache"], &file);
+
+    assert_eq!(mtime(&stamp(cache.path())), before);
+    assert!(old.exists());
+}
+
+/// The sweep process is skim also when the file of the binary has the name of a
+/// tool that skim wraps. It must not run that tool with `--sweep-cache`.
+#[test]
+#[cfg(unix)]
+fn a_binary_named_like_a_tool_sweeps_and_does_not_run_the_tool() {
+    use std::os::unix::process::CommandExt as _;
+
+    let bin = TempDir::new().unwrap();
+    let named = bin.path().join("git");
+    common::copy_skim_bin(&named);
+    let stubs = TempDir::new().unwrap();
+    let ran = stubs.path().join("ran");
+    common::write_stub_script(
+        stubs.path(),
+        "git",
+        &format!("#!/bin/sh\ntouch '{}'\n", ran.display()),
+    );
+    let (_dir, file) = source();
+    let cache = TempDir::new().unwrap();
+    old_stamp(cache.path());
+    let old = entry(cache.path(), 1, 4 * DAY);
+
+    let mut command = std::process::Command::new(&named);
+    command
+        .arg0("skim")
+        .arg(&file)
+        .env("PATH", common::stub_path(stubs.path()))
+        .env("SKIM_CACHE_DIR", cache.path())
+        .env("SKIM_ANALYTICS_DB", cache.path().join("analytics.db"))
+        .env("SKIM_DISABLE_ANALYTICS", "1");
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    assert!(gone(&old), "the old entry goes");
+    assert!(!ran.exists(), "the tool did not run");
+}
