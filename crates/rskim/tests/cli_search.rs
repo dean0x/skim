@@ -4102,3 +4102,154 @@ fn the_pages_of_a_mixed_word_list_join_to_the_whole_list() {
         assert_eq!(joined, whole, "--limit {limit}");
     }
 }
+
+#[test]
+fn a_mixed_page_counts_the_full_files_after_it_as_the_larger_limit_lists_them() {
+    let repo = SearchRepo::new();
+    // The full files hold the words inside other words only, so the new order
+    // brings the partial files between them.
+    for i in 0..4 {
+        repo.write(&format!("src/full{i}.rs"), "// xfetch xdata\n");
+    }
+    for i in 0..8 {
+        repo.write(&format!("src/part{i}.rs"), "// fetch\n");
+    }
+    repo.track_all();
+    let search = |args: &[&str]| {
+        let run = repo.search(&[&["fetch data"], args].concat());
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        run
+    };
+    let not_listed = |run: &Run| -> Vec<String> {
+        run.lines()
+            .into_iter()
+            .filter(|line| line.starts_with("not listed: "))
+            .map(str::to_owned)
+            .collect()
+    };
+
+    // Each expected number comes from the whole answer, not from a page.
+    let whole = json_of(&search(&["--limit", "40", "--json"]));
+    let files: Vec<(&str, bool)> = whole["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            (
+                file["path"].as_str().unwrap(),
+                file["words_matched"] == file["words_total"],
+            )
+        })
+        .collect();
+    assert_eq!(whole["total_files"], files.len());
+    let full: Vec<&str> = files.iter().filter(|f| f.1).map(|f| f.0).collect();
+    assert_eq!(whole["files_with_all_words"], full.len());
+    let heading = format!("files: {} hold all 2 words", full.len());
+
+    let (on_page, after) = files.split_at(3);
+    let full_after = after.iter().filter(|f| f.1).count();
+    let other_after = after.len() - full_after;
+    assert!(
+        on_page.iter().any(|f| f.1) && on_page.iter().any(|f| !f.1),
+        "the page has both kinds: {files:?}"
+    );
+    assert!(
+        full_after > 1 && other_after > 1,
+        "both kinds stand after the page: {files:?}"
+    );
+    let reach = files.iter().rposition(|f| f.1).unwrap() + 1;
+    let page = search(&["--limit", "3"]);
+    assert!(
+        page.lines().iter().any(|line| line.starts_with(&heading)),
+        "{}",
+        page.stdout
+    );
+    assert_eq!(
+        not_listed(&page),
+        [
+            format!(
+                "not listed: {full_after} more files hold all 2 words (--limit {reach} lists them)"
+            ),
+            format!(
+                "not listed: {other_after} more files hold some of the words (--limit N lists more)"
+            ),
+        ],
+        "{}",
+        page.stdout
+    );
+
+    // The stated limit lists each full file. Only partial files stand after it.
+    let larger = search(&["--limit", &reach.to_string()]);
+    let listed = word_headers(&larger.stdout);
+    assert!(
+        full.iter().all(|path| listed.iter().any(|p| p == path)),
+        "{}",
+        larger.stdout
+    );
+    let rest = files.len() - reach;
+    assert!(rest > 1, "partial files stand after it: {files:?}");
+    assert_eq!(
+        not_listed(&larger),
+        [format!(
+            "not listed: {rest} more files hold some of the words (--limit N lists more)"
+        )],
+        "{}",
+        larger.stdout
+    );
+}
+
+#[test]
+fn a_case_or_whole_word_flag_gives_a_word_list_no_new_order() {
+    let repo = SearchRepo::new();
+    // Three files hold both words inside other words. The others hold one word
+    // at its start, the vendored file and the translation file most often.
+    for i in 0..3 {
+        repo.write(&format!("src/full{i}.rs"), "// xfetch xdata\n");
+    }
+    for i in 0..2 {
+        repo.write(&format!("src/part{i}.rs"), "// fetch\n");
+    }
+    repo.write("vendor/dep.rs", "// fetch\n".repeat(5));
+    repo.write("i18n/de.po", "msgid \"fetch\"\n".repeat(4));
+    repo.track_all();
+    let paths = |flags: &[&str]| -> Vec<String> {
+        let run = repo.search(&[&["fetch data", "--json"], flags].concat());
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        json_of(&run)["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    assert_eq!(
+        paths(&[]),
+        [
+            "src/full0.rs",
+            "src/part0.rs",
+            "src/full1.rs",
+            "src/part1.rs",
+            "src/full2.rs",
+            "vendor/dep.rs",
+            "i18n/de.po",
+        ]
+    );
+    for flag in ["-i", "-S"] {
+        assert_eq!(
+            paths(&[flag]),
+            ["src/full0.rs", "src/full1.rs", "src/full2.rs"],
+            "{flag}"
+        );
+    }
+    // No file holds both whole words. The list of today puts more hits first.
+    assert_eq!(
+        paths(&["-w"]),
+        [
+            "vendor/dep.rs",
+            "i18n/de.po",
+            "src/part0.rs",
+            "src/part1.rs"
+        ]
+    );
+}
