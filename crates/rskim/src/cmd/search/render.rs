@@ -2041,7 +2041,9 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
     let rest = hidden.saturating_sub(full);
     if rest > 0 {
         let verb = if rest == 1 { "holds" } else { "hold" };
-        let some = if full > 0 { "some of " } else { "" };
+        // Under the counted word rule the full files after the page are
+        // counted apart, so each file of this line holds only some words.
+        let some = if scan.counted_words { "some of " } else { "" };
         out.line(&format!(
             "not listed: {} {verb} {some}the words (--limit N lists more)",
             plural(rest as u64, "more file")

@@ -3239,6 +3239,32 @@ fn a_page_counts_the_full_and_the_weaker_files_after_it_apart() {
 }
 
 #[test]
+fn only_weaker_files_after_a_page_hold_some_of_the_words() {
+    let files = [
+        ("f1.rs", "// alpha beta\n"),
+        ("f2.rs", "// alpha beta\n"),
+        ("p.rs", "// alpha\n"),
+        ("r.rs", "// alpha\n"),
+    ];
+    for (count, note) in [
+        (3, "1 more file holds some of the words"),
+        (4, "2 more files hold some of the words"),
+    ] {
+        let (query, scan) = word_scan(&files[..count], &["alpha beta"]);
+        let output = render_with(&query, &scan, limited(2, 0), Format::Text).stdout;
+        assert!(
+            output.contains("\nf1.rs  ") && output.contains("\nf2.rs  "),
+            "both full files are on the page: {output}"
+        );
+        assert!(
+            output.contains(&format!("\nnot listed: {note} (--limit N lists more)\n")),
+            "{output}"
+        );
+        assert_eq!(output.matches("not listed:").count(), 1, "{output}");
+    }
+}
+
+#[test]
 fn a_limit_above_the_largest_one_is_not_offered() {
     assert_eq!(
         full_files_remedy(0, 3, MAX_LIMIT - 1),
