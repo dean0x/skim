@@ -126,7 +126,7 @@ const STAMP_NAME: &str = "cache-sweep.stamp";
 const SWEEP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Claim the sweep of `dir`. At most one process gets `true` in each
-/// [`SWEEP_INTERVAL`].
+/// [`SWEEP_INTERVAL`], unless the clock moves back.
 ///
 /// A missing stamp is created and gives `false`, so a new cache folder is not
 /// swept before one interval.
@@ -227,8 +227,28 @@ fn start_sweeper(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Sweep the cache folder of this process. It prints nothing.
+/// The end of the file descriptors that [`close_inherited_files`] closes.
+#[cfg(unix)]
+const INHERITED_FD_END: libc::c_int = 1024;
+
+/// Close each file that this process got from its caller, except the standard
+/// three. `skim FILE 3>&1 | cat` gives the pipe on descriptor 3, and the reader
+/// would wait for the end of the sweep.
+#[cfg(unix)]
+fn close_inherited_files() {
+    for fd in 3..INHERITED_FD_END {
+        // SAFETY: the sweep process calls this before it opens a file or starts
+        // a thread, so nothing in it owns a descriptor from 3 up. A number that
+        // is not open gives EBADF, which has no effect.
+        unsafe { libc::close(fd) };
+    }
+}
+
+/// Sweep the cache folder of this process. It prints nothing. Call it only in a
+/// process that does nothing else: it closes the inherited files.
 pub(crate) fn run() {
+    #[cfg(unix)]
+    close_inherited_files();
     if let Some(dir) = super::cache_root() {
         // Best effort: the next sweep does what this one could not.
         let _ = sweep(&dir, SystemTime::now(), &LIMITS);
