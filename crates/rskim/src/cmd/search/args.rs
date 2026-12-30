@@ -879,7 +879,8 @@ The PATTERN is a literal. It gives one of two views.
                        lists files with fewer words.
                        The second list uses only the words that count. File kind comes first.
                        Then rare words count more. A hit must start a word part.
-                       It can list a file that holds only some of the words.
+                       It can list a file that holds only some of the words. A file that is
+                       not in the first ten of the first list needs two of these words.
                        In the second list only, these rank with generated files, at the end:
                        .min.js, .min.css, .po and .pot files, and all files in a folder named
                        vendor, vendored, third_party, third-party, node_modules, bower_components.
