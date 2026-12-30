@@ -91,7 +91,9 @@ Use `skim init --wrappers` to install PATH wrappers.
 After `npm install -g rskim` on macOS or Linux, the `skim` command is a Node script that starts the native program.
 `skim init` puts the native program in the place of this script, so each command starts without Node.
 An npm update brings the script back. All commands still work. Run `skim init` again after the update.
-Installs with pnpm, Yarn or Bun, project installs and Windows keep the script. `skim init --project` and `--uninstall` do not change it.
+Installs with pnpm, Yarn or Bun and project installs keep the script. `skim init --project` and `--uninstall` do not change it.
+If you cannot write to the npm folder (for example, after `sudo npm install -g`), the script stays and `skim init` prints a note.
+`skim init` does not run on Windows, so the command always starts through the script there.
 
 Use `--dry-run` to see the changes without a write.
 `skim init --uninstall` lists the changes, including old setup files, and asks once for the whole run.
@@ -104,6 +106,7 @@ Use `--yes` to skip that question.
 ## Check the installation (`skim doctor`)
 
 - `skim doctor` checks the installation. It reports which `skim` on `$PATH` wins, the hook state for each agent, wrapper targets and staleness relative to repo HEAD. It exits 0 when healthy and 1 on drift. A winner at a different path is advisory only if skim verifies identical file bytes and exact version and commit matches. If skim cannot verify the match, it reports drift.
+  - The Node script of a global npm install is healthy if it starts the running program, with the same version and commit.
   - A dev-pinned hook shows `⚠ … dev-pinned (binary commit <sha>)`. The line gives the pinned commit and the build commit. Use `skim doctor | grep dev-pinned` to check for a dev pin.
   - Doctor also reports PostToolUse hooks of other tools that can select Bash, in either scope or in `settings.local.json`. These notices do not change the exit code. Claude Code gives the model one PostToolUse result per call, so another hook can replace skim's output. Doctor does not check plugin hooks.
 - `skim rewrite` — command rewriting engine with `--hook` mode
