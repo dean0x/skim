@@ -882,7 +882,7 @@ The PATTERN is a literal. It gives one of two views.
                        It can list a file that holds only some of the words.
                        In the second list only, these rank with generated files, at the end:
                        .min.js, .min.css, .po and .pot files, and all files in a folder named
-                       vendor, vendored, third_party, third-party, node_modules, bower_components
+                       vendor, vendored, third_party, third-party, node_modules, bower_components.
                        They stay in the results.
                        The name test ignores case and matches whole tokens.
                        Each file keeps its best name line. A name needs two query words.
