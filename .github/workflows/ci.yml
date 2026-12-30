@@ -303,9 +303,10 @@ jobs:
           # the dispatch (cmd/dispatch.rs and main.rs), the rskim manifest, and
           # the pinned Rust version (.github/actions/setup-rust/).
           SEARCH_PATHS='^(crates/rskim/src/cmd/search/|crates/rskim/src/cmd/graph/|crates/rskim/src/cmd/registry\.rs$|crates/rskim/src/cmd/mod\.rs$|crates/rskim/src/cmd/safe_fs\.rs$|crates/rskim/src/cmd/execution\.rs$|crates/rskim/src/cmd/dispatch\.rs$|crates/rskim/src/output/mod\.rs$|crates/rskim/src/main\.rs$|crates/rskim/src/debug\.rs$|crates/rskim/src/analytics/mod\.rs$|crates/rskim/src/analytics/schema\.rs$|crates/rskim/src/tokens\.rs$|crates/rskim/Cargo\.toml$|crates/rskim-core/|crates/rskim-bench/|crates/rskim-oracle/|crates/rskim-research/|crates/rskim-tokens/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$|\.github/actions/setup-rust/)'
-          # What the npm Install job tests: the packages, and `skim init`, which
-          # changes the installed command.
-          NPM_PATHS='^(npm/|crates/rskim/src/cmd/init/|scripts/ci/test-npm-install\.mjs$|\.github/workflows/(ci|release)\.yml$)'
+          # What the npm Install job tests: the packages, `skim init`, which
+          # changes the installed command, and the code that init, the hook and
+          # doctor use for it.
+          NPM_PATHS='^(npm/|crates/rskim/src/cmd/init/|crates/rskim/src/cmd/hooks/|crates/rskim/src/cmd/doctor/|crates/rskim/src/cmd/safe_fs\.rs$|crates/rskim/src/main\.rs$|scripts/ci/test-npm-install\.mjs$|\.github/workflows/(ci|release)\.yml$)'
           npm=true
           case "$EVENT_NAME" in
             workflow_dispatch)

@@ -9,7 +9,9 @@
  *
  * macOS and Linux: `skim init` replaces the Node script with the native program.
  * An update brings the script back. The command and the hook work in each state.
- * Windows: the command always starts through the Node script.
+ * `skim doctor` accepts the script, and reports another install.
+ * Windows: the command always starts through the Node script, and `skim init`
+ * refuses.
  */
 import assert from 'assert';
 import { spawnSync } from 'child_process';
@@ -60,11 +62,19 @@ const env = {
   npm_config_update_notifier: 'false',
 };
 
-function run(command, args, options = {}) {
+/** Run a command that starts, and return its result with each exit status. */
+function exec(command, args, options = {}) {
   const result = spawnSync(command, args, { cwd: home, env, encoding: 'utf8', timeout: TIMEOUT, ...options });
   assert.ifError(result.error);
-  assert.strictEqual(result.status, 0,
-    `${command} ${args.join(' ')}: exit ${result.status}\n${result.stdout}\n${result.stderr}`);
+  return result;
+}
+
+const report = (command, result) =>
+  `${command}: exit ${result.status}\n${result.stdout}\n${result.stderr}`;
+
+function run(command, args, options) {
+  const result = exec(command, args, options);
+  assert.strictEqual(result.status, 0, report(`${command} ${args.join(' ')}`, result));
   return result.stdout;
 }
 
@@ -110,9 +120,11 @@ function install(prefix) {
   const commandPath = name => path.join(binDir, WINDOWS ? `${name}.cmd` : name);
   const launcher = path.join(packageDir, 'bin', 'skim');
   const native = path.join(packageDir, 'node_modules', '@rskim', PLATFORM_PACKAGE, BINARY_NAME);
-  const skim = (args, options = {}, name = 'skim') => WINDOWS
-    ? run(`"${commandPath(name)}"`, args, { shell: true, ...options })
-    : run(commandPath(name), args, options);
+  const start = (via, name, args, options = {}) => WINDOWS
+    ? via(`"${commandPath(name)}"`, args, { shell: true, ...options })
+    : via(commandPath(name), args, options);
+  const skim = (args, options, name = 'skim') => start(run, name, args, options);
+  const skimResult = (args, options) => start(exec, 'skim', args, options);
   const isScript = () => fs.readFileSync(launcher).subarray(0, 19).toString() === '#!/usr/bin/env node';
   const checkCommand = expected => {
     for (const name of ['skim', 'rskim']) {
@@ -120,7 +132,7 @@ function install(prefix) {
     }
     assert.strictEqual(skim(['-', '--language=rust'], { input: 'fn main() {}\n' }).includes('fn main'), true);
   };
-  return { prefix, packageDir, binDir, launcher, native, skim, isScript, checkCommand };
+  return { prefix, packageDir, binDir, launcher, native, skim, skimResult, isScript, checkCommand };
 }
 
 function runHook() {
@@ -138,7 +150,18 @@ function runHook() {
 const pinnedPath = () => /^export SKIM_HOOK_BINARY='(.*)'$/m
   .exec(fs.readFileSync(path.join(home, '.claude', 'hooks', 'skim-rewrite.sh'), 'utf8'))[1];
 
-const init = (target, ...args) => target.skim(['init', '--agent', 'claude-code', ...args]);
+const INIT = ['init', '--agent', 'claude-code'];
+const init = (target, ...args) => target.skim([...INIT, ...args]);
+
+/** `env` with `dirs` first on its `PATH`. */
+const withPath = dirs => ({ ...env, PATH: [...dirs, env.PATH].join(path.delimiter) });
+
+/** Run `skim doctor` of `target` with `dirs` first on `PATH`, and check its exit status. */
+function doctor(target, dirs, status) {
+  const result = target.skimResult(['doctor'], { env: withPath(dirs) });
+  assert.strictEqual(result.status, status, report('skim doctor', result));
+  return result.stdout;
+}
 
 function checkUninstall(target) {
   npm(target.prefix, 'uninstall', '-g', 'rskim');
@@ -164,6 +187,8 @@ function testUnix(packed, newer) {
     npm(target.prefix, 'install', '-g', `rskim@${OLD_VERSION}`);
     init(target);
     target.checkCommand(OLD_VERSION);
+    // An update keeps this path, so the old hook stays correct.
+    assert.strictEqual(pinnedPath(), target.native);
     runHook();
   });
   step('An update keeps the script, and the old hook works', () => {
@@ -176,22 +201,30 @@ function testUnix(packed, newer) {
     assert.match(init(target, '--dry-run'), /Would make the skim command start without Node/);
     assert.ok(target.isScript());
   });
-  step('skim init puts the native program in the place of the script', () => {
-    assert.match(init(target), /The skim command now starts without Node/);
+  step('skim init changes only the script of its own install', () => {
+    const others = [`rskim@${OLD_VERSION}`, packed].map((spec, index) => {
+      const other = install(path.join(work, `other-prefix-${index}`));
+      npm(other.prefix, 'install', '-g', spec);
+      assert.ok(other.isScript());
+      return { ...other, expected: spec === packed ? version : OLD_VERSION };
+    });
+    // A `skim init` that finds the script through PATH changes the wrong install.
+    const output = target.skim(INIT, { env: withPath(others.map(other => other.binDir)) });
+    assert.match(output, /The skim command now starts without Node/);
     checkNative();
+    assert.match(doctor(target, [target.binDir], 0), /\[running\]/);
+    for (const other of others) {
+      assert.ok(other.isScript(), `${other.expected} must keep its script`);
+      other.checkCommand(other.expected);
+      assert.match(doctor(target, [other.binDir, target.binDir], 1), /WINS — not the running binary/);
+      checkUninstall(other);
+    }
   });
   step('A second skim init and npm rebuild keep the native program', () => {
     assert.doesNotMatch(init(target), /without Node/);
     npm(target.prefix, 'rebuild', '-g');
     npm(target.prefix, 'ls', '-g');
     checkNative();
-  });
-  step('A second install of an old version is not changed', () => {
-    const other = install(path.join(work, 'other-prefix'));
-    npm(other.prefix, 'install', '-g', `rskim@${OLD_VERSION}`);
-    other.checkCommand(OLD_VERSION);
-    target.checkCommand(version);
-    checkUninstall(other);
   });
   step('An update after the replacement brings the script back, and the hook works', () => {
     npm(target.prefix, 'install', '-g', newer);
@@ -200,6 +233,7 @@ function testUnix(packed, newer) {
     runHook();
     assert.doesNotMatch(init(target), /without Node/, 'The program and the package have different versions');
     assert.ok(target.isScript());
+    assert.match(doctor(target, [target.binDir], 0), /starts the running binary through Node/);
   });
   step('The next skim init replaces the script again', () => {
     npm(target.prefix, 'install', '-g', packed);
@@ -238,8 +272,10 @@ function testWindows(packed, newer) {
     npm(target.prefix, 'install', '-g', packed);
     target.checkCommand(version);
   });
-  step('skim init keeps the script', () => {
-    assert.doesNotMatch(init(target), /without Node/);
+  step('skim init refuses, and the script stays and works', () => {
+    const result = target.skimResult(INIT);
+    assert.strictEqual(result.status, 1, report('skim init', result));
+    assert.match(result.stderr, /skim init is only supported on Unix systems/);
     assert.ok(target.isScript());
     target.checkCommand(version);
   });

@@ -170,7 +170,8 @@ jobs:
           # after the macOS 15 image retires (2027-11-29), and gives no
           # separate date for this label. When it stops, use macos-latest
           # here again: the build then cross-compiles, and the smoke test
-          # runs with Rosetta 2.
+          # runs with Rosetta 2. On an arm64 Mac, the npm install steps are
+          # skipped for this target: npm there installs the arm64 package.
           - os: macos-26-intel
             target: x86_64-apple-darwin
             artifact_name: skim
@@ -280,15 +281,20 @@ jobs:
           echo "✅ Smoke test passed"
 
       # Not for the Linux musl and ARM64 programs: npm on this runner installs
-      # the package for x64 glibc.
+      # the package for x64 glibc. Not for the Intel Mac program on an arm64 Mac:
+      # npm there installs the arm64 package.
       - name: Setup Node.js (npm install test)
-        if: matrix.use_cross != true && matrix.target != 'x86_64-unknown-linux-musl'
+        if: >-
+          matrix.use_cross != true && matrix.target != 'x86_64-unknown-linux-musl' &&
+          !(matrix.target == 'x86_64-apple-darwin' && runner.arch == 'ARM64')
         uses: actions/setup-node@v6
         with:
           node-version: '22'
 
       - name: Install with npm, update and uninstall
-        if: matrix.use_cross != true && matrix.target != 'x86_64-unknown-linux-musl'
+        if: >-
+          matrix.use_cross != true && matrix.target != 'x86_64-unknown-linux-musl' &&
+          !(matrix.target == 'x86_64-apple-darwin' && runner.arch == 'ARM64')
         shell: bash
         run: node scripts/ci/test-npm-install.mjs "target/${{ matrix.target }}/release/${{ matrix.artifact_name }}"
 
