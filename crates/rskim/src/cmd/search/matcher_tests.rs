@@ -548,3 +548,21 @@ fn the_word_part_checks_are_at_most_the_hits() {
         assert_eq!(checks, hits, "{line:?}");
     }
 }
+
+#[test]
+fn the_refused_hits_of_a_long_word_read_a_line_a_bounded_number_of_times() {
+    let run = "a".repeat(10_000);
+    let word = "a".repeat(1_000);
+    let line = format!("x{run} {word}");
+    let before = PART_CHECKS.with(std::cell::Cell::get);
+    assert_hits(&word, &[&line], WordHit::Inside);
+    let checks = PART_CHECKS.with(std::cell::Cell::get) - before;
+    // 11,002 bytes, 4 times, at 1,000 bytes for each hit, and the last hit.
+    assert_eq!(checks, 45);
+    // A short word reads the whole line, also when it overlaps itself.
+    assert_hits("aaaa", &[&format!("x{run} aaaa")], WordHit::PartStart);
+    // A long word that does not overlap itself reads the whole line too.
+    let plain = format!("b{}", "a".repeat(999));
+    let line = format!("{} {plain}", format!("x{plain}").repeat(20));
+    assert_hits(&plain, &[&line], WordHit::PartStart);
+}

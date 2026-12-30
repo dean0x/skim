@@ -184,14 +184,24 @@ impl Matcher {
     /// before it, so the steps and the checks are at most the hits of the line,
     /// and those are at most its characters. A check reads at most one
     /// character before the hit and two from its start.
+    ///
+    /// Each step can read the whole word again, so the refused hits may hold
+    /// at most [`REFUSED_HIT_READS`] times the bytes of the line. After that,
+    /// the line counts as [`WordHit::Inside`]. The limit needs a word that
+    /// overlaps itself more often than that, along most of the line.
     pub(super) fn word_hit(&self, line: &str) -> WordHit {
         let mut found = WordHit::None;
         let mut from = 0;
+        let mut left = line.len().saturating_mul(REFUSED_HIT_READS);
         while let Some(hit) = self.regex.find_at(line, from) {
             if starts_word_part(line, hit.start()) {
                 return WordHit::PartStart;
             }
             found = WordHit::Inside;
+            if hit.len() > left {
+                break;
+            }
+            left -= hit.len();
             let Some(first) = line[hit.start()..].chars().next() else {
                 break;
             };
@@ -212,6 +222,10 @@ impl Matcher {
         }
     }
 }
+
+/// How many times the refused hits of one line can cover it, see
+/// [`Matcher::word_hit`]. A word of at most this many bytes never gets there.
+const REFUSED_HIT_READS: usize = 4;
 
 /// What [`Matcher::word_hit`] finds on a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -80,9 +80,12 @@ fn a_line_of_hits_inside_words_is_searched_within_the_time_limit() {
             "a.rs",
             format!("x{}{end}\n", "a".repeat(5 * 1024 * 1024 - 8)),
         );
-        let run = bounded_search(&repo, &["aa zz"]);
-        assert_eq!(run.code, 0, "{}", run.stderr);
-        assert!(run.stdout.contains("total: 1 line"), "{end:?}");
+        // A long word overlaps itself at each byte.
+        for word in ["aa".to_owned(), "a".repeat(1024)] {
+            let run = bounded_search(&repo, &[&format!("{word} zz")]);
+            assert_eq!(run.code, 0, "{}", run.stderr);
+            assert!(run.stdout.contains("total: 1 line"), "{end:?}");
+        }
     }
 }
 
