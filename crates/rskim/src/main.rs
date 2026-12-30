@@ -934,7 +934,7 @@ const SKIM_WRAPPER_PARENT_ENV: &str = "SKIM_WRAPPER_PARENT";
 const SKIM_DEPTH_LIMIT: u32 = 32;
 
 /// What `stat` reports to identify a file: `(device, inode)`.
-type FileId = (u64, u64);
+pub(crate) type FileId = (u64, u64);
 
 /// Why skim refuses to start.
 #[derive(Debug, PartialEq, Eq)]
@@ -1006,13 +1006,13 @@ pub(crate) fn find_refusal_line(stderr: &str) -> Option<&str> {
 /// `(device, inode)` of what `path` names, following links.  `None` when `stat`
 /// fails, and on a platform without inodes.
 #[cfg(unix)]
-fn file_id_at(path: &std::path::Path) -> Option<FileId> {
+pub(crate) fn file_id_at(path: &std::path::Path) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 #[cfg(not(unix))]
-fn file_id_at(_path: &std::path::Path) -> Option<FileId> {
+pub(crate) fn file_id_at(_path: &std::path::Path) -> Option<FileId> {
     None
 }
 

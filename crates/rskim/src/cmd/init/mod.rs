@@ -26,6 +26,7 @@ mod helpers;
 mod hook_scope;
 mod install;
 mod install_report;
+mod npm_launcher;
 mod old_entries;
 mod state;
 mod targets;

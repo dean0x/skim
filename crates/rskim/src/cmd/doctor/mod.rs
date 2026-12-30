@@ -174,7 +174,7 @@ fn scan_path_for_skim(running_path: Option<&Path>) -> Vec<PathEntry> {
             continue;
         }
 
-        let is_running = running_path.map(|rp| rp == canonical).unwrap_or(false);
+        let is_running = running_path.is_some_and(|running| is_same_file(&canonical, running));
 
         let wins = !winner_set;
         if wins {
@@ -196,6 +196,12 @@ fn scan_path_for_skim(running_path: Option<&Path>) -> Vec<PathEntry> {
     }
 
     entries
+}
+
+/// The same path, or a hard link to the same file: `skim init` makes one in an npm folder.
+fn is_same_file(candidate: &Path, running: &Path) -> bool {
+    candidate == running
+        || crate::file_id_at(candidate).is_some_and(|id| crate::file_id_at(running) == Some(id))
 }
 
 /// Without a known running path or a successful comparison, there is no proof.

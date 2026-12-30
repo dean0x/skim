@@ -259,6 +259,15 @@ This caused four argv0-surface tests to fail while their hook-surface twins pass
 1. `detect_state` stores the path in `DetectedState.skim_binary`. The script writer uses that path.
 2. `maybe_install_wrappers` uses the path as the wrapper link target.
 
+**Global npm install (`init/npm_launcher.rs`).** `npm install -g rskim` gives `<prefix>/lib/node_modules/rskim/bin/skim`, a Node script. `skim init` (not `--project`) replaces it with a hard link to the native program of the platform package `@rskim/cli-*`. Then one file has two paths.
+- `resolve_skim_binary()` returns the path in the platform package for both (`platform_binary`, same device and inode). An npm update writes the script again, and a hook can run with no Node on its `PATH`. So the pin never names `rskim/bin/skim`.
+- `find_launcher` holds each check: the layout `<prefix>/lib/node_modules` with a link at `<prefix>/bin/skim`, the package name and version, and the first line of the Node script. If one fails, init changes nothing and prints nothing. A failed write is a note, never an error.
+- No start of the program is necessary for the check: the running program is the file that the link names.
+- npm 12 does not run install scripts by default. So this is not a job for `postinstall.js`.
+- `skim init --uninstall` leaves the native program. `npm uninstall -g rskim` removes it.
+- Doctor marks a PATH winner with the same device and inode as `[running]`.
+- `tests/cli_init_npm.rs` builds the folder by hand. `scripts/ci/test-npm-install.mjs` uses npm and runs only in CI (jobs `npm Install` and the release builds).
+
 On macOS, `/tmp → /private/tmp`. On Homebrew installs, the binary sits behind a cellar symlink. CI always passes (no symlinks in the test binary path) — the failure is machine-dependent.
 
 ### The Hook Script and Its PATH Fallback
@@ -511,6 +520,7 @@ run_uninstall(): list the work and ask once, then remove the files; --yes and --
 - `crates/rskim/src/cmd/init/mod.rs` — `run()` init dispatch; `script_has_pinned_marker()`; `HookFacts`; `hook_facts()`
 - `crates/rskim/src/cmd/init/helpers.rs` — `resolve_skim_binary()` (single canonical path source); `confirm_proceed()` (the uninstall question); `atomic_write_settings()` (via `safe_fs::write_atomic`, mode 0600); `backup_config_file()`, `config_backup_name()`; `guidance_content()`, `render_file()`
 - `crates/rskim/src/cmd/init/install.rs` — `run_install_single()` (fast path; relative guidance path check first); `run_install_auto_detect()` (guidance-only targets before the early returns); `execute_install()`; `is_guidance_current()`; `create_hook_script()`; `atomic_write_executable()` (atomic write with mode `0755`); `patch_settings()`; `maybe_install_wrappers()`
+- `crates/rskim/src/cmd/init/npm_launcher.rs` — `use_native_program()`, `find_launcher()`, `platform_binary()`: the `skim` command of a global npm install.
 - `crates/rskim/src/cmd/init/install_report.rs` — one result line per agent, undo command and optional flags.
 - `crates/rskim/src/cmd/init/uninstall.rs` — `run_uninstall()` (one list and one confirmation before changes); `uninstall_agent()`; `uninstall_guidance_without_hook()` (hookless path); `agents_still_using_guidance()`, `counts_as_set_up()` (fail toward keeping)
 - `crates/rskim/src/cmd/init/old_entries.rs` — `plan_retired_hooks`, `clean_retired_hooks`, `remove_old_crush_hooks` and `remove_old_policy`; `Cleanup` (what a pass did, and whether it is complete); see KB-INV-13.

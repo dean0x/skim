@@ -88,6 +88,11 @@ It does not add allow entries or PATH wrappers by default.
 Use `skim init --permissions` at a terminal to add allow entries.
 Use `skim init --wrappers` to install PATH wrappers.
 
+After `npm install -g rskim` on macOS or Linux, the `skim` command is a Node script that starts the native program.
+`skim init` puts the native program in the place of this script, so each command starts without Node.
+An npm update brings the script back. All commands still work. Run `skim init` again after the update.
+Installs with pnpm, Yarn or Bun, project installs and Windows keep the script. `skim init --project` and `--uninstall` do not change it.
+
 Use `--dry-run` to see the changes without a write.
 `skim init --uninstall` lists the changes, including old setup files, and asks once for the whole run.
 `skim init --uninstall --project` checks the project for each agent, also an agent with no folder in your home folder.
