@@ -94,7 +94,8 @@ Use `skim init --wrappers` to install PATH wrappers.
 After `npm install -g rskim` on macOS or Linux, the `skim` command is a Node script that starts the native program.
 `skim init` puts the native program in the place of this script, so each command starts without Node.
 An npm update brings the script back. All commands still work. Run `skim init` again after the update.
-Installs with pnpm, Yarn or Bun and project installs keep the script. `skim init --project` and `--uninstall` do not change it.
+Installs with pnpm, Yarn or Bun, project installs and npx keep the script. `skim init --project` and `--uninstall` do not change it.
+The script also stays if `skim init` sets up no agent.
 If you cannot write to the npm folder (for example, after `sudo npm install -g`), the script stays and `skim init` prints a note.
 `skim init` does not run on Windows, so the command always starts through the script there.
 

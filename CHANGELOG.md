@@ -44,7 +44,7 @@ Use the same `--agent` and `--project` options as the first time.
   `skim init` now puts the native program in the place of this script.
   On one Mac with Node 22, a small read took 10 ms instead of 43 ms, and `skim --version` took 5 ms instead of 38 ms.
   An npm update brings the script back, and all commands still work. Run `skim init` again after each update.
-  Installs with pnpm, Yarn or Bun, project installs and Windows keep the script.
+  Installs with pnpm, Yarn or Bun, project installs, npx and Windows keep the script. It also stays if `skim init` sets up no agent.
 - The page of a list of words mixes two lists. It takes one file from each list in turn, ten places from each.
   A file shows one time. Then the rest of the first list follows.
   The first list has the order of 3.19.0. The second list uses only the words that count.
