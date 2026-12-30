@@ -17,8 +17,9 @@
 //! ([`rank_part_starts`]): kind, then weighted log counts of the lines with a
 //! hit at the start of a word part, then path. The list of that view takes turns
 //! from the list without the new order (the **list of today**) and from the new
-//! order ([`merge_word_lists`]). Its score is the length of the list minus the
-//! position.
+//! order ([`merge_word_lists`]). A file that only the new order brings forward
+//! needs [`ADDED_FILE_WORDS`] words. The score of the list is its length minus
+//! the position.
 //!
 //! Each rank of the two views computes the key and the score together. The score never increases
 //! down the ranked list.
@@ -258,6 +259,11 @@ pub(super) fn rank_labelled(inputs: &[LabelledInput<'_>]) -> Vec<Ranked> {
 /// Places of the new order.
 pub(super) const NEW_ORDER_PLACES: usize = 10;
 
+/// Counted words that a file needs if only the new order brings it forward, or
+/// all of them if the query has fewer. A file with one common word is rarely
+/// about the query.
+const ADDED_FILE_WORDS: usize = 2;
+
 /// A file below one of these folders is code of another project.
 const VENDORED_FOLDERS: [&str; 6] = [
     "vendor",
@@ -382,6 +388,11 @@ impl WordInput<'_> {
     pub(super) fn words_matched(&self) -> usize {
         self.counts.iter().filter(|&&c| c > 0).count()
     }
+
+    /// Whether the new order may bring the file forward.
+    pub(super) fn may_be_added(&self) -> bool {
+        self.words_matched() >= ADDED_FILE_WORDS.min(self.counts.len())
+    }
 }
 
 type WordKey = (Reverse<usize>, u32, Reverse<usize>, Reverse<bool>);
@@ -496,7 +507,8 @@ pub(super) struct RankedList {
     pub(super) files: Vec<Ranked>,
     /// From file index to place in the whole list of today, from 0. A file that
     /// only the new order brings to its first places has none, also when it
-    /// stands further down in the list of today.
+    /// stands further down in the list of today. A file that the new order may
+    /// not add keeps its place of today.
     pub(super) today_places: HashMap<usize, usize>,
 }
 
@@ -516,17 +528,31 @@ impl RankedList {
 }
 
 /// Mix the list of today with the new order: place `i` of today, then place `i`
-/// of the new order, for each place of the new order. Each later copy goes away,
+/// of the new order, for each place of the new order. A file outside the first
+/// places of today takes its turn only if `may_be_added` accepts it. A refused
+/// turn stays empty, so no later file moves up to it. Each later copy goes away,
 /// and the rest of today follows in its order. The score is the length of the
 /// list minus the position.
 #[must_use]
-pub(super) fn merge_word_lists(today: &[Ranked], new_order: &[usize]) -> RankedList {
+pub(super) fn merge_word_lists(
+    today: &[Ranked],
+    new_order: &[usize],
+    may_be_added: impl Fn(usize) -> bool,
+) -> RankedList {
     debug_assert!(new_order.len() <= NEW_ORDER_PLACES);
+    let head = &today[..today.len().min(NEW_ORDER_PLACES)];
+    let new_turns: Vec<Option<usize>> = new_order
+        .iter()
+        .map(|&index| {
+            let of_today = head.iter().any(|file| file.index == index);
+            (of_today || may_be_added(index)).then_some(index)
+        })
+        .collect();
     let turns = (0..NEW_ORDER_PLACES)
         .flat_map(|place| {
             [
                 today.get(place).map(|file| file.index),
-                new_order.get(place).copied(),
+                new_turns.get(place).copied().flatten(),
             ]
         })
         .flatten()
@@ -545,7 +571,7 @@ pub(super) fn merge_word_lists(today: &[Ranked], new_order: &[usize]) -> RankedL
     let today_places = today
         .iter()
         .enumerate()
-        .filter(|(place, file)| *place < NEW_ORDER_PLACES || !new_order.contains(&file.index))
+        .filter(|(place, file)| *place < NEW_ORDER_PLACES || !new_turns.contains(&Some(file.index)))
         .map(|(place, file)| (file.index, place))
         .collect();
     RankedList {

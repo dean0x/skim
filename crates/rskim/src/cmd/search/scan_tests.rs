@@ -3449,9 +3449,16 @@ fn a_file_labelled_from_the_reserve_keeps_its_place_and_its_link_comes_last() {
     };
     let (old, new) = (called(&today), called(&out));
     assert!(!old.is_empty());
-    let (last, before) = new.split_last().unwrap();
-    assert_eq!(before, old);
-    assert!(last.contains(": late_cache"), "{last}");
+    let (of_today, brought) = new.split_at(old.len());
+    assert_eq!(of_today, old);
+    // Only the reserve parses `helpers.rs` and `late.rs`.
+    assert_eq!(
+        brought,
+        [
+            "def helpers.rs:1-1: helper_cache, called from a.rs:1",
+            "def in00.rs:10-10: late_cache, called from late.rs:1",
+        ]
+    );
 }
 
 #[test]

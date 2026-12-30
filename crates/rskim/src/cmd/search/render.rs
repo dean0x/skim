@@ -915,7 +915,8 @@ fn ranked_files(report: &Report<'_>) -> (RankedList, usize) {
                 .filter_map(|(index, file)| {
                     Some((index, file.exact.as_ref()?.input(&file.path, file.prior)))
                 });
-            let (today, exact_places) = rank_counted_view(exact, &word_inputs(files));
+            let inputs = word_inputs(files);
+            let (today, exact_places) = rank_counted_view(exact, &inputs);
             let mut marked: Vec<(usize, usize)> = files
                 .iter()
                 .enumerate()
@@ -923,7 +924,8 @@ fn ranked_files(report: &Report<'_>) -> (RankedList, usize) {
                 .collect();
             marked.sort_unstable();
             let new_order: Vec<usize> = marked.into_iter().map(|(_, index)| index).collect();
-            return (merge_word_lists(&today, &new_order), exact_places);
+            let list = merge_word_lists(&today, &new_order, |i| inputs[i].may_be_added());
+            return (list, exact_places);
         }
         View::Words => rank_word_view(&word_inputs(files)),
     };
