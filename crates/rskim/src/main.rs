@@ -1491,6 +1491,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // Hidden early exit: one sweep of the parser cache. A cache write starts it
+    // as a separate process. Like `--commit`, it runs before analytics and
+    // threads, and it prints nothing.
+    if flag_zone.iter().any(|a| a == cache::sweep::SWEEP_FLAG) {
+        cache::sweep::run();
+        return ExitCode::SUCCESS;
+    }
+
     // B5a: emit a structured startup line when debug is active.
     //
     // MUST be suppressed in hook mode: Claude Code treats any stderr output on

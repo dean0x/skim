@@ -12,13 +12,14 @@ referencedFiles:
   - crates/rskim/src/analytics/schema.rs
   - crates/rskim/src/cmd/stats.rs
   - crates/rskim/src/cache.rs
+  - crates/rskim/src/cache/sweep.rs
   - crates/rskim/src/cmd/hook_log.rs
   - crates/rskim/src/process.rs
   - crates/rskim/src/main.rs
   - crates/rskim/src/multi.rs
   - crates/rskim/tests/common/mod.rs
 created: 2026-06-25
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # File-Op Analytics Recording & Cache-Dir Resolution
@@ -89,6 +90,16 @@ All cache subsystems (parser cache, hook.log, session sidecars, default analytic
 `cache::get_cache_dir` and `hook_log::CacheEnv::resolve_cache_dir` both delegate to `cache_root_from`. The regression test in `cache.rs` (C2, serial-gated) asserts `cache_root() == cmd::resolve_cache_dir()` for both the set and unset cases.
 
 `--clear-cache` clears the parser-cache entries and the old search index data of skim 2.x. It does NOT touch `analytics.db`. Use `skim stats --clear` to wipe analytics data.
+
+The parser cache has limits (`cache/sweep.rs`):
+
+- A sweep removes entries older than 3 days, then the oldest entries until the rest uses at most 500 MB of disk. One sweep reads at most 200,000 names and removes at most 100,000 files.
+- It removes only regular files that are direct children with a cache entry name, and it follows no link. `analytics.db`, `tee/` and every other name stay.
+- Only a successful `write_cache` looks for a due sweep, one time for each process. A cache hit, a hook call and `--no-cache` do not look.
+- The stamp `cache-sweep.stamp` limits the sweeps to one a day over all processes. A missing stamp is only created, so a new cache folder is first swept a day later.
+- The sweep is a separate skim process (`--sweep-cache`, hidden) with `arg0` `skim` and `SKIM_CACHE_DIR` set. It prints nothing and records nothing.
+- `skim --sweep-cache` sweeps at once, without the stamp. A test uses it on its own `SKIM_CACHE_DIR`.
+- A warm `--tokens` read prints no step-down line. A read after a sweep is a cold read, so it prints the line again.
 
 ### Rule 7: SKIM_ANALYTICS_DB wins over SKIM_CACHE_DIR for the DB
 
@@ -234,6 +245,7 @@ By Command merges rows by the printed label. The SQL query has no row limit; aft
 - `crates/rskim/src/cmd/security.rs` — `scrub_db_args`, `scrub_infra_args`, `classify_infra_token`, `INFRA_SENSITIVE_FLAGS`, `SENSITIVE_PROPERTY_FRAGMENTS`, `SENSITIVE_PROPERTY_NAME_SUFFIXES`, `NPM_CONFIG_SECRET_SUFFIXES`, `is_sensitive_bare_assignment`
 - `crates/rskim/src/cmd/file/env.rs` — `is_sensitive_key()` (`pub(crate)`; canonical secret-name list shared with `cmd::security` and cross-checked against `rskim_contract::log` by `tests/contract_secret_list_sync.rs`)
 - `crates/rskim/src/cache.rs` — `cache_root`, `cache_root_from`, `get_cache_dir` (single source of truth for cache-dir resolution)
+- `crates/rskim/src/cache/sweep.rs` — the limits of the parser cache, the daily claim and the sweep
 - `crates/rskim/src/cmd/hook_log.rs` — `CacheEnv` delegates to `cache_root_from`; hook.log rotation; demonstrates that the cache-dir fix is consistent across subsystems
 - `crates/rskim/src/main.rs` — `flush_pending()` call site; `AnalyticsConfig::from_process`; `record_file_analytics` helper; `parse_session_id`; `THREADS_SPAWNED` guard
 - `crates/rskim/src/multi.rs` — `MultiFileOptions.analytics_enabled`; bulk `FileOpRow` construction for glob/dir paths; calls `record_file_ops`

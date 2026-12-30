@@ -3764,24 +3764,28 @@ function Footer() {
             use_cache: true,
             ..symbol_opts(TruncationOptions::default(), false)
         };
-        let cache_files = || fs::read_dir(cache_dir.path()).unwrap().count();
+        // The first write also makes the stamp of the sweep, which is no entry.
+        let cache_entries = || -> Vec<std::path::PathBuf> {
+            fs::read_dir(cache_dir.path())
+                .unwrap()
+                .map(|item| item.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+                .collect()
+        };
 
         // SAFETY: test-only, serial-gated.
         unsafe { std::env::set_var("SKIM_CACHE_DIR", cache_dir.path()) };
         let missing = process_symbol_file(&path, "nope", opts);
         let refused = process_symbol_file(&markdown, "T", opts);
-        let after_failures = cache_files();
+        let after_failures = cache_entries().len();
         let cold = process_symbol_file(&path, "long_one", opts);
-        let after_cold = cache_files();
+        let after_cold = cache_entries().len();
         // Change the stored stdout between the reads: a warm read that equals
         // its cold read would also be a miss, so only the change shows a hit.
         let stored_output = "stored output of long_one\n";
-        let entry_path = fs::read_dir(cache_dir.path())
-            .unwrap()
-            .next()
-            .expect("the cold read wrote one entry")
-            .unwrap()
-            .path();
+        let entry_path = cache_entries()
+            .pop()
+            .expect("the cold read wrote one entry");
         let mut entry: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&entry_path).unwrap()).unwrap();
         entry["content"] = serde_json::Value::from(stored_output);
