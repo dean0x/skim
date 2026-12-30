@@ -207,9 +207,7 @@ pub(crate) enum FidelityDecision {
 
 /// Byte length of the longest run of consecutive non-ASCII-whitespace bytes.
 ///
-/// cl100k BPE splits on whitespace, so a long no-split run is the pathological
-/// (~O(n²) per-word merge) dimension. This scans the input once (O(n)) with no
-/// allocation and bounds the worst-case per-word merge cost.
+/// This scans the input once (O(n)) with no allocation.
 pub(crate) fn longest_nonwhitespace_run(s: &str) -> usize {
     let mut longest = 0usize;
     let mut current = 0usize;
@@ -243,8 +241,8 @@ pub(crate) fn longest_nonwhitespace_run(s: &str) -> usize {
 ///
 /// # Run cap (4 KiB longest non-whitespace run)
 ///
-/// cl100k's per-word merge is O(n²) in run length; runs > 4 KiB fall back to
-/// the byte path (same as above cap).
+/// Runs > 4 KiB fall back to the byte path (same as above cap). The cap decides
+/// which view is served, so a change of it changes the output.
 ///
 /// # Tokeniser unavailable
 ///

@@ -1271,14 +1271,15 @@ fn reads_at_the_same_time_lose_no_record() {
         }
     });
 
-    let (rows, kinds): (usize, usize) = rusqlite::Connection::open(&db)
+    let (rows, notices, kinds): (usize, usize, usize) = rusqlite::Connection::open(&db)
         .unwrap()
         .query_row(
-            "SELECT COUNT(*), COUNT(DISTINCT raw_tokens || ' ' || compressed_tokens || ' ' || notice_tokens)
+            "SELECT COUNT(*), COUNT(notice_tokens), COUNT(DISTINCT raw_tokens || ' ' || compressed_tokens || ' ' || notice_tokens)
              FROM token_savings",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!((rows, kinds), (1 + READERS * READS, 1));
+    let all = 1 + READERS * READS;
+    assert_eq!((rows, notices, kinds), (all, all, 1));
 }

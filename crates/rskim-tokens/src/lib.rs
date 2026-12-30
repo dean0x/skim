@@ -15,7 +15,7 @@
 //! ```
 //! use rskim_tokens::{Encoding, Counter, encoding_for_model};
 //!
-//! // Construct a counter (fallible — embedded vocab decode, practically infallible)
+//! // Construct a counter (fallible, but practically always `Ok`)
 //! let counter = Counter::new(Encoding::Cl100k)?;
 //!
 //! // Count tokens (infallible)
@@ -48,7 +48,7 @@
 //! # Design principles
 //!
 //! - Construction is **fallible** (`Result<Counter, TokenError>`) but practically
-//!   always `Ok` — tiktoken embeds its vocab at compile time.
+//!   always `Ok` — the word lists and the regex are constant.
 //! - Counting is **infallible** (`fn count(&self, &str) -> usize`) — no `Err`,
 //!   no panics in production code (`clippy::unwrap_used = deny`).
 //! - One `Counter` owns exactly one `Encoding` — mixing encodings requires
@@ -90,8 +90,7 @@ pub type Result<T> = std::result::Result<T, TokenError>;
 ///
 /// # Errors
 ///
-/// Returns [`TokenError::TiktokenInit`] if tiktoken fails to initialise
-/// (practically unreachable — embedded vocab).
+/// See [`Counter::new`].
 ///
 /// # Examples
 ///

@@ -3,8 +3,8 @@
 //! Each counter is constructed once and may be used from multiple threads
 //! (`Send + Sync` — statically asserted in tests). Counting is **infallible**
 //! (`fn count(&self, text: &str) -> usize`), while construction may return
-//! `Err` for tiktoken-backed encodings (though practically unreachable at
-//! runtime because the vocab is embedded at compile time).
+//! `Err` for the BPE encodings. This is practically unreachable at runtime: the
+//! word lists and the regex are constant.
 //!
 //! # Thread safety
 //!
@@ -85,8 +85,9 @@ impl Counter {
     ///
     /// # Errors
     ///
-    /// Returns [`TokenError::TiktokenInit`] if the embedded BPE vocabulary
-    /// fails to decode. This is practically unreachable at runtime.
+    /// Returns [`TokenError::TiktokenInit`] if the regex of `cl100k_base` does not
+    /// compile, or if `tiktoken-rs` can not decode its `o200k_base` list. Both are
+    /// constant, so this is practically unreachable at runtime.
     pub fn new(encoding: Encoding) -> Result<Self> {
         let inner = match encoding {
             Encoding::Cl100k => CounterInner::Cl100k(name_error("cl100k_base", Cl100k::new())?),

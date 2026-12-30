@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The cache of skim no longer grows without a limit. At most once a day, a sweep in the background removes entries older than 3 days and keeps the rest at 500 MB on the disk or less. Your statistics stay. The first sweep comes a day or more after the upgrade, and a very large cache needs more than one.
+- Each command that skim records in its statistics ends sooner, because the token counter starts faster. The counts do not change.
 - A search for several words needs less CPU time in some projects. The answers do not change.
 - `skim graph --help` says that `callers`, `impact` and `path` read plain items in Rust brace macro blocks.
 

@@ -10,6 +10,7 @@ use std::{
 
 use proptest::prelude::*;
 use rskim_tokens::{Counter, Encoding};
+use sha2::{Digest, Sha256};
 use tiktoken_rs::CoreBPE;
 
 static OURS: LazyLock<Counter> = LazyLock::new(|| Counter::new(Encoding::Cl100k).unwrap());
@@ -21,14 +22,24 @@ fn assert_same(label: &str, text: &str) {
     assert_eq!(OURS.count(text), reference, "count of {label}");
 }
 
-/// Each word of the list is one token, also those that are not valid UTF-8 alone.
+/// The word list is the published file: the checksum is the one that OpenAI gives in
+/// `tiktoken_ext/openai_public.py`. So each word has its right rank.
 #[test]
-fn word_list_is_the_one_of_the_reference() {
+fn word_list_is_the_published_file() {
+    let list = include_bytes!("../vocab/cl100k_base.tiktoken");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(list)),
+        "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+    );
+}
+
+/// Each word that is valid UTF-8 alone has the count of the reference.
+#[test]
+fn each_word_has_the_same_count() {
     let list = include_str!("../vocab/cl100k_base.tiktoken");
     let bpe = &*REFERENCE;
     let mut words = 0;
     for (rank, line) in (0_u32..).zip(list.lines()) {
-        // A word that is valid UTF-8 can be compared as text.
         if let Ok(word) = bpe.decode(vec![rank]) {
             assert_same(line, &word);
         }
@@ -44,11 +55,14 @@ fn files_of_this_repository_have_the_same_count() {
     let mut files = 0;
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let kind = entry.file_type().unwrap();
-            if kind.is_dir() {
+            // Another test can delete its own file at this moment: skip it.
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
                 folders.push(entry.path());
-            } else if kind.is_file() && entry.metadata().unwrap().len() <= 64 * 1024 {
-                let bytes = std::fs::read(entry.path()).unwrap();
+            } else if meta.is_file() && meta.len() <= 64 * 1024 {
+                let Ok(bytes) = std::fs::read(entry.path()) else {
+                    continue;
+                };
                 // Broken UTF-8 gets replacement characters, as in skim.
                 let text = String::from_utf8_lossy(&bytes);
                 assert_same(&entry.path().display().to_string(), &text);

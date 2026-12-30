@@ -2570,6 +2570,7 @@ dependencies = [
  "regex",
  "rskim-core",
  "serde_json",
+ "sha2",
  "static_assertions",
  "thiserror",
  "tiktoken-rs",

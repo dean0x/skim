@@ -39,6 +39,7 @@ base64 = { workspace = true }
 criterion = { workspace = true }
 proptest = { workspace = true }
 static_assertions = { workspace = true }
+sha2 = { workspace = true }
 rskim-core = { version = "3.19.0", path = "../rskim-core" }
 
 [lints.clippy]
