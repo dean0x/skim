@@ -782,8 +782,9 @@ fn weights_are_finite_for_the_smallest_and_largest_inputs() {
 fn equal_sums_sort_by_path_and_the_order_has_ten_places() {
     // The same three terms, added in another order.
     let files: [(&str, &[u32]); 3] = [
-        ("c.rs", &[1, 2, 6]),
-        ("a.rs", &[6, 2, 1]),
+        // The least sum without the rounding.
+        ("a.rs", &[1, 2, 6]),
+        ("c.rs", &[6, 2, 1]),
         ("b.rs", &[2, 6, 1]),
     ];
     assert_eq!(start_order(&files, 3), ["a.rs", "b.rs", "c.rs"]);

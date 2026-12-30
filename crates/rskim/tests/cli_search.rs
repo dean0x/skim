@@ -3880,11 +3880,8 @@ fn a_word_query_adds_one_definition_whose_second_word_is_in_its_body() {
     // A body search has the word rule without an added place.
     let body = repo.search(&["fetch data lock", "--def", "--tokens", "5000"]);
     assert_eq!(body.code, 0, "{}", body.stderr);
-    assert!(
-        !body.lines().contains(&"def a.rs:3-5: fetch_all"),
-        "{}",
-        body.stdout
-    );
+    assert!(body.stdout.contains("def a.rs:2-2:"), "{}", body.stdout);
+    assert!(!body.stdout.contains("a.rs:3-5"), "{}", body.stdout);
 }
 
 #[test]
@@ -4004,10 +4001,52 @@ fn only_a_counted_list_of_words_has_the_extra_place() {
     // A list of words has `--def` only with `--tokens`, which has no JSON.
     let body = repo.search(&["fetch data lock", "--def", "--tokens", "5000"]);
     assert_eq!(body.code, 0, "{}", body.stderr);
-    assert!(
-        !body.lines().contains(&"def a.rs:3-5: run"),
-        "{}",
-        body.stdout
+    assert!(body.stdout.contains("def a.rs:2-2:"), "{}", body.stdout);
+    assert!(!body.stdout.contains("a.rs:3-5"), "{}", body.stdout);
+}
+
+#[test]
+fn python_places_read_the_body_of_a_function() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.py",
+        "# fetch data lock\ndef fetch_data():\n    pass\n\n\
+         def run():\n    fetch(data)\n\n\
+         def fetch_all():\n    data = 1\n",
+    );
+    repo.track_all();
+    let value = json_of(&repo.search(&["fetch data lock", "--json"]));
+    let file = &value["files"][0];
+    assert_eq!(file["added_definition"]["name"], "fetch_all", "{file}");
+    assert_eq!(file["extra_definition"]["name"], "run", "{file}");
+}
+
+#[test]
+fn the_mixed_list_weighs_a_word_by_all_searched_files() {
+    let repo = SearchRepo::new();
+    for name in ["f0.rs", "f1.rs", "f2.rs"] {
+        repo.write(name, "// fetch\n");
+    }
+    repo.write("many.rs", "// fetch\n// fetch\n// fetch\n");
+    repo.write("rare.rs", "// data\n");
+    for index in 1..=7 {
+        repo.write(&format!("n{index}.txt"), "none\n");
+    }
+    repo.track_all();
+    let order = |args: &[&str]| {
+        let value = json_of(&repo.search(&[&["fetch data", "--json"], args].concat()));
+        let files = value["files"].as_array().unwrap();
+        let paths = files.iter().map(|f| f["path"].as_str().unwrap().to_owned());
+        paths.collect::<Vec<_>>()
+    };
+    // The files without a match change the weight of each word.
+    assert_eq!(
+        order(&[]),
+        ["many.rs", "f0.rs", "rare.rs", "f1.rs", "f2.rs"]
+    );
+    assert_eq!(
+        order(&["-t", "rust"]),
+        ["many.rs", "rare.rs", "f0.rs", "f1.rs", "f2.rs"]
     );
 }
 
