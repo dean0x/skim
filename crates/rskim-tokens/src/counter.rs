@@ -8,12 +8,10 @@
 //!
 //! # Thread safety
 //!
-//! `tiktoken-rs` `CoreBPE` uses a per-thread regex-match cache with a global
-//! slot table. Slots are read-only after first assignment and the cache is
-//! indexed by thread ID. Reads across threads from the same `CoreBPE` are
-//! safe. Above 128 concurrent threads, threads share a slot but only read
-//! it — no data race. `Counter` wraps `CoreBPE` in `OnceLock`, which is
-//! `Send + Sync`.
+//! The `cl100k_base` counter reads static tables and holds one regex, which is
+//! `Send + Sync`. The `o200k_base` counter is the `CoreBPE` of `tiktoken-rs`: it
+//! has a regex for each of 128 thread slots, and threads that share a slot only
+//! read it.
 //!
 //! # Usage
 //!
@@ -31,12 +29,10 @@
 //! # Ok::<(), rskim_tokens::TokenError>(())
 //! ```
 
-use std::sync::OnceLock;
-
 use tiktoken_rs::CoreBPE;
 
 use crate::{
-    Encoding, Result, TokenError, anthropic_offline::count_anthropic_offline,
+    Encoding, Result, TokenError, anthropic_offline::count_anthropic_offline, cl100k::Cl100k,
     heuristic::count_heuristic,
 };
 
@@ -58,48 +54,26 @@ pub struct Counter {
 
 /// Internal representation of the counting strategy.
 enum CounterInner {
-    /// BPE-backed counter (cl100k_base or o200k_base). The `Encoding` tag
-    /// distinguishes which vocabulary is loaded so `Counter::encoding()` can
-    /// report the correct variant without storing a separate field.
-    Bpe(Encoding, OnceLock<CoreBPE>),
-    /// Anthropic offline approximation — uses a cl100k BPE internally.
-    AnthropicOffline(OnceLock<CoreBPE>),
+    /// `cl100k_base`, from the table in the program file.
+    Cl100k(Cl100k),
+    /// `o200k_base`, from `tiktoken-rs`.
+    O200k(CoreBPE),
+    /// Anthropic offline approximation: a factor on the `cl100k_base` count.
+    AnthropicOffline(Cl100k),
     /// Byte-length heuristic (no BPE needed).
     Heuristic,
 }
 
-/// Create a pre-filled `OnceLock<CoreBPE>`.
+/// Put the name of the encoding on an error of its construction.
 ///
-/// The lock is set immediately so [`OnceLock::get`] always returns `Some`
-/// for any `CounterInner` variant that carries one.
-fn prefilled_lock(bpe: CoreBPE) -> OnceLock<CoreBPE> {
-    let lock = OnceLock::new();
-    let _ = lock.set(bpe);
-    lock
-}
-
-/// Map a raw `tiktoken-rs` BPE-construction result into our error domain.
-///
-/// Centralises the `std::result::Result<CoreBPE, anyhow::Error> -> Result<CoreBPE>`
-/// translation used by every tiktoken-backed encoding (avoids triplicating the
-/// `map_err`). It is also the **fault-injection seam for AC10**: feeding it an
-/// `Err` exercises the `TokenError::TiktokenInit` arm that the embedded vocab
-/// never triggers in practice (see `counter_tests::build_bpe_err_path_*`).
-fn build_bpe(
+/// It is also the **fault-injection seam for AC10**: an `Err` here exercises the
+/// `TokenError::TiktokenInit` arm that the embedded word lists never reach in
+/// practice (see `counter_tests::named_error_carries_the_encoding`).
+fn name_error<T>(
     encoding: &'static str,
-    result: std::result::Result<CoreBPE, anyhow::Error>,
-) -> Result<CoreBPE> {
+    result: std::result::Result<T, anyhow::Error>,
+) -> Result<T> {
     result.map_err(|source| TokenError::TiktokenInit { encoding, source })
-}
-
-/// Count BPE tokens for a pre-filled lock, falling back to byte length if the
-/// lock is somehow unset (structurally impossible — preserved for the
-/// infallible contract).
-#[inline]
-fn count_bpe(lock: &OnceLock<CoreBPE>, text: &str) -> usize {
-    lock.get()
-        .map(|bpe| bpe.encode_with_special_tokens(text).len())
-        .unwrap_or_else(|| count_heuristic(text))
 }
 
 impl Counter {
@@ -115,52 +89,25 @@ impl Counter {
     /// fails to decode. This is practically unreachable at runtime.
     pub fn new(encoding: Encoding) -> Result<Self> {
         let inner = match encoding {
-            Encoding::Cl100k => CounterInner::Bpe(
-                Encoding::Cl100k,
-                prefilled_lock(build_bpe("cl100k_base", tiktoken_rs::cl100k_base())?),
-            ),
-            Encoding::O200k => CounterInner::Bpe(
-                Encoding::O200k,
-                prefilled_lock(build_bpe("o200k_base", tiktoken_rs::o200k_base())?),
-            ),
-            // AnthropicOffline delegates to cl100k counts internally.
-            Encoding::AnthropicOffline => {
-                CounterInner::AnthropicOffline(prefilled_lock(build_bpe(
-                    "cl100k_base (for AnthropicOffline)",
-                    tiktoken_rs::cl100k_base(),
-                )?))
+            Encoding::Cl100k => CounterInner::Cl100k(name_error("cl100k_base", Cl100k::new())?),
+            Encoding::O200k => {
+                CounterInner::O200k(name_error("o200k_base", tiktoken_rs::o200k_base())?)
             }
+            // AnthropicOffline delegates to cl100k counts internally.
+            Encoding::AnthropicOffline => CounterInner::AnthropicOffline(name_error(
+                "cl100k_base (for AnthropicOffline)",
+                Cl100k::new(),
+            )?),
             Encoding::Heuristic => CounterInner::Heuristic,
         };
         Ok(Self { inner })
     }
 
-    /// Construct a counter from a pre-built `CoreBPE` instance.
-    ///
-    /// This is a **fault-injection seam for testing** (AC10). Use a known-good
-    /// BPE to verify that `from_raw_bpe` produces a working counter, or substitute
-    /// test logic to explore the internal path. Construction of a broken BPE
-    /// happens at the tiktoken level (see counter unit tests).
-    ///
-    /// For normal use, prefer [`Counter::new`].
-    #[cfg(test)]
-    pub(crate) fn from_raw_bpe(encoding: Encoding, bpe: CoreBPE) -> Self {
-        let lock = prefilled_lock(bpe);
-        let inner = match encoding {
-            Encoding::Cl100k | Encoding::O200k => CounterInner::Bpe(encoding, lock),
-            Encoding::AnthropicOffline => CounterInner::AnthropicOffline(lock),
-            // Heuristic carries no BPE — the lock (and the bpe inside it) is dropped here.
-            Encoding::Heuristic => CounterInner::Heuristic,
-        };
-        Self { inner }
-    }
-
     /// Count the tokens in `text` using this counter's encoding.
     ///
     /// This method is **infallible** — it never returns `Err` and never panics.
-    /// For tiktoken-backed encodings, counting uses
-    /// `encode_with_special_tokens` to preserve special-token semantics
-    /// (constraint 13 / AC3).
+    /// The BPE encodings count as `encode_with_special_tokens` of `tiktoken-rs`
+    /// does (constraint 13 / AC3).
     ///
     /// # Special tokens
     ///
@@ -169,8 +116,9 @@ impl Counter {
     #[must_use]
     pub fn count(&self, text: &str) -> usize {
         match &self.inner {
-            CounterInner::Bpe(_, lock) => count_bpe(lock, text),
-            CounterInner::AnthropicOffline(lock) => count_anthropic_offline(count_bpe(lock, text)),
+            CounterInner::Cl100k(cl100k) => cl100k.count(text),
+            CounterInner::O200k(bpe) => bpe.encode_with_special_tokens(text).len(),
+            CounterInner::AnthropicOffline(cl100k) => count_anthropic_offline(cl100k.count(text)),
             CounterInner::Heuristic => count_heuristic(text),
         }
     }
@@ -224,7 +172,8 @@ impl Counter {
     #[must_use]
     pub fn encoding(&self) -> Encoding {
         match &self.inner {
-            CounterInner::Bpe(enc, _) => *enc,
+            CounterInner::Cl100k(_) => Encoding::Cl100k,
+            CounterInner::O200k(_) => Encoding::O200k,
             CounterInner::AnthropicOffline(_) => Encoding::AnthropicOffline,
             CounterInner::Heuristic => Encoding::Heuristic,
         }
@@ -232,7 +181,7 @@ impl Counter {
 }
 
 // Counter is Send + Sync *automatically* (auto-derived by the compiler):
-// - OnceLock<CoreBPE> is Send + Sync because CoreBPE is Send + Sync.
+// - Cl100k holds a Regex, and CoreBPE is Send + Sync.
 // - CounterInner::Heuristic carries no data.
 //
 // We deliberately do NOT hand-write `unsafe impl Send/Sync` here: doing so would
@@ -245,23 +194,6 @@ impl Counter {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod counter_tests {
     use super::*;
-
-    /// AC10 fault-injection: from_raw_bpe provides a seam to construct a counter
-    /// from an externally-built BPE. This test verifies that a counter built via
-    /// from_raw_bpe produces the same counts as one built via Counter::new.
-    #[test]
-    fn from_raw_bpe_produces_same_counts_as_new() {
-        let bpe = tiktoken_rs::cl100k_base().unwrap();
-        let injected = Counter::from_raw_bpe(Encoding::Cl100k, bpe);
-        let normal = Counter::new(Encoding::Cl100k).unwrap();
-
-        let text = "Hello, world!";
-        assert_eq!(
-            injected.count(text),
-            normal.count(text),
-            "from_raw_bpe must produce identical counts to Counter::new"
-        );
-    }
 
     #[test]
     fn counter_new_ok_for_all_encodings() {
@@ -280,12 +212,12 @@ mod counter_tests {
 
     /// AC10: the `TokenError::TiktokenInit` Err arm is **exercised**, not merely
     /// asserted to exist. The embedded vocab never fails in practice, so we inject
-    /// a failure through `build_bpe` (the same translation `Counter::new` uses) and
+    /// a failure through `name_error` (the same translation `Counter::new` uses) and
     /// confirm it produces a `TiktokenInit` error carrying the encoding name.
     #[test]
     #[allow(unreachable_patterns)] // see the feature-gating note on the match's catch-all arm
-    fn build_bpe_err_path_is_exercised() {
-        let injected = build_bpe(
+    fn named_error_carries_the_encoding() {
+        let injected = name_error::<CoreBPE>(
             "cl100k_base",
             Err(anyhow::anyhow!("simulated embedded-vocab decode failure")),
         );
@@ -305,17 +237,5 @@ mod counter_tests {
             Err(other) => panic!("expected TiktokenInit Err, got a different error: {other}"),
             Ok(_) => panic!("expected Err, got Ok(CoreBPE)"),
         }
-    }
-
-    /// AC10: the Ok arm of `build_bpe` passes a valid BPE straight through, so the
-    /// helper used by `Counter::new` is verified on both arms.
-    #[test]
-    fn build_bpe_ok_path_passes_bpe_through() {
-        let bpe = tiktoken_rs::cl100k_base().unwrap();
-        let wrapped = build_bpe("cl100k_base", Ok(bpe));
-        assert!(
-            wrapped.is_ok(),
-            "build_bpe must pass a valid BPE through as Ok"
-        );
     }
 }

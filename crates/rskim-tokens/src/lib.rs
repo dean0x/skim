@@ -66,10 +66,12 @@
 #![deny(missing_docs)]
 
 pub mod anthropic_offline;
+mod cl100k;
 pub mod counter;
 pub mod encoding;
 pub mod error;
 pub mod heuristic;
+mod word_hash;
 
 #[cfg(feature = "net-anthropic")]
 pub mod net;

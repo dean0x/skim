@@ -10,7 +10,9 @@ repository = "https://github.com/dean0x/skim"
 # scripts/release-prep.sh bumps this version with the others.
 
 [dependencies]
+# For o200k_base. cl100k_base has its own table, see src/cl100k.rs.
 tiktoken-rs = { workspace = true }
+regex = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 
@@ -29,6 +31,9 @@ optional = true
 # Non-default feature gate for the network counter.
 # Enabling this pulls ureq + rustls into the dependency graph.
 net-anthropic = ["dep:ureq", "dep:serde_json"]
+
+[build-dependencies]
+base64 = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

@@ -2564,8 +2564,10 @@ name = "rskim-tokens"
 version = "3.19.0"
 dependencies = [
  "anyhow",
+ "base64",
  "criterion",
  "proptest",
+ "regex",
  "rskim-core",
  "serde_json",
  "static_assertions",
