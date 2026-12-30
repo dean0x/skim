@@ -12,27 +12,13 @@
 //! resolve their root through [`cache_root`] / [`cache_root_from`] so that
 //! `SKIM_CACHE_DIR` reliably relocates ALL cache state.
 //!
-//! # Lifecycle: this cache is UNBOUNDED (known gap, not yet addressed)
+//! # Lifecycle
 //!
-//! There is no size cap, no TTL and no sweep. Every distinct key writes a new
-//! `<sha256>.json` and nothing ever reclaims it. The only reclaim is an
-//! explicit `--clear-cache` ([`clear_cache`]); the `fs::remove_file` on the
-//! mismatch branch of [`read_cache`] does not reclaim superseded entries.
-//! The source digest and mode are part of the key, so a change to either
-//! selects a different filename.
-//!
-//! The key's fan-out has grown, so orphans accrue faster than they used to:
-//! `line_numbers` and then `notice_bytes` joined the key, and `notice_bytes`
-//! alone takes three distinct values for one file (hook origin, direct, batch)
-//! — up to three orphans per edit rather than one. The `--symbol` name joined
-//! the key as well, so every distinct symbol name read from a file adds one
-//! more orphan per edit, on top of those combinations. The
-//! `CACHE_SCHEMA_VERSION` 2 → 3 bump orphaned every warm entry once.
-//!
-//! Adding a bound is a new cache-lifecycle policy (eviction order, budget,
-//! when the sweep runs) and is deliberately **out of scope** here; this note
-//! exists so the next reader finds the gap written down rather than by
-//! surprise.
+//! A sweep keeps the cache small: it removes entries older than 3 days, then the
+//! oldest entries until the rest uses at most 500 MB of disk. A cache write
+//! starts it in the background, at most once a day (see [`sweep`]), so the cache
+//! can be larger between two sweeps. `--clear-cache` ([`clear_cache`]) removes
+//! all entries at once.
 
 use anyhow::Result;
 use rskim_core::{Language, Mode};
@@ -485,7 +471,7 @@ pub(crate) fn read_cache(p: &CacheKeyParams<'_>) -> Option<CacheHit> {
 
 /// Write transformed output to cache.
 ///
-/// See the module-level **Lifecycle** note: nothing reclaims what this writes.
+/// A write can start the daily sweep of old entries (see [`sweep`]).
 pub(crate) fn write_cache(params: &CacheWriteParams<'_>) -> Result<()> {
     let CacheKey {
         hash,

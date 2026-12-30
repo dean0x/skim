@@ -324,6 +324,7 @@ Skim uses the final hash as the cache filename, with a `.json` extension.
 
 A change to the source bytes, mode, options, or schema version selects a different key.
 A timestamp change alone does not affect the key.
+A background sweep removes old entries, at most once a day.
 Use `--clear-cache` to remove parser cache entries.
 
 ### Atomic Writes
@@ -506,7 +507,7 @@ skim/
 
 **Cache:**
 - Per-entry: O(n * r) + metadata (~50 bytes)
-- Total cache: Unbounded (manual clearing required)
+- Total cache: After a sweep, no entry is older than 3 days, and the entries use at most 500 MB of disk. A sweep runs at most once a day, so the cache can be larger between two sweeps. A very large cache needs more than one sweep.
 
 ### Scalability Limits
 

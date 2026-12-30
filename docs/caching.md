@@ -39,6 +39,7 @@ Each cached entry is stored as a JSON file with:
 
 A change to the source bytes, language, mode, options, or schema version selects a different key.
 A timestamp change alone does not affect the key.
+A background sweep runs at most once a day. It removes entries older than 3 days, then the oldest entries until the rest uses at most 500 MB of disk, so the cache can be larger between two sweeps.
 Use `--clear-cache` to remove parser cache entries.
 
 ## Performance Impact
@@ -242,6 +243,7 @@ $ skim src/ --show-stats  # Second run (cached)
 ├── a3f2... .json  # Cached entry for file1.ts (structure mode)
 ├── b8e1... .json  # Cached entry for file2.ts (structure mode)
 ├── c5d9... .json  # Cached entry for file1.ts (signatures mode)
+├── cache-sweep.stamp  # Time of the last sweep
 └── ...
 ```
 
@@ -280,16 +282,15 @@ Cache writes are atomic - either the full entry is written or none at all. This 
 
 **Symptoms:** Cache directory is very large.
 
+The daily sweep removes old entries. The folder also holds `analytics.db`, which the sweep keeps.
+
 **Solutions:**
 ```bash
 # Check cache size
 du -sh ~/.cache/skim/
 
-# Clear cache
+# Remove all cache entries now
 skim --clear-cache
-
-# Or manually remove old entries
-find ~/.cache/skim/ -mtime +30 -delete  # Remove entries older than 30 days
 ```
 
 ### Unexpected Cached Output
@@ -303,7 +304,6 @@ If the results differ, report the commands and their output.
 2. **Use `--no-cache` in CI** - Ephemeral environments don't benefit from caching
 3. **Use `--clear-cache` after upgrades** - If cache format changes between versions
 4. **Don't manually edit cache** - Let Skim manage it
-5. **Monitor cache size** - If it grows too large, clear it periodically
 
 ## Future Enhancements
 

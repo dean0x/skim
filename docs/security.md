@@ -232,7 +232,7 @@ Skim only **parses** code, never executes it. Source code is treated as data, no
 
 ### Read-Only by Default
 
-By default, Skim only reads files. Cache writes are the only file modifications, and they're:
+By default, Skim only reads your files. A daily sweep removes old cache entries. Cache writes are the only other file modifications, and they're:
 - In user's cache directory only
 - JSON format (not executable)
 - Atomic (prevents partial writes)
