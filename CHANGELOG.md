@@ -55,6 +55,8 @@ Use the same `--agent` and `--project` options as the first time.
   The answer names a right definition for 83 (before: 60). 23 questions gained it, and no question lost it.
 - In the `called:` block, an ignored word such as `is` no longer gives a link.
   The block shows at most ten links. The links of files that the first list holds come before the links that only the second list brings.
+- The CPU time of a search for several words stays about the same as in 3.20.0.
+  In six projects, with known questions, the average is from 1% less to 1.5% more.
 
 ### Known limits
 
