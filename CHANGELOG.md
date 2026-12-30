@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.20.0] - 2026-12-30
+
+Small reads end sooner, and the cache of skim now removes old entries by itself.
+A search for several words needs less CPU time in some projects.
+
+**After the upgrade, run `skim init` again.** It updates the hook and the guidance for your agent to this version.
+Use the same `--agent` and `--project` options as the first time. Until you do this, `skim doctor` reports the old hook with exit code 1.
+
+**Read this before you upgrade:**
+
+- **Skim now deletes its own old cache entries.** This can free much disk space. A later read of the same file makes the entry again. Your files and your statistics stay.
+
 ### Changed
 
 - The cache of skim no longer grows without a limit. At most once a day, a sweep in the background removes entries older than 3 days and keeps the rest at 500 MB on the disk or less. Your statistics stay. The first sweep comes a day or more after the upgrade, and a very large cache needs more than one.
