@@ -25,10 +25,13 @@ use crate::cmd::safe_fs;
 /// same limit.
 const PARENT_LIMIT: usize = 10;
 
+/// The end of the path of the Node script.
+const LAUNCHER_PLACE: &str = "node_modules/rskim/bin/skim";
+
 /// The first line of the Node script.
 const SCRIPT_START: &[u8] = b"#!/usr/bin/env node\n";
 
-/// The size limit for `package.json` of `rskim`.
+/// The size limit for a `package.json`.
 const MAX_MANIFEST_SIZE: u64 = 64 * 1024;
 
 /// The npm platform package that holds the build of this program.
@@ -45,28 +48,59 @@ fn platform_package() -> Option<&'static str> {
     }
 }
 
+/// The platform package file that the Node script at `launcher` starts: the
+/// first one up the folders.
+fn platform_file(launcher: &Path) -> Option<PathBuf> {
+    let relative = Path::new("node_modules/@rskim")
+        .join(platform_package()?)
+        .join("skim");
+    launcher
+        .ancestors()
+        .skip(1)
+        .take(PARENT_LIMIT)
+        .map(|dir| dir.join(&relative))
+        .find(|candidate| candidate.is_file())
+}
+
 /// The platform package file behind `node_modules/rskim/bin/skim`.
 ///
 /// After an npm update, `bin/skim` is a Node script again, and a hook can run with
 /// no Node on its `PATH`. So hooks and wrappers use the path in the platform
 /// package, which is always the native program.
 ///
-/// `None` when `exe` is at another place, or when no platform package holds the
-/// same file.
+/// A copy of an npm folder (`cp -R`) makes two files from the two names of one
+/// file. So a platform package of the version of this program is also accepted.
+///
+/// `None` when `exe` is at another place, or when the platform file is not the
+/// same file and its package does not have this version.
 pub(super) fn platform_binary(exe: &Path) -> Option<PathBuf> {
-    if !exe.ends_with("node_modules/rskim/bin/skim") {
+    if !exe.ends_with(LAUNCHER_PLACE) {
         return None;
     }
+    let candidate = platform_file(exe)?;
     let exe_id = crate::file_id_at(exe)?;
-    let relative = Path::new("node_modules/@rskim")
-        .join(platform_package()?)
-        .join("skim");
-    exe.ancestors()
-        .skip(1)
-        .take(PARENT_LIMIT)
-        .map(|dir| dir.join(&relative))
-        .find(|candidate| crate::file_id_at(candidate) == Some(exe_id))
-        .and_then(|candidate| std::fs::canonicalize(candidate).ok())
+    let is_same_file = crate::file_id_at(&candidate) == Some(exe_id);
+    let name = format!("@rskim/{}", platform_package()?);
+    if !is_same_file && !has_manifest(candidate.parent()?, &name, env!("CARGO_PKG_VERSION")) {
+        return None;
+    }
+    std::fs::canonicalize(candidate).ok()
+}
+
+/// Whether `script` is the Node script of an `rskim` package, and it starts the
+/// file `running`. The download of `postinstall.js` is its second choice.
+pub(crate) fn script_starts(script: &Path, running: &Path) -> bool {
+    if !script.ends_with(LAUNCHER_PLACE) || !is_node_script(script) {
+        return false;
+    }
+    let download = || {
+        let file = script.parent()?.parent()?.join("native/skim");
+        file.is_file().then_some(file)
+    };
+    platform_file(script)
+        .or_else(download)
+        .and_then(|program| crate::file_id_at(&program))
+        .is_some_and(|id| crate::file_id_at(running) == Some(id))
 }
 
 /// The Node script of the global npm install that holds `native`, the native
@@ -83,7 +117,7 @@ fn find_launcher(native: &Path, version: &str) -> Option<PathBuf> {
         .take(PARENT_LIMIT)
         .filter(|dir| dir.file_name() == Some(OsStr::new("node_modules")))
         .map(|modules| modules.join("rskim"))
-        .find(|package| is_global_package(package) && has_version(package, version))
+        .find(|package| is_global_package(package) && has_manifest(package, "rskim", version))
         .map(|package| package.join("bin/skim"))
         .filter(|launcher| is_node_script(launcher))
 }
@@ -101,12 +135,12 @@ fn is_global_package(package: &Path) -> bool {
         })
 }
 
-fn has_version(package: &Path, version: &str) -> bool {
+fn has_manifest(package: &Path, name: &str, version: &str) -> bool {
     safe_fs::read_regular_bounded(&package.join("package.json"), MAX_MANIFEST_SIZE)
         .ok()
         .and_then(|file| file.into_text().ok())
         .and_then(|(text, _)| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .is_some_and(|manifest| manifest["name"] == "rskim" && manifest["version"] == version)
+        .is_some_and(|manifest| manifest["name"] == name && manifest["version"] == version)
 }
 
 fn is_node_script(launcher: &Path) -> bool {
@@ -119,11 +153,14 @@ fn is_node_script(launcher: &Path) -> bool {
 /// error, the script is still there.
 fn replace(native: &Path, launcher: &Path) -> io::Result<()> {
     let temp = launcher.with_file_name(format!(".skim-{}", std::process::id()));
+    // A run that stopped can leave the file. If it stays, the link gives the error.
+    let _ = std::fs::remove_file(&temp);
     std::fs::hard_link(native, &temp)?;
-    std::fs::rename(&temp, launcher).inspect_err(|_| {
-        // The error of the rename is the one to report.
-        let _ = std::fs::remove_file(&temp);
-    })
+    let renamed = std::fs::rename(&temp, launcher);
+    // A rename between two links to one file does nothing, and the temporary
+    // file stays. This occurs when two runs replace at the same time.
+    let _ = std::fs::remove_file(&temp);
+    renamed
 }
 
 /// Make the `skim` command of a global npm install start the native program.

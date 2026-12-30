@@ -136,9 +136,69 @@ fn a_failed_replacement_leaves_the_script() {
     assert_eq!(std::fs::read_dir(bin).unwrap().count(), 1);
 }
 
+/// `cp -R` of an npm folder makes two files from the two names of one file.
 #[test]
-fn a_copy_of_the_native_program_is_not_the_platform_file() {
+fn a_copy_is_the_platform_file_only_with_a_package_of_this_version() {
     let npm = npm(NESTED);
     std::fs::copy(&npm.native, &npm.launcher).unwrap();
-    assert_eq!(platform_binary(&npm.launcher), None);
+    assert_eq!(platform_binary(&npm.launcher), None, "no package.json");
+
+    let name = format!("@rskim/{}", platform_package().unwrap());
+    let manifest = npm.native.with_file_name("package.json");
+    let write = |name: &str, version: &str| {
+        let text = format!(r#"{{"name":"{name}","version":"{version}"}}"#);
+        std::fs::write(&manifest, text).unwrap();
+    };
+    write(&name, "0.0.1");
+    assert_eq!(platform_binary(&npm.launcher), None, "another version");
+    write("@rskim/fork", env!("CARGO_PKG_VERSION"));
+    assert_eq!(platform_binary(&npm.launcher), None, "another package");
+    write(&name, env!("CARGO_PKG_VERSION"));
+    assert_eq!(platform_binary(&npm.launcher), Some(npm.native.clone()));
+}
+
+/// A second `init` at the same time can put the link there first. A rename
+/// between two links to one file then does nothing.
+#[test]
+fn no_temporary_file_stays_when_the_command_is_already_native() {
+    let npm = npm(NESTED);
+    replace(&npm.native, &npm.launcher).unwrap();
+    replace(&npm.native, &npm.launcher).unwrap();
+    let names: Vec<_> = std::fs::read_dir(npm.launcher.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["skim"]);
+}
+
+#[test]
+fn a_temporary_file_of_an_earlier_run_does_not_stop_the_replacement() {
+    let npm = npm(NESTED);
+    let temp = npm
+        .launcher
+        .with_file_name(format!(".skim-{}", std::process::id()));
+    std::fs::write(&temp, "left by a run that stopped").unwrap();
+    replace(&npm.native, &npm.launcher).unwrap();
+    let inode = |path: &Path| std::fs::metadata(path).unwrap().ino();
+    assert_eq!(inode(&npm.launcher), inode(&npm.native));
+    assert!(!temp.exists());
+}
+
+#[test]
+fn the_script_starts_the_platform_file_first_and_then_the_download() {
+    let npm = npm(NESTED);
+    let download = npm.prefix.join("lib/node_modules/rskim/native/skim");
+    std::fs::create_dir_all(download.parent().unwrap()).unwrap();
+    std::fs::write(&download, "downloaded program").unwrap();
+    assert!(script_starts(&npm.launcher, &npm.native));
+    assert!(!script_starts(&npm.launcher, &download));
+
+    std::fs::remove_file(&npm.native).unwrap();
+    assert!(script_starts(&npm.launcher, &download));
+
+    std::fs::write(&npm.launcher, "#!/bin/sh\necho changed by hand\n").unwrap();
+    assert!(
+        !script_starts(&npm.launcher, &download),
+        "not the script of npm"
+    );
 }

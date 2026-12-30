@@ -27,6 +27,7 @@ mod hook_scope;
 mod install;
 mod install_report;
 mod npm_launcher;
+pub(crate) use npm_launcher::script_starts;
 mod old_entries;
 mod state;
 mod targets;

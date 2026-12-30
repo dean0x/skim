@@ -153,6 +153,105 @@ fn doctor_knows_that_the_npm_command_is_the_running_program() {
     }
 }
 
+/// A `node` for the `PATH` of the test. It starts `program` in the place of the
+/// script, so the test does not need Node.
+fn fake_node(dir: &Path, program: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let text = format!("#!/bin/sh\nshift\n{program}\n");
+    common::write_executable(&dir.join("node"), text.as_bytes());
+}
+
+/// Run `skim doctor` with `program`, with `dirs` first on `PATH`.
+fn doctor(npm: &Npm, program: &Path, dirs: &[&Path]) -> (Option<i32>, String) {
+    let home = npm.home();
+    let mut path: String = dirs.iter().map(|d| format!("{}:", d.display())).collect();
+    path.push_str(&common::hermetic_path());
+    let assert = common::skim_sandboxed_with_bin_retried(&home, program, |cmd| {
+        cmd.arg("doctor").current_dir(&home).env("PATH", &path);
+    });
+    let output = assert.get_output();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout.clone()).unwrap(),
+    )
+}
+
+/// An npm folder whose hook is pinned and whose command is the Node script, as
+/// after an npm update or an install that the user cannot write.
+fn npm_with_script() -> Npm {
+    let npm = npm();
+    npm.init(&npm.native, &[]);
+    std::fs::remove_file(&npm.launcher).unwrap();
+    common::write_executable(&npm.launcher, SCRIPT.as_bytes());
+    npm
+}
+
+fn command_dir(npm: &Npm) -> &Path {
+    npm.command.parent().unwrap()
+}
+
+#[test]
+fn doctor_accepts_the_npm_script_that_starts_the_running_program() {
+    let npm = npm_with_script();
+    let node = npm.tmp.path().join("node-bin");
+    fake_node(&node, &format!("exec '{}' \"$@\"", npm.native.display()));
+
+    let (code, output) = doctor(&npm, &npm.native, &[command_dir(&npm), &node]);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(
+        output.contains("[starts the running binary through Node]"),
+        "{output}"
+    );
+}
+
+#[test]
+fn doctor_reports_drift_for_an_npm_script_of_another_version() {
+    let npm = npm_with_script();
+    let node = npm.tmp.path().join("node-bin");
+    fake_node(&node, "echo 'skim 0.0.1 (0000000)'");
+
+    let (code, output) = doctor(&npm, &npm.native, &[command_dir(&npm), &node]);
+    assert_eq!(code, Some(1), "{output}");
+    assert!(
+        output.contains("[WINS — not the running binary]"),
+        "{output}"
+    );
+}
+
+/// The other install has the same version. Only the program that its script
+/// starts is different.
+#[test]
+fn doctor_reports_drift_for_the_npm_script_of_another_install() {
+    let running = npm_with_script();
+    let other = self::npm();
+    let node = running.tmp.path().join("node-bin");
+    fake_node(&node, &format!("exec '{}' \"$@\"", other.native.display()));
+
+    let dirs = [command_dir(&other), node.as_path()];
+    let (code, output) = doctor(&running, &running.native, &dirs);
+    assert_eq!(code, Some(1), "{output}");
+    assert!(
+        output.contains("[WINS — not the running binary]"),
+        "{output}"
+    );
+}
+
+#[test]
+fn doctor_reports_drift_for_an_npm_script_with_no_program() {
+    let npm = npm_with_script();
+    let other = self::npm();
+    std::fs::remove_file(&other.native).unwrap();
+    let node = npm.tmp.path().join("node-bin");
+    fake_node(&node, &format!("exec '{}' \"$@\"", other.native.display()));
+
+    let (code, output) = doctor(&npm, &npm.native, &[command_dir(&other), &node]);
+    assert_eq!(code, Some(1), "{output}");
+    assert!(
+        output.contains("[WINS — not the running binary]"),
+        "{output}"
+    );
+}
+
 #[test]
 fn a_dry_run_names_the_change_and_a_project_install_does_not_make_it() {
     let npm = npm();
