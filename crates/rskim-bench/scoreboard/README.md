@@ -443,11 +443,11 @@ Two jobs in `.github/workflows/ci.yml` run the gate: `changes` (**Detect Search 
   change set matches the `SEARCH_PATHS` filter below. The diff includes the old path of a file that the PR renames.
 
   ```sh
-  SEARCH_PATHS='^(crates/rskim/src/cmd/search/|crates/rskim/src/cmd/graph/|crates/rskim/src/cmd/registry\.rs$|crates/rskim/src/cmd/mod\.rs$|crates/rskim/src/cmd/safe_fs\.rs$|crates/rskim/src/cmd/execution\.rs$|crates/rskim/src/cmd/dispatch\.rs$|crates/rskim/src/output/mod\.rs$|crates/rskim/src/main\.rs$|crates/rskim/src/debug\.rs$|crates/rskim/src/analytics/mod\.rs$|crates/rskim/src/analytics/schema\.rs$|crates/rskim/src/tokens\.rs$|crates/rskim/Cargo\.toml$|crates/rskim-core/|crates/rskim-bench/|crates/rskim-oracle/|crates/rskim-research/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$|\.github/actions/setup-rust/)'
+  SEARCH_PATHS='^(crates/rskim/src/cmd/search/|crates/rskim/src/cmd/graph/|crates/rskim/src/cmd/registry\.rs$|crates/rskim/src/cmd/mod\.rs$|crates/rskim/src/cmd/safe_fs\.rs$|crates/rskim/src/cmd/execution\.rs$|crates/rskim/src/cmd/dispatch\.rs$|crates/rskim/src/output/mod\.rs$|crates/rskim/src/main\.rs$|crates/rskim/src/debug\.rs$|crates/rskim/src/analytics/mod\.rs$|crates/rskim/src/analytics/schema\.rs$|crates/rskim/src/tokens\.rs$|crates/rskim/Cargo\.toml$|crates/rskim-core/|crates/rskim-bench/|crates/rskim-oracle/|crates/rskim-research/|crates/rskim-tokens/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$|\.github/actions/setup-rust/)'
   ```
 
   - `crates/rskim/src/cmd/search/`, `crates/rskim/src/cmd/graph/`, `crates/rskim-core/`, `crates/rskim-bench/`,
-    `crates/rskim-oracle/`, `crates/rskim-research/`;
+    `crates/rskim-oracle/`, `crates/rskim-research/`, `crates/rskim-tokens/` (the counter of `--tokens`);
   - the other `rskim` files that search or graph needs: `crates/rskim/src/cmd/registry.rs` (subcommand names),
     `crates/rskim/src/cmd/mod.rs`
     (`is_repo_relative_safe`), `crates/rskim/src/cmd/safe_fs.rs` (`read_regular_bounded`, the bounded read of

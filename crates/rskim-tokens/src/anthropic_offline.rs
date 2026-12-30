@@ -28,7 +28,7 @@
 //! # Network isolation
 //!
 //! This module performs **zero network I/O**. It relies only on the embedded
-//! `cl100k_base` vocabulary (compiled in by `tiktoken-rs`). For a live count
+//! `cl100k_base` word table. For a live count
 //! via the Anthropic API, enable the `net-anthropic` feature and use
 //! `net::AnthropicNetworkCounter` (available only when that feature is active).
 

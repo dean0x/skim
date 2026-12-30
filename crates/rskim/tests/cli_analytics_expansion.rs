@@ -1245,3 +1245,41 @@ fn test_f15_unreadable_file_background_reread_skip() {
         "F15: exactly 2 rows for the 2 readable files; unreadable file silently skipped"
     );
 }
+
+/// Each of many reads at the same time leaves its row, and all rows of one file
+/// have the same counts.
+#[test]
+fn reads_at_the_same_time_lose_no_record() {
+    const READERS: usize = 8;
+    const READS: usize = 12;
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("analytics.db");
+    let file = dir.path().join("sample.rs");
+    std::fs::write(&file, "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n").unwrap();
+    let read = || {
+        common::skim_with_analytics(&db)
+            .env("SKIM_CACHE_DIR", dir.path().join("cache"))
+            .arg(&file)
+            .assert()
+            .success();
+    };
+    // The first read makes the database.
+    read();
+    std::thread::scope(|scope| {
+        for _ in 0..READERS {
+            scope.spawn(|| (0..READS).for_each(|_| read()));
+        }
+    });
+
+    let (rows, notices, kinds): (usize, usize, usize) = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*), COUNT(notice_tokens), COUNT(DISTINCT raw_tokens || ' ' || compressed_tokens || ' ' || notice_tokens)
+             FROM token_savings",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let all = 1 + READERS * READS;
+    assert_eq!((rows, notices, kinds), (all, all, 1));
+}

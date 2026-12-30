@@ -1,4 +1,4 @@
-//! Token counting using OpenAI's tiktoken tokenizer
+//! Token counting with the `cl100k_base` word list of OpenAI
 //!
 //! ARCHITECTURE: Uses cl100k_base encoding (GPT-3.5-turbo, GPT-4) via rskim-tokens.
 //! - Delegates to `rskim_tokens::Counter` for deterministic, panic-free counting.
@@ -25,8 +25,8 @@ static COUNTER: OnceLock<Counter> = OnceLock::new();
 /// Get or initialize the global cl100k counter.
 fn get_counter() -> &'static Counter {
     COUNTER.get_or_init(|| {
-        // Counter::new for cl100k is practically infallible (embedded vocab in tiktoken-rs).
-        // On the dead Err path (embedded vocab corrupt), fall back to the byte-length
+        // Counter::new for cl100k is practically infallible: it compiles a constant regex.
+        // On the dead Err path, fall back to the byte-length
         // heuristic so the process continues rather than crashing (constraint 4).
         build_counter_with_fallback(true)
     })
@@ -53,7 +53,7 @@ fn build_counter_with_fallback(warn: bool) -> Counter {
     match Counter::new(Encoding::Cl100k) {
         Ok(counter) => counter,
         Err(e) => {
-            // Practically dead: tiktoken embeds its vocab at compile time.
+            // Practically dead: the counter compiles a constant regex.
             // Counter::heuristic() is unconditionally infallible — no panic macro needed.
             if warn {
                 eprintln!(

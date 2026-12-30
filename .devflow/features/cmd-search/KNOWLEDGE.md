@@ -655,8 +655,7 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 - `token_parts.rs` adds the counts of the parts of a text. The sum is exact only because `parts` cuts at a newline with no
   blank line after it. A different cut rule gives wrong counts with no error. `the_sum_of_every_part_equals_the_count_of_the_whole_text`
   guards it. `fits_whole` also counts each answer that prints as one text.
-- A text of more than 128 × N bytes (`CL100K_MAX_TOKEN_BYTES`) is never counted: `lower_bound` rules it out. The tokenizer needs quadratic
-  time for one long unbroken run.
+- A text of more than 128 × N bytes (`CL100K_MAX_TOKEN_BYTES`) is never counted: `lower_bound` rules it out.
 - `REMOVED_FLAGS` and the legacy artifact list are data that tests pin (`cli_search_legacy.rs`, `legacy_cache_tests.rs`).
   Removing a row is a behaviour change.
 - The gate for this module is the search scoreboard. A change to a view, a role rule, a bound, the universe or an exit

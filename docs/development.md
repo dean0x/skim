@@ -371,7 +371,7 @@ skim/
 │   │   │   ├── lib.rs           # Public API
 │   │   │   ├── transformer.rs   # AST transformation logic
 │   │   │   ├── types.rs         # Language/Mode enums
-│   │   │   └── tokens.rs        # Token counting (tiktoken)
+│   │   │   └── tokens.rs        # Token counting (cl100k)
 │   │   ├── Cargo.toml
 │   │   └── README.md
 │   │

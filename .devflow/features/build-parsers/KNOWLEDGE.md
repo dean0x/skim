@@ -104,7 +104,7 @@ pub(crate) fn emit_raw_passthrough(raw: &str) -> io::Result<&'static str>
 - **Trailing-whitespace normalization**: both sides are trimmed before comparison so a single `\n` from `println!` does not flip the decision.
 - **Empty-raw behaviour**: if raw is empty/whitespace-only, compressed can never be strictly smaller → `Passthrough` (silent command stays silent).
 - **Size cap (256 KiB)**: above this threshold, falls back to byte comparison for performance (~0.3 s/MB in release for tokenization).
-- **Longest-run guard (4 KiB)**: if either string has a non-whitespace run > 4 KiB, falls back to byte comparison to avoid O(n²) BPE merge cost on minified JS / base64 blobs.
+- **Longest-run guard (4 KiB)**: if either string has a non-whitespace run > 4 KiB, falls back to byte comparison (minified JS, base64 blobs). A change of this cap changes which view is served.
 - **Already-passthrough exempt**: if the parse tier is `"passthrough"`, compressed IS raw — skip the guard.
 - **The lines of skim count**: the exit hint (`compressed_hint_if_due`), the notices of the build family and each part of the `View` of a test runner are a part of the view, so they count on its side.
 - **JSON exempt**: callers that use `OutputFormat::Json` must not call this guard (JSON must never be rewritten to non-JSON). Use the `skip_net_savings_guard` field instead.
