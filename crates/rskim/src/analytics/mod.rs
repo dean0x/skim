@@ -72,7 +72,7 @@ const TOKEN_SIZE_CAP: usize = 256 * 1024;
 
 /// Maximum non-whitespace run length before falling back to byte comparison.
 ///
-/// cl100k BPE merge is O(n²) in run length; this bounds the per-word cost.
+/// The cap decides which number is recorded, so a change of it moves `skim stats`.
 /// Mirrors TOKEN_RUN_CAP in `cmd::execution::savings_decision` (ADR-001).
 const TOKEN_RUN_CAP: usize = 4 * 1024;
 
@@ -2211,7 +2211,7 @@ pub(crate) fn record_with_counts(enabled: bool, record: TokenSavingsRecord) {
 ///
 /// - If `text.len() > TOKEN_SIZE_CAP`: falls back to byte-length heuristic (`len / 4`).
 /// - If the longest non-whitespace run exceeds `TOKEN_RUN_CAP` (only checked when
-///   below the size cap): falls back to byte-length heuristic to avoid O(n²) BPE cost.
+///   below the size cap): falls back to byte-length heuristic.
 /// - Otherwise: delegates to [`tokens::count_tokens`].
 ///
 /// Using the byte heuristic for oversized inputs is consistent with the approach

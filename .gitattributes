@@ -12,3 +12,6 @@ crates/rskim-bench/scoreboard/** text eol=lf
 
 # Keep LF line endings in shell scripts for Bash on Windows.
 scripts/**/*.sh text eol=lf
+
+# The word list keeps the bytes of its published SHA-256.
+crates/rskim-tokens/vocab/cl100k_base.tiktoken -text

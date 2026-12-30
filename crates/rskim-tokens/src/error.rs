@@ -4,9 +4,9 @@ use thiserror::Error;
 
 /// Errors that can occur during counter construction.
 ///
-/// Note: tiktoken-backed counters embed their vocabularies at compile time via
-/// `include_str!` in `tiktoken-rs`. The only fallible step at runtime is the
-/// internal base64 decode of a bundled asset that ships valid. This means
+/// Note: the BPE counters embed their word lists at compile time. At runtime,
+/// `cl100k_base` compiles a constant regex, and `tiktoken-rs` decodes a bundled
+/// asset for `o200k_base`. Both are known to be valid. This means
 /// [`TokenError::TiktokenInit`] is practically unreachable at runtime, but is
 /// surfaced as `Err` so callers never see a panic (constraint 4 / AC10).
 ///
@@ -15,18 +15,14 @@ use thiserror::Error;
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum TokenError {
-    /// Failed to initialise a tiktoken BPE encoder.
+    /// Failed to initialise a BPE counter.
     ///
-    /// This is practically unreachable at runtime because the vocab is
-    /// embedded at compile time and decoded from a known-valid asset.
-    /// It is surfaced here to satisfy the no-panic contract (AC10) and
-    /// to allow fault-injection testing via `Counter::from_raw_bpe`
-    /// (available in `#[cfg(test)]` only).
+    /// It is surfaced here to satisfy the no-panic contract (AC10).
     #[error("tiktoken initialisation failed for {encoding}: {source}")]
     TiktokenInit {
         /// Human-readable encoding name (e.g. "cl100k_base").
         encoding: &'static str,
-        /// Underlying error from tiktoken-rs.
+        /// The cause.
         #[source]
         source: anyhow::Error,
     },

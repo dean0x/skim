@@ -17,6 +17,7 @@ Use the same `--agent` and `--project` options as the first time.
 **Read this before you upgrade:**
 
 - **The answers to a list of words are longer than in 3.19.0.** We measured the first page of ten files.
+  The numbers of this entry compare with 3.19.0. For a list of words, 3.20.0 gives the same answers as 3.19.0.
   For 120 new questions, the median answer has 6,105 characters (before: 5,194.5). The 90th percentile is 9,503 (before: 9,005).
   For 132 known questions, the median answer has 4,648 characters (before: 3,739.5). The 90th percentile is 6,149 (before: 5,554).
 - **In small projects, the first ten files hold a smaller share of relevant files.**
@@ -54,15 +55,31 @@ Use the same `--agent` and `--project` options as the first time.
   The answer names a right definition for 83 (before: 60). 23 questions gained it, and no question lost it.
 - In the `called:` block, an ignored word such as `is` no longer gives a link.
   The block shows at most ten links. The links of files that the first list holds come before the links that only the second list brings.
-- A search for several words needs less CPU time in some projects. We measured this with known questions.
-  It is 7% less in Django and 10% less in tokio. In the other four projects, it is from 1% less to 1% more.
-- `skim graph --help` says that `callers`, `impact` and `path` read plain items in Rust brace macro blocks.
 
 ### Known limits
 
 - Many questions still find no right answer. Some of them need synonyms, and skim has no list of synonyms.
 - The one-name search and the first list do not move vendored files. Only the second list does.
 - One line of 5 MiB that is full of hits inside words needs 1.75 times the CPU time (0.11 s, before: 0.07 s). This is a rare case.
+
+## [3.20.0] - 2026-12-30
+
+Small reads end sooner, and the cache of skim now removes old entries by itself.
+A search for several words needs less CPU time in some projects.
+
+**After the upgrade, run `skim init` again.** It updates the hook and the guidance for your agent to this version.
+Use the same `--agent` and `--project` options as the first time. Until you do this, `skim doctor` reports the old hook with exit code 1.
+
+**Read this before you upgrade:**
+
+- **Skim now deletes its own old cache entries.** This can free much disk space. A later read of the same file makes the entry again. Your files and your statistics stay.
+
+### Changed
+
+- The cache of skim no longer grows without a limit. At most once a day, a sweep in the background removes entries older than 3 days and keeps the rest at 500 MB on the disk or less. Your statistics stay. The first sweep comes a day or more after the upgrade, and a very large cache needs more than one.
+- Each command that skim records in its statistics ends about 33 ms sooner, because the token counter starts faster. A small read from the cache took 12 ms instead of 45 ms on one Mac. The counts do not change.
+- A search for several words needs less CPU time in some projects. The answers do not change.
+- `skim graph --help` says that `callers`, `impact` and `path` read plain items in Rust brace macro blocks.
 
 ## [3.19.0] - 2026-12-29
 

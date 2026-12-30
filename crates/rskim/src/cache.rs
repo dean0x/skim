@@ -12,27 +12,13 @@
 //! resolve their root through [`cache_root`] / [`cache_root_from`] so that
 //! `SKIM_CACHE_DIR` reliably relocates ALL cache state.
 //!
-//! # Lifecycle: this cache is UNBOUNDED (known gap, not yet addressed)
+//! # Lifecycle
 //!
-//! There is no size cap, no TTL and no sweep. Every distinct key writes a new
-//! `<sha256>.json` and nothing ever reclaims it. The only reclaim is an
-//! explicit `--clear-cache` ([`clear_cache`]); the `fs::remove_file` on the
-//! mismatch branch of [`read_cache`] does not reclaim superseded entries.
-//! The source digest and mode are part of the key, so a change to either
-//! selects a different filename.
-//!
-//! The key's fan-out has grown, so orphans accrue faster than they used to:
-//! `line_numbers` and then `notice_bytes` joined the key, and `notice_bytes`
-//! alone takes three distinct values for one file (hook origin, direct, batch)
-//! — up to three orphans per edit rather than one. The `--symbol` name joined
-//! the key as well, so every distinct symbol name read from a file adds one
-//! more orphan per edit, on top of those combinations. The
-//! `CACHE_SCHEMA_VERSION` 2 → 3 bump orphaned every warm entry once.
-//!
-//! Adding a bound is a new cache-lifecycle policy (eviction order, budget,
-//! when the sweep runs) and is deliberately **out of scope** here; this note
-//! exists so the next reader finds the gap written down rather than by
-//! surprise.
+//! A sweep keeps the cache small: it removes entries older than 3 days, then the
+//! oldest entries until the rest uses at most 500 MB of disk. A cache write
+//! starts it in the background, at most once a day (see [`sweep`]), so the cache
+//! can be larger between two sweeps. `--clear-cache` ([`clear_cache`]) removes
+//! all entries at once.
 
 use anyhow::Result;
 use rskim_core::{Language, Mode};
@@ -42,6 +28,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::cascade::TruncationOptions;
+
+pub(crate) mod sweep;
 
 // ============================================================================
 // Single-source-of-truth cache-root resolvers (fixes PF-002)
@@ -73,13 +61,16 @@ pub(crate) fn cache_root_from(override_dir: Option<PathBuf>) -> Option<PathBuf> 
         .or_else(|| dirs::cache_dir().map(|c| c.join("skim")))
 }
 
+/// The variable that moves the cache folder.
+const CACHE_DIR_ENV: &str = "SKIM_CACHE_DIR";
+
 /// Read `SKIM_CACHE_DIR` from the process environment as a `PathBuf`, if set.
 ///
 /// Single env-read entry point shared by [`cache_root`] and
 /// [`crate::cmd::hook_log::CacheEnv::from_process`] so the variable name is
 /// only referenced in one place (avoids PF-002 drift).
 pub(crate) fn read_cache_dir_env() -> Option<PathBuf> {
-    std::env::var_os("SKIM_CACHE_DIR").map(PathBuf::from)
+    std::env::var_os(CACHE_DIR_ENV).map(PathBuf::from)
 }
 
 /// Resolve the cache root from the process environment.
@@ -480,13 +471,14 @@ pub(crate) fn read_cache(p: &CacheKeyParams<'_>) -> Option<CacheHit> {
 
 /// Write transformed output to cache.
 ///
-/// See the module-level **Lifecycle** note: nothing reclaims what this writes.
+/// A write can start the daily sweep of old entries (see [`sweep`]).
 pub(crate) fn write_cache(params: &CacheWriteParams<'_>) -> Result<()> {
     let CacheKey {
         hash,
         source_sha256,
     } = cache_key(&params.key)?;
-    let cache_file = get_cache_dir()?.join(format!("{hash}.json"));
+    let cache_dir = get_cache_dir()?;
+    let cache_file = cache_dir.join(format!("{hash}.json"));
 
     let mode = params.key.mode;
     let entry = CacheEntry {
@@ -523,6 +515,9 @@ pub(crate) fn write_cache(params: &CacheWriteParams<'_>) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&cache_file, fs::Permissions::from_mode(0o600))?;
     }
+
+    // Only a write adds to the cache, so only a write looks for a due sweep.
+    sweep::start_if_due(&cache_dir);
 
     Ok(())
 }

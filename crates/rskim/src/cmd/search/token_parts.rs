@@ -1,8 +1,7 @@
 //! Count the tokens of many joined texts that share the same long lines.
 //!
 //! The budget fill counts the joined answer again for each body that it tries.
-//! The tokenizer needs quadratic time for one long unbroken run, so this
-//! counter counts a long line one time and adds the stored number after that.
+//! This counter counts a long line one time and adds the stored number after that.
 //!
 //! # Why the sum is exact
 //!
