@@ -43,6 +43,8 @@ use std::path::{Path, PathBuf};
 
 use crate::cascade::TruncationOptions;
 
+pub(crate) mod sweep;
+
 // ============================================================================
 // Single-source-of-truth cache-root resolvers (fixes PF-002)
 // ============================================================================
