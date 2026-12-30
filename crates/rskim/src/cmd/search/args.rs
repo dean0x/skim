@@ -861,33 +861,49 @@ The PATTERN is a literal. It gives one of two views.
                        call lines, not individual calls. Other calls stay not split.
   Several words in     The word view. It ignores case and common words such as the.
   one argument         If fewer than two other words remain, all words count.
-                       First come the files of the exact rule: each word as typed, with case.
-                       Then come files that match only without case and common words.
                        A file that holds only ignored words is not listed.
-                       -i, -S, -w and --def turn this rule off.
-                       Each of the two groups of files has this order.
+                       -i, -S, -w and --def turn this rule off. They also give no second list
+                       and neither of the last two pointers below.
+                       The page mixes two lists. It takes one file from each list in turn,
+                       ten places from each. A file shows one time.
+                       Then the rest of the first list follows.
+                       The first list has two groups.
+                       Its first group holds each word as typed, with case.
+                       Its second group matches only without case and common words.
+                       Each of the two groups has this order.
                        For the first five files: file kind, then a definition name
                        with two or more of the words, then a file-name word, then count.
                        From place six, full matches rank by word counts, with a penalty
                        for changelogs and generated files.
-                       If fewer than 3 files hold all words, files with fewer words follow.
+                       If fewer than 3 files of a group hold all its words, the group also
+                       lists files with fewer words.
+                       The second list uses only the words that count. File kind comes first.
+                       Then rare words count more. A hit must start a word part.
+                       It can list a file that holds only some of the words.
+                       In the second list only, these rank with generated files, at the end:
+                       .min.js, .min.css, .po and .pot files, and all files in a folder named
+                       vendor, vendored, third_party, third-party, node_modules, bower_components
+                       They stay in the results.
                        The name test ignores case and matches whole tokens.
                        Each file keeps its best name line. A name needs two query words.
                        A comment directly above a definition can add a pointer.
-                       In Python, only the docstring supplies words apart from the name,
-                       but the added pointer also reads the body.
                        If its name line is not listed, a pointer shows it: def PATH:FIRST-LAST: NAME
                        If only the comment holds a word, the pointer lists it after doc:.
                        One more pointer can name a definition with a query word in its name
                        and two or more in its name, comment and body.
-                       A file never has more than two def pointers.
+                       Another pointer can name a definition with two or more counted words
+                       in its name, comment and body. It needs no word in its name.
+                       A file has at most three def pointers.
+                       C and C++ functions get neither of these two pointers.
+                       In Python, only the docstring supplies words apart from the name,
+                       but these two pointers also read the body.
                        A body above 200 lines gives no words.
                        Fields, enum variants, modules, Python variables and Go type aliases
                        do not count. C and C++ function sites require comment evidence.
                        The called-definitions block lists, by name, callable definitions
-                       that listed source files call when the name holds a query word.
+                       that listed source files call when the name holds a counted word.
                        It uses only files already parsed. It skips definitions that the page
-                       shows, and every definition in a listed file of the exact rule.
+                       shows, and every definition in a file that the first group puts there.
                        Function variables inside blocks are not link targets.
                        These are name links, not resolved calls.
 Any other pattern, and every -E pattern, gives the labelled view with --all.

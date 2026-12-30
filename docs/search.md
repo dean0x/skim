@@ -30,15 +30,19 @@ A call inside that value has the named function or class around it as its holder
 
 ## Word view
 
-A list of words ignores case. It also ignores common English words such as `the`, `is` and `where`. If fewer than two other words remain, all words count. A query can have at most 16 words that count. With `-i`, `-S`, `-w` or `--def`, this rule is off: no word is ignored.
+A list of words ignores case. It also ignores common English words such as `the`, `is` and `where`. If fewer than two other words remain, all words count. A query can have at most 16 words that count. With `-i`, `-S`, `-w` or `--def`, this rule is off: no word is ignored. There is also no second list and no added or extra definition.
 
-The list has two groups. First come the files of the exact rule, which reads each word as typed, with its case. Then come the files that match only without case and common words. The exact rule is not used for more than 16 typed words. A file that holds only ignored words is not listed. Each rule adds files with fewer words only if fewer than three files hold all its words. Thus a file with only some of the typed words can be before a file with all words.
+The page mixes two lists. The first list has the order of skim 3.19.0. The second list uses only the words that count. Skim takes one file from each list in turn: place one of the first list, place one of the second list, then place two of each, through place ten. A file shows one time, at its first place. Then the rest of the first list follows. Thus the first five files of the first list are always in the first ten files. With `--limit 5`, at least its first three are in the answer.
+
+The first list has two groups. First come the files of the exact rule, which reads each word as typed, with its case. Then come the files that match only without case and common words. The exact rule is not used for more than 16 typed words. A file that holds only ignored words is not listed. Each group adds files with fewer words only if fewer than three of its files hold all its words. Thus a file with only some of the typed words can be before a file with all words.
 
 The view lists ten files by default. Use `--limit N` to list more. If files with all the words are after the page, skim gives their count and the flag that lists them. With `--json`, `ignored_words` lists the ignored words, and `case` is `insensitive`.
 
+When this rule is on, `score` in the JSON gives only the order: it is the length of the list minus the position. The second list can add files, so `total_files` can be up to ten higher than for the first list alone. An answer can be longer than in 3.19.0: a short list can now get more files, up to ten from the second list, and a file can show one more `def` line.
+
 A listed line with only ignored words is not in the counts, and with `--json` its occurrence has `"counted": false`.
 
-In each group, for the first five files, skim sorts by the number of words matched first. It then uses these keys in order:
+In each group of the first list, for the first five files, skim sorts by the number of words matched first. It then uses these keys in order:
 
 1. File kind: source, test, docs, changelog, generated.
 2. The most query words in one definition name, if the name holds at least two.
@@ -47,9 +51,19 @@ In each group, for the first five files, skim sorts by the number of words match
 
 From place six, skim sorts full matches by word counts. It gives a penalty to changelogs and generated files. For a tie, skim sorts by path. Partial matches keep the same sort keys as the first five files.
 
+The second list ranks each file that has a word that counts at the start of a word part. It also ranks a file with only some of the words, also when three or more files hold all of them. In `getCache` and `get_cache`, `cache` starts a word part. In `mycache`, it does not. Skim ignores ASCII case for this test. It sorts by these keys:
+
+1. File kind, in the same order as above. In this list only, some more files have the kind generated: `.min.js`, `.min.css`, `.po` and `.pot` files, and all files in a folder named `vendor`, `vendored`, `third_party`, `third-party`, `node_modules` or `bower_components`. These names are case-sensitive. The files stay in the results.
+2. A sum over the words. A word adds more if more lines of the file have it, and if fewer searched files hold it.
+3. Path.
+
+`-g` and `-t` can change the order of the second list, because the weight of a word uses the number of searched files.
+
 A file that skim does not parse gets no rank benefit from definition names. Comment and heading matches count as ordinary text for file order. Skim reserves stored match lines for the first page before it gives the remaining space to other files.
 
 Skim parses at most 500 files or 32 MiB to label matches. Files that match only without case and common words have a separate reserve of 10 files or 10 MiB. The reserve applies when the exact rule is used. A note names the budget or the reserve that a file without labels did not fit. If files are past both, the note counts them under the budget, so that the note does not grow. With `--json`, `files[].unlabelled_reason` is `budget` or `counted_budget`, and `parse.budget_hit` is `true` in both cases.
+
+The first ten files of the second list have a reserve of their own. Each gets one parse, also when a budget or a reserve above is used up. Each can also get up to two stored lines. The limit of 1 MiB for the parse of one file stays. The reserve adds at most ten parses and 20 stored lines.
 
 ### Best definition in a code file
 
@@ -57,7 +71,7 @@ Skim counts distinct query words in the definition name and the comment directly
 
 Definition selection and `doc:` leave out the common English words, also with `-i`, `-S`, `-w` and `--def`. If fewer than two distinct words remain, skim counts all the query words. For example, `from str` still finds `from_str`.
 
-Skim uses consecutive comment lines that start before any code on the line. A blank line outside a block comment or an intervening statement ends the group. Attributes and decorators can go between the comment and the definition. In Java, Kotlin, JavaScript and TypeScript, the comment can follow the annotation or decorator. A comment in the body does not describe the declaration. Only the added definition counts words in a body.
+Skim uses consecutive comment lines that start before any code on the line. A blank line outside a block comment or an intervening statement ends the group. Attributes and decorators can go between the comment and the definition. In Java, Kotlin, JavaScript and TypeScript, the comment can follow the annotation or decorator. A comment in the body does not describe the declaration. Only the added definition and the extra definition count words in a body.
 
 A comment above `export`, a C `typedef` of a named aggregate, a C++ template or a Ruby `private def` can count. Ruby also accepts `public`, `protected` and `module_function` before `def`. An assignment such as `module.exports = function run() {}` does not count. In a JavaScript or TypeScript variable list, a comment that touches a variable takes priority over the list comment. A comment above a Go declaration group does not count for its members. A Rust inner doc comment does not count and ends the group.
 
@@ -67,7 +81,7 @@ Skim also skips `//` comments whose entire text is a bare ASCII identifier follo
 
 In C and C++, function comments give words to the function, not to its return type. Skim reads named declarators with a compound body in the word view. This rule does not add name-only matches or change file rank. Prototypes and type names with no body get no comment evidence. C++ operators, destructors and functions with try blocks do not get function comment evidence.
 
-In Python, skim uses only the docstring for evidence apart from the name, except for the added definition. The first statement of a function or class must be one string literal. A bytes literal, an f-string or joined strings do not qualify. Skim checks at most the first 40 lines and 4,096 bytes of a comment group or docstring. It does not count a word that the byte limit cuts.
+In Python, skim uses only the docstring for evidence apart from the name, except for the added definition and the extra definition. The first statement of a function or class must be one string literal. A bytes literal, an f-string or joined strings do not qualify. Skim checks at most the first 40 lines and 4,096 bytes of a comment group or docstring. It does not count a word that the byte limit cuts.
 
 Each file keeps the line of its best name match. The name must hold at least two counted query words. The most words win, then the earliest name. If a limit clips the name, `def PATH:FIRST-LAST: NAME` identifies it. If no literal match occurs on the name line, skim also shows the source line. It does not count that line as a match.
 
@@ -75,7 +89,11 @@ A comment or docstring can add a `def` pointer. It does not replace the best nam
 
 In a code file, skim can point to one more definition. Skim adds it only if the file shows fewer than two definitions, so it never replaces one. The added definition has a query word in its name. Its name, comment and body hold at least two query words as whole tokens. It is not around or inside a shown definition. A body above 200 lines gives no words. The most words in name, comment and body win. Markdown headings and C and C++ functions get no added definition. With `-i`, `-S`, `-w` or `--def`, there is none. JSON gives it in `added_definition`. Text prints no `def` line for it if a listed line shows the name and the line would have no `doc:` words and no `[doc limited]` mark.
 
-The `called:` block lists callable definitions that the listed source files call when the definition name holds a query word. Each definition appears once, with its source range and first caller. Skim skips definitions that the page shows, every definition in a listed file of the exact rule, and function variables inside blocks. The block uses only files that skim already parsed. A file that is not in the list because it holds only ignored words gives no `called:` pointer for its calls. It links by name and does not resolve imports or calls. Bounds give exact counts and a remedy.
+In a code file, skim can also point to one more definition, the extra definition. Its name, comment and body hold at least two words that count, as whole tokens. It needs no word in its name. It is not around or inside a shown definition or the added definition. A body above 200 lines gives no words. The definition with the most words in name, comment and body wins. If two are equal, more words in name and comment win, then more words in the name, then the shorter definition, then the first one. A file thus has at most three `def` pointers. Markdown headings and C and C++ functions get no extra definition. With `-i`, `-S`, `-w` or `--def`, there is none. JSON gives it in `extra_definition`. The text output follows the same print rule as for the added definition.
+
+The `called:` block lists callable definitions that the listed source files call when the definition name holds a word that counts. An ignored word such as `is` gives no link. Each definition appears once, with its source range and first caller. Skim skips definitions that the page shows, every definition in a file that the first group of the first list puts on the page, and function variables inside blocks. The block uses only files that skim already parsed. A file that is not in the list because it holds only ignored words gives no `called:` pointer for its calls. It links by name and does not resolve imports or calls. Bounds give exact counts and a remedy.
+
+The block shows at most ten links, so their order decides which links stay. First come the links of the first group. Then come the other calls of files that have a place in the first list. Among these, links to a definition that skim parsed only for the second list come last. Then come the calls of the other files.
 
 ### Markdown sections
 

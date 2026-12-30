@@ -439,7 +439,7 @@ pub(super) struct CalledName {
     pub(super) line: u32,
 }
 
-/// A declaration whose name holds a query word.
+/// A declaration that the word view can point to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct WordDeclaration {
     pub(super) name: String,
