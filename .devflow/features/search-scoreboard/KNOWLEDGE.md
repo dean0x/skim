@@ -248,10 +248,11 @@ cited copy**, so a policy change on skim's side shows up as a scoreboard diff in
   drops the `COMMON_WORDS` copy, unless fewer than two words remain, with at most `MAX_COUNTED_WORDS` = 16. The
   `occurrence-count` baseline counts the same words. A change of skim's rule needs the same change here, and it moves the
   ground truth, the `*.baseline_*` columns and the byte, token and parse-cost ratchets. No check reads `words`,
-  `ignored_words` or `added_definition`;
+  `ignored_words`, `added_definition` or `extra_definition`;
 - `golden.rs` `check_pagination`: in a multi-word entry, at least `PAGINATION_MIN_FILES` = 3 files must hold each typed
   word with its case. With fewer, the word view lists partial files without a limit on their number, and the page bound
-  can not count them. The bound of a multi-word entry leaves room for `PAGINATION_ADDED_FILES` = 10 more files;
+  can not count them. The bound of a multi-word entry leaves room for `PAGINATION_ADDED_FILES` = 10 more files: the
+  places of skim's new order (`NEW_ORDER_PLACES`), which can add files with only some words;
 - `universe.rs`: `MAX_FILE_BYTES` (5 MiB), the left-out reasons, the hidden-component rule for untracked files;
 - `golden.rs`: `LOOKUP_MAX_LINES` (200) and `LOOKUP_MAX_BYTES` (24,000) copy the search definition text caps.
   `LOOKUP_IDENT` also has its own copy of the bare-identifier rule;

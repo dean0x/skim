@@ -176,6 +176,40 @@ impl Matcher {
         self.regex.is_match(line)
     }
 
+    /// Whether `line` (without its `\n`) holds a hit, and whether one stands at
+    /// the start of a word part. It stops at the first such hit.
+    ///
+    /// A refused hit can hold the start of the next one, so the search goes on
+    /// one whole character after its start. Each step starts later than the one
+    /// before it, so the steps and the checks are at most the hits of the line,
+    /// and those are at most its characters. A check reads at most one
+    /// character before the hit and two from its start.
+    ///
+    /// Each step can read the whole word again, so the refused hits may hold
+    /// at most [`REFUSED_HIT_READS`] times the bytes of the line. After that,
+    /// the line counts as [`WordHit::Inside`]. The limit needs a word that
+    /// overlaps itself more often than that, along most of the line.
+    pub(super) fn word_hit(&self, line: &str) -> WordHit {
+        let mut found = WordHit::None;
+        let mut from = 0;
+        let mut left = line.len().saturating_mul(REFUSED_HIT_READS);
+        while let Some(hit) = self.regex.find_at(line, from) {
+            if starts_word_part(line, hit.start()) {
+                return WordHit::PartStart;
+            }
+            found = WordHit::Inside;
+            if hit.len() > left {
+                break;
+            }
+            left -= hit.len();
+            let Some(first) = line[hit.start()..].chars().next() else {
+                break;
+            };
+            from = hit.start() + first.len_utf8();
+        }
+        found
+    }
+
     /// Every match on `line`, as byte ranges in order. After a match the search
     /// goes on at its end, and after an empty match one character on. Each
     /// step moves forward, so the iterator ends within `line.len() + 1`
@@ -186,6 +220,41 @@ impl Matcher {
             line,
             from: 0,
         }
+    }
+}
+
+/// How many times the refused hits of one line can cover it, see
+/// [`Matcher::word_hit`]. A word of at most this many bytes never gets there.
+const REFUSED_HIT_READS: usize = 4;
+
+/// What [`Matcher::word_hit`] finds on a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WordHit {
+    None,
+    /// Each hit is inside a word part.
+    Inside,
+    /// A hit stands at the start of a word part.
+    PartStart,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static PART_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the hit at byte `at` of `line` stands at the start of a word part.
+/// It is refused only between two characters that have case and no border.
+/// Text without case, digits and signs have no part that a hit can be inside.
+fn starts_word_part(line: &str, at: usize) -> bool {
+    #[cfg(test)]
+    PART_CHECKS.with(|checks| checks.set(checks.get() + 1));
+    let has_case = |c: char| c.is_lowercase() || c.is_uppercase();
+    let mut after = line[at..].chars();
+    match (line[..at].chars().next_back(), after.next()) {
+        (Some(before), Some(first)) if has_case(before) && has_case(first) => {
+            part_border(before, first, after.next())
+        }
+        _ => true,
     }
 }
 
@@ -234,9 +303,24 @@ thread_local! {
     pub(super) static NAME_TOKEN_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Split at separators, lower-to-upper case, acronym ends and letter/digit
-/// transitions in either direction. `char_indices` keeps every slice on an
-/// original UTF-8 boundary. Each loop step consumes one character of `name`.
+/// Whether a word part starts at `current`, which stands after `previous` and
+/// before `next`: at a separator, lower-to-upper case, an acronym end or a
+/// letter/digit transition in either direction. [`name_tokens`] and the hit
+/// rule of [`Matcher::word_hit`] share it, so the two can not differ.
+fn part_border(previous: char, current: char, next: Option<char>) -> bool {
+    !previous.is_alphanumeric()
+        || !current.is_alphanumeric()
+        || (previous.is_lowercase() && current.is_uppercase())
+        || (previous.is_uppercase()
+            && current.is_uppercase()
+            && next.is_some_and(char::is_lowercase))
+        || (previous.is_alphabetic() && current.is_numeric())
+        || (previous.is_numeric() && current.is_alphabetic())
+}
+
+/// Split at each [`part_border`] and drop the separators. `char_indices` keeps
+/// every slice on an original UTF-8 boundary. Each loop step consumes one
+/// character of `name`.
 pub(super) fn name_tokens(name: &str) -> impl Iterator<Item = &str> {
     #[cfg(test)]
     NAME_TOKEN_PASSES.with(|passes| passes.set(passes.get() + 1));
@@ -248,12 +332,7 @@ pub(super) fn name_tokens(name: &str) -> impl Iterator<Item = &str> {
             let separator = !current.is_alphanumeric();
             let boundary = separator
                 || previous.is_some_and(|prev| {
-                    (prev.is_lowercase() && current.is_uppercase())
-                        || (prev.is_uppercase()
-                            && current.is_uppercase()
-                            && chars.peek().is_some_and(|(_, next)| next.is_lowercase()))
-                        || (prev.is_alphabetic() && current.is_numeric())
-                        || (prev.is_numeric() && current.is_alphabetic())
+                    part_border(prev, current, chars.peek().map(|&(_, next)| next))
                 });
             previous = Some(current);
             if boundary {

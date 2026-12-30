@@ -70,6 +70,25 @@ fn a_search_budget_bounds_work_on_a_large_one_line_match() {
     assert!(budget_tokens(&run.stdout) <= 120);
 }
 
+/// Each hit inside a word sends the word-part check on to the next one.
+#[test]
+fn a_line_of_hits_inside_words_is_searched_within_the_time_limit() {
+    for end in ["", " aa"] {
+        let repo = SearchRepo::new();
+        // One hit at each byte after the first letter, all of them refused.
+        repo.write(
+            "a.rs",
+            format!("x{}{end}\n", "a".repeat(5 * 1024 * 1024 - 8)),
+        );
+        // A long word overlaps itself at each byte.
+        for word in ["aa".to_owned(), "a".repeat(1024)] {
+            let run = bounded_search(&repo, &[&format!("{word} zz")]);
+            assert_eq!(run.code, 0, "{}", run.stderr);
+            assert!(run.stdout.contains("total: 1 line"), "{end:?}");
+        }
+    }
+}
+
 #[test]
 fn source_lines_do_not_set_the_body_list_or_its_counts() {
     let repo = SearchRepo::new();
@@ -655,6 +674,43 @@ fn the_added_definition_line_is_escaped_and_holds_no_body_text() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["path"], path);
     assert_eq!(files[0]["added_definition"]["name"], name);
+}
+
+#[test]
+fn the_extra_definition_line_is_escaped_and_holds_no_body_text() {
+    let repo = SearchRepo::new();
+    let path = "src/bad\n\u{202e}.js";
+    let name = "Zed_\u{202e}\u{7f}";
+    // Two lines hold all three words, so no listed line shows the definition
+    // with two words in its body and none in its name.
+    repo.write(
+        path,
+        format!(
+            "{}function alpha_beta() {{}}\n\
+             function {name}() {{\n  go(beta, gamma, \"body-text-marker\");\n}}\n",
+            "// alpha beta gamma\n".repeat(2)
+        ),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["alpha beta gamma"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.lines()
+            .contains(&r#"def "src/bad\n\342\200\256.js":4-6: Zed_\u{202e}\x7F"#),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains(['\u{202e}', '\u{7f}']));
+    assert!(!run.stdout.contains("body-text-marker"), "{}", run.stdout);
+
+    let json_run = repo.search(&["alpha beta gamma", "--json"]);
+    assert!(!json_run.stdout.contains("body-text-marker"));
+    let value = json_of(&json_run);
+    let files = value["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["path"], path);
+    assert_eq!(files[0]["extra_definition"]["name"], name);
 }
 
 #[test]

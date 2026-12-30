@@ -2377,7 +2377,14 @@ fn word_pages_are_slices_of_the_same_ranked_list_in_text_and_json() {
         "weak.rs",
     ];
     for (path, count) in expected.into_iter().zip([8, 7, 6, 5, 4, 3, 2, 1]) {
-        repo.write(path, "// fetch data\n".repeat(count));
+        // The last file holds the words inside other words: the new order
+        // does not move it in front of the Markdown files.
+        let line = if path == "weak.rs" {
+            "// xfetch xdata\n"
+        } else {
+            "// fetch data\n"
+        };
+        repo.write(path, line.repeat(count));
     }
     repo.track_all();
 
@@ -2624,7 +2631,8 @@ fn a_word_query_lists_the_files_that_hold_all_the_words_by_prior_then_count() {
     repo.write("src/f.rs", "// alpha beta gamma\n// alpha beta gamma\n");
     repo.write("docs/b.md", "alpha beta gamma\n");
     repo.write("tests/c.rs", "alpha\nbeta\ngamma\nalpha beta gamma\n");
-    repo.write("src/d.rs", "alpha beta\n");
+    // Hits inside words only: no file of the new order.
+    repo.write("src/d.rs", "xalpha xbeta\n");
     repo.track_all();
     let run = repo.search(&["alpha beta gamma"]);
     assert_eq!(run.code, 0);
@@ -2699,7 +2707,8 @@ fn a_word_query_lists_a_file_whose_name_holds_a_word_first_among_equals() {
     repo.write("src/a.rs", "// alpha beta\n".repeat(20));
     repo.write("src/withAlpha.rs", "// alpha beta\n");
     repo.write("src/z.rs", "// alpha beta\n");
-    repo.write("src/beta.rs", "// alpha\n");
+    // A hit inside a word: no file of the new order.
+    repo.write("src/beta.rs", "// xalpha\n");
     repo.write("src/alpha.rs", "// neither word\n");
     repo.track_all();
 
@@ -2759,6 +2768,91 @@ fn a_word_query_lists_the_definitions_that_listed_files_call_by_name() {
 }
 
 #[test]
+fn an_ignored_word_gives_no_name_to_the_called_block() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/main.rs",
+        "// is the cache buffer\nfn run() { is_empty(); is_set(); read_cache(); }\n",
+    );
+    // `is_set` stands in a file with counted words, `is_empty` in one without.
+    repo.write(
+        "src/defs.rs",
+        "// cache\npub fn is_set() {}\npub fn read_cache() {}\n",
+    );
+    repo.write("src/empty.rs", "pub fn is_empty() {}\n");
+    repo.track_all();
+    let args = ["is cache buffer", "--limit", "1"];
+
+    let text = repo.search(&args);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert_eq!(listed_paths(&text.stdout), ["src/main.rs"]);
+    assert!(
+        text.stdout.contains(
+            "called: 1 definitions that the listed files call hold a query word (by name)\n\
+             def src/defs.rs:3-3: read_cache, called from src/main.rs:2\n"
+        ),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        !text.stdout.contains("is_empty, called from")
+            && !text.stdout.contains("is_set, called from"),
+        "{}",
+        text.stdout
+    );
+
+    let run = repo.search(&[args[0], args[1], args[2], "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        json_of(&run)["called_definitions"],
+        serde_json::json!([
+            {"name":"read_cache", "path":"src/defs.rs", "line":3, "first_line":3, "end_line":3,
+             "caller":{"path":"src/main.rs", "line":2}}
+        ])
+    );
+}
+
+#[test]
+fn a_called_name_with_an_ignored_and_a_counted_word_stays_in_the_block() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/main.rs",
+        "// is the cache buffer\nfn run() { is_cache_empty(); }\n",
+    );
+    repo.write("src/defs.rs", "pub fn is_cache_empty() {}\n");
+    repo.track_all();
+
+    let text = repo.search(&["is cache buffer", "--limit", "1"]);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(
+        text.lines()
+            .contains(&"def src/defs.rs:1-1: is_cache_empty, called from src/main.rs:2"),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
+fn a_second_spelling_of_a_counted_word_keeps_its_called_links() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/main.rs",
+        "// Cache cache Buffer\nfn run() { read_cache(); }\n",
+    );
+    repo.write("src/defs.rs", "pub fn read_cache() {}\n");
+    repo.track_all();
+
+    let text = repo.search(&["Cache cache Buffer", "--limit", "1"]);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(
+        text.lines()
+            .contains(&"def src/defs.rs:1-1: read_cache, called from src/main.rs:2"),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
 fn a_word_query_links_a_typescript_camel_case_call_to_an_exported_arrow_definition() {
     let repo = SearchRepo::new();
     repo.write("src/main.ts", "// beta\nreadAlpha();\n");
@@ -2789,6 +2883,28 @@ fn a_word_query_links_a_typescript_camel_case_call_to_an_exported_arrow_definiti
     assert_eq!(value["view"], "words");
     assert_eq!(value["files"].as_array().unwrap().len(), 1);
     assert_eq!(value["files"][0]["path"], "src/main.ts");
+}
+
+#[test]
+fn hits_inside_words_count_as_hits_at_the_start_of_a_word_do() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn xalpha() {\n    xbeta();\n}\n");
+    repo.write("b.rs", "// xalpha\n// xbeta\n");
+    repo.write("c.rs", "// xalpha only\n");
+
+    let run = finish(repo.skim().args(["search", "alpha beta", "--json"]));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let json = json_of(&run);
+    assert_eq!(json["files_with_all_words"], 2);
+    assert_eq!(json["total_files"], 3);
+    assert_eq!(json["total_lines"], 5);
+    let paths: Vec<&str> = json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["a.rs", "b.rs", "c.rs"]);
 }
 
 #[test]
@@ -3772,18 +3888,21 @@ fn a_word_query_adds_one_definition_whose_second_word_is_in_its_body() {
 }
 
 #[test]
-fn a_word_query_adds_no_third_definition_to_a_file_that_shows_two() {
+fn a_word_query_shows_an_extra_definition_beside_two_places_and_no_fourth() {
     let repo = SearchRepo::new();
     let rival = "fn fetch_all() {\n    let data = 1;\n    let lock = 2;\n}\n";
+    // Two more definitions hold two words, only in their bodies.
+    let others = "fn run() {\n    data(lock);\n}\nfn walk() {\n    data(lock);\n}\n";
     // `fetch_data_lock` has the most words in its name. With its comment,
-    // `fetch` has the most words.
+    // `fetch` has the most words. So `two.rs` has two winners.
     repo.write(
         "two.rs",
-        format!("fn fetch_data_lock() {{}}\n// data lock cache\nfn fetch() {{}}\n{rival}"),
+        format!("fn fetch_data_lock() {{}}\n// data lock cache\nfn fetch() {{}}\n{rival}{others}"),
     );
+    // `one.rs` has one winner, so its second place is the added one.
     repo.write(
         "one.rs",
-        format!("fn fetch_data_lock() {{}}\n{rival}// data cache\n"),
+        format!("fn fetch_data_lock() {{}}\n{rival}{others}// data cache\n"),
     );
     repo.track_all();
     let query = "fetch data lock cache";
@@ -3795,13 +3914,342 @@ fn a_word_query_adds_no_third_definition_to_a_file_that_shows_two() {
     assert_eq!(two["definition"]["name"], "fetch");
     assert_eq!(two["name_match"]["name"], "fetch_data_lock");
     assert!(two.get("added_definition").is_none(), "{two}");
-    assert_eq!(file("one.rs")["added_definition"]["name"], "fetch_all");
+    assert_eq!(two["extra_definition"]["name"], "fetch_all");
+    let one = file("one.rs");
+    assert_eq!(one["definition"]["name"], "fetch_data_lock");
+    assert!(one.get("name_match").is_none(), "{one}");
+    assert_eq!(one["added_definition"]["name"], "fetch_all");
+    assert_eq!(one["extra_definition"]["name"], "run");
 
     let run = repo.search(&[query]);
+    for line in [
+        "def two.rs:4-7: fetch_all",
+        "def one.rs:2-5: fetch_all",
+        "def one.rs:6-8: run",
+    ] {
+        assert!(run.lines().contains(&line), "{line}: {}", run.stdout);
+    }
+    for path in ["one.rs", "two.rs"] {
+        let prefix = format!("def {path}:");
+        let places = run
+            .lines()
+            .iter()
+            .filter(|l| l.starts_with(&prefix))
+            .count();
+        assert!(places <= 3, "{path}: {}", run.stdout);
+    }
+    for unshown in ["def two.rs:8-10", "def two.rs:11-13", "def one.rs:9-11"] {
+        assert!(!run.stdout.contains(unshown), "{unshown}: {}", run.stdout);
+    }
+}
+
+#[test]
+fn a_word_query_shows_a_definition_with_two_words_in_its_body_as_the_extra_place() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "// fetch data lock\nfn fetch_data() {}\nfn run() {\n    fetch(data);\n}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["fetch data lock"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
-        run.lines().contains(&"def one.rs:2-5: fetch_all"),
+        run.stdout.contains(
+            "\ndef a.rs:2-2: fetch_data, doc: lock\n\
+             def a.rs:3-5: run\n\
+             a.rs:2: [fetch_data] fn fetch_data() {}\n"
+        ),
         "{}",
         run.stdout
     );
-    assert!(!run.stdout.contains("def two.rs:4-7"), "{}", run.stdout);
+    let value = json_of(&repo.search(&["fetch data lock", "--json"]));
+    let file = &value["files"][0];
+    assert_eq!(
+        file["extra_definition"],
+        serde_json::json!({"name":"run", "line":3, "first_line":3, "end_line":5})
+    );
+    assert!(file.get("added_definition").is_none(), "{file}");
+}
+
+#[test]
+fn only_a_counted_list_of_words_has_the_extra_place() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "// fetch data lock\nfn fetch_data() {}\nfn run() {\n    fetch(data);\n}\n",
+    );
+    repo.track_all();
+    let counted = json_of(&repo.search(&["fetch data lock", "--json"]));
+    assert_eq!(counted["files"][0]["extra_definition"]["name"], "run");
+
+    let others: [&[&str]; 7] = [
+        &["fetch data lock", "-i"],
+        &["fetch data lock", "-S"],
+        &["fetch data lock", "-w"],
+        &["fetch data", "-F"],
+        &["fetch.data", "-E"],
+        &["fetch"],
+        &["run", "--def"],
+    ];
+    for args in others {
+        let run = repo.search(&[args, &["--json"]].concat());
+        assert!(run.code <= 1, "{args:?}: {}", run.stderr);
+        assert!(
+            !run.stdout.contains("extra_definition"),
+            "{args:?}: {}",
+            run.stdout
+        );
+    }
+    // A list of words has `--def` only with `--tokens`, which has no JSON.
+    let body = repo.search(&["fetch data lock", "--def", "--tokens", "5000"]);
+    assert_eq!(body.code, 0, "{}", body.stderr);
+    assert!(
+        !body.lines().contains(&"def a.rs:3-5: run"),
+        "{}",
+        body.stdout
+    );
+}
+
+#[test]
+fn a_token_budget_holds_a_file_block_with_its_extra_place() {
+    let repo = SearchRepo::new();
+    let source = "// fetch data lock\nfn fetch_data() {}\nfn run() {\n    fetch(data);\n}\n";
+    repo.write("a.rs", source);
+    repo.write("b.rs", source);
+    repo.track_all();
+    let whole = repo.search(&["fetch data lock"]);
+    assert!(
+        whole.lines().contains(&"def b.rs:3-5: run"),
+        "{}",
+        whole.stdout
+    );
+
+    let limit = budget_tokens(&whole.stdout) - 1;
+    let run = repo.search(&["fetch data lock", "--tokens", &limit.to_string()]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(budget_tokens(&run.stdout) <= limit, "{}", run.stdout);
+    assert!(run.lines().contains(&"def a.rs:3-5: run"), "{}", run.stdout);
+    assert!(!run.stdout.contains("def b.rs:"), "{}", run.stdout);
+    // The counts of the cut view stay true: one file, and two of four lines.
+    assert!(
+        run.stdout
+            .contains("files: 2 hold all 3 words, 0 hold some; 1 listed\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("match lines elided beyond 2 of 4"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn the_pages_of_a_mixed_word_list_join_to_the_whole_list() {
+    let repo = SearchRepo::new();
+    // Today's list holds the files with both words, here inside other words. The
+    // new order brings the files that hold one word at its start.
+    for i in 0..6 {
+        repo.write(&format!("src/full{i}.rs"), "// xfetch xdata\n");
+    }
+    for i in 0..5 {
+        repo.write(&format!("src/part{i}.rs"), "// fetch\n");
+    }
+    repo.track_all();
+    let page = |limit: usize, offset: usize| {
+        let (limit, offset) = (limit.to_string(), offset.to_string());
+        let args = [
+            "fetch data",
+            "--limit",
+            &limit,
+            "--offset",
+            &offset,
+            "--json",
+        ];
+        let run = repo.search(&args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        json_of(&run)
+    };
+    let files = |answer: &Value| -> Vec<(String, f64)> {
+        answer["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| {
+                (
+                    file["path"].as_str().unwrap().to_owned(),
+                    file["score"].as_f64().unwrap(),
+                )
+            })
+            .collect()
+    };
+
+    let whole = files(&page(20, 0));
+    let expected: Vec<(String, f64)> = (0..11)
+        .map(|at| {
+            let kind = if at % 2 == 0 { "full" } else { "part" };
+            (format!("src/{kind}{}.rs", at / 2), f64::from(11 - at))
+        })
+        .collect();
+    assert_eq!(whole, expected);
+    for limit in [3, 7, 20] {
+        let joined: Vec<(String, f64)> = (0..whole.len())
+            .step_by(limit)
+            .flat_map(|offset| files(&page(limit, offset)))
+            .collect();
+        assert_eq!(joined, whole, "--limit {limit}");
+    }
+}
+
+#[test]
+fn a_mixed_page_counts_the_full_files_after_it_as_the_larger_limit_lists_them() {
+    let repo = SearchRepo::new();
+    // The full files hold the words inside other words only, so the new order
+    // brings the partial files between them.
+    for i in 0..4 {
+        repo.write(&format!("src/full{i}.rs"), "// xfetch xdata\n");
+    }
+    for i in 0..8 {
+        repo.write(&format!("src/part{i}.rs"), "// fetch\n");
+    }
+    repo.track_all();
+    let search = |args: &[&str]| {
+        let run = repo.search(&[&["fetch data"], args].concat());
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        run
+    };
+    let not_listed = |run: &Run| -> Vec<String> {
+        run.lines()
+            .into_iter()
+            .filter(|line| line.starts_with("not listed: "))
+            .map(str::to_owned)
+            .collect()
+    };
+
+    // Each expected number comes from the whole answer, not from a page.
+    let whole = json_of(&search(&["--limit", "40", "--json"]));
+    let files: Vec<(&str, bool)> = whole["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            (
+                file["path"].as_str().unwrap(),
+                file["words_matched"] == file["words_total"],
+            )
+        })
+        .collect();
+    assert_eq!(whole["total_files"], files.len());
+    let full: Vec<&str> = files.iter().filter(|f| f.1).map(|f| f.0).collect();
+    assert_eq!(whole["files_with_all_words"], full.len());
+    let heading = format!("files: {} hold all 2 words", full.len());
+
+    let (on_page, after) = files.split_at(3);
+    let full_after = after.iter().filter(|f| f.1).count();
+    let other_after = after.len() - full_after;
+    assert!(
+        on_page.iter().any(|f| f.1) && on_page.iter().any(|f| !f.1),
+        "the page has both kinds: {files:?}"
+    );
+    assert!(
+        full_after > 1 && other_after > 1,
+        "both kinds stand after the page: {files:?}"
+    );
+    let reach = files.iter().rposition(|f| f.1).unwrap() + 1;
+    let page = search(&["--limit", "3"]);
+    assert!(
+        page.lines().iter().any(|line| line.starts_with(&heading)),
+        "{}",
+        page.stdout
+    );
+    assert_eq!(
+        not_listed(&page),
+        [
+            format!(
+                "not listed: {full_after} more files hold all 2 words (--limit {reach} lists them)"
+            ),
+            format!(
+                "not listed: {other_after} more files hold some of the words (--limit N lists more)"
+            ),
+        ],
+        "{}",
+        page.stdout
+    );
+
+    // The stated limit lists each full file. Only partial files stand after it.
+    let larger = search(&["--limit", &reach.to_string()]);
+    let listed = word_headers(&larger.stdout);
+    assert!(
+        full.iter().all(|path| listed.iter().any(|p| p == path)),
+        "{}",
+        larger.stdout
+    );
+    let rest = files.len() - reach;
+    assert!(rest > 1, "partial files stand after it: {files:?}");
+    assert_eq!(
+        not_listed(&larger),
+        [format!(
+            "not listed: {rest} more files hold some of the words (--limit N lists more)"
+        )],
+        "{}",
+        larger.stdout
+    );
+}
+
+#[test]
+fn a_case_or_whole_word_flag_gives_a_word_list_no_new_order() {
+    let repo = SearchRepo::new();
+    // Three files hold both words inside other words. The others hold one word
+    // at its start, the vendored file and the translation file most often.
+    for i in 0..3 {
+        repo.write(&format!("src/full{i}.rs"), "// xfetch xdata\n");
+    }
+    for i in 0..2 {
+        repo.write(&format!("src/part{i}.rs"), "// fetch\n");
+    }
+    repo.write("vendor/dep.rs", "// fetch\n".repeat(5));
+    repo.write("i18n/de.po", "msgid \"fetch\"\n".repeat(4));
+    repo.track_all();
+    let paths = |flags: &[&str]| -> Vec<String> {
+        let run = repo.search(&[&["fetch data", "--json"], flags].concat());
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        json_of(&run)["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    assert_eq!(
+        paths(&[]),
+        [
+            "src/full0.rs",
+            "src/part0.rs",
+            "src/full1.rs",
+            "src/part1.rs",
+            "src/full2.rs",
+            "vendor/dep.rs",
+            "i18n/de.po",
+        ]
+    );
+    for flag in ["-i", "-S"] {
+        assert_eq!(
+            paths(&[flag]),
+            ["src/full0.rs", "src/full1.rs", "src/full2.rs"],
+            "{flag}"
+        );
+    }
+    // No file holds both whole words. The list of today puts more hits first.
+    assert_eq!(
+        paths(&["-w"]),
+        [
+            "vendor/dep.rs",
+            "i18n/de.po",
+            "src/part0.rs",
+            "src/part1.rs"
+        ]
+    );
 }

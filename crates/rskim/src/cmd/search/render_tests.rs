@@ -57,33 +57,12 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         }
     }
     FileScan {
-        path: path.into(),
-        prior,
         lines: (defs.len() + rest.len()) as u32,
-        word_lines: Vec::new(),
-        exact: None,
-        protected_defs: Vec::new(),
-        counted_view: false,
-        uncounted_defs: Vec::new(),
-        ignored_only: Vec::new(),
-        name_hit: false,
-        unlabelled: None,
-        markdown_sections_not_shown: false,
         roles,
         assigned_calls: rest.iter().filter(|r| r.call_def.is_some()).count() as u32,
-        call_shape_counts: Default::default(),
-        links: Default::default(),
-        best_declaration: None,
-        best_name: None,
-        added_place: None,
-        unmatched_name_line: None,
-        rank_name_words: 0,
         defs,
-        def_declarations: 0,
-        macro_blocks_not_read: 0,
-        def_body: None,
         records: rest,
-        context: Vec::new(),
+        ..FileScan::fixture(path, prior)
     }
 }
 
@@ -2773,6 +2752,7 @@ fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
         query: &query,
         limits: Limits {
             parse_files: 1,
+            new_places: 0,
             ..Limits::default()
         },
         context: 0,
@@ -2819,7 +2799,7 @@ fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
     );
     assert_eq!(full["parse"]["budget_hit"], true);
     assert_eq!(files[0]["definition"]["name"], "fetch_data");
-    assert_eq!(files[0]["score"], 56_501.4);
+    assert_eq!(files[0]["score"], 3.0);
     assert_eq!(files[1]["labelled"], false);
     assert_eq!(files[2]["labelled"], false);
     render_page(Some(2), 0, "1 listed file shows");
@@ -3259,6 +3239,32 @@ fn a_page_counts_the_full_and_the_weaker_files_after_it_apart() {
 }
 
 #[test]
+fn only_weaker_files_after_a_page_hold_some_of_the_words() {
+    let files = [
+        ("f1.rs", "// alpha beta\n"),
+        ("f2.rs", "// alpha beta\n"),
+        ("p.rs", "// alpha\n"),
+        ("r.rs", "// alpha\n"),
+    ];
+    for (count, note) in [
+        (3, "1 more file holds some of the words"),
+        (4, "2 more files hold some of the words"),
+    ] {
+        let (query, scan) = word_scan(&files[..count], &["alpha beta"]);
+        let output = render_with(&query, &scan, limited(2, 0), Format::Text).stdout;
+        assert!(
+            output.contains("\nf1.rs  ") && output.contains("\nf2.rs  "),
+            "both full files are on the page: {output}"
+        );
+        assert!(
+            output.contains(&format!("\nnot listed: {note} (--limit N lists more)\n")),
+            "{output}"
+        );
+        assert_eq!(output.matches("not listed:").count(), 1, "{output}");
+    }
+}
+
+#[test]
 fn a_limit_above_the_largest_one_is_not_offered() {
     assert_eq!(
         full_files_remedy(0, 3, MAX_LIMIT - 1),
@@ -3279,23 +3285,23 @@ fn a_limit_above_the_largest_one_is_not_offered() {
 }
 
 /// Three files hold all exact words. `caller.rs` calls a name of ten added
-/// definitions before the name that holds only a small word.
-fn small_word_files(hook: &str) -> Vec<(String, String)> {
+/// definitions before the name that a partial exact file defines.
+fn exact_link_files(hook: &str) -> Vec<(String, String)> {
     let mut files = vec![
         (
             "caller.rs".to_owned(),
-            "// fetch the data\nfn run() {\n    FetchA();\n    the_hook();\n}\n".to_owned(),
+            "// fetch the data\nfn run() {\n    FetchA();\n    data_hook();\n}\n".to_owned(),
         ),
         ("b.rs".to_owned(), "// fetch the data\n".to_owned()),
         ("c.rs".to_owned(), "// fetch the data\n".to_owned()),
         ("hook.rs".to_owned(), hook.to_owned()),
     ];
-    files.extend((0..10).map(|i| (format!("a{i}.rs"), "pub fn FetchA() {}\n".to_owned())));
+    files.push(("a.min.js".to_owned(), "function FetchA() {}\n".repeat(10)));
     files
 }
 
-fn small_word_scan(hook: &str) -> (QueryInfo, ScanOutput) {
-    let files = small_word_files(hook);
+fn exact_link_scan(hook: &str) -> (QueryInfo, ScanOutput) {
+    let files = exact_link_files(hook);
     let files: Vec<_> = files
         .iter()
         .map(|(path, source)| (path.as_str(), source.as_str()))
@@ -3304,38 +3310,40 @@ fn small_word_scan(hook: &str) -> (QueryInfo, ScanOutput) {
 }
 
 #[test]
-fn a_called_pointer_on_a_small_word_stays_when_its_file_is_added_and_new_sites_compete() {
+fn a_called_pointer_of_the_exact_group_stays_when_its_file_is_added_and_new_sites_compete() {
     let (query, scan) =
-        small_word_scan("// the data\n// the data\n\nfn the_hook() {}\n\n// Fetch Data\n");
+        exact_link_scan("// the data\n// the data\n\nfn data_hook() {}\n\n// Fetch Data\n");
 
-    let output = text(&query, &scan);
+    // The page ends before the file of the competing sites.
+    let layout = limited(4, 0);
+    let output = render_with(&query, &scan, layout, Format::Text).stdout;
     assert!(
         output.contains("\nhook.rs  "),
         "hook.rs is listed: {output}"
     );
     assert!(
-        output.contains("(by name)\ndef hook.rs:4-4: the_hook, called from caller.rs:4\n"),
+        output.contains("(by name)\ndef hook.rs:4-4: data_hook, called from caller.rs:4\n"),
         "{output}"
     );
     assert!(
         output.contains("not listed: 1 more called definitions"),
         "{output}"
     );
-    let json = json_of(&query, &scan, Layout::default());
-    assert_eq!(json["called_definitions"][0]["name"], "the_hook");
+    let json = json_of(&query, &scan, layout);
+    assert_eq!(json["called_definitions"][0]["name"], "data_hook");
     assert_eq!(json["called_definitions"][1]["name"], "FetchA");
 }
 
 #[test]
 fn a_called_pointer_goes_when_the_page_shows_that_definition_of_an_added_file() {
-    let (query, scan) = small_word_scan("fn the_hook() {} // Fetch Data\n");
+    let (query, scan) = exact_link_scan("fn data_hook() {} // Fetch Data\n");
 
     let output = text(&query, &scan);
     assert!(
-        output.contains("hook.rs:1: [the_hook] fn the_hook() {} // Fetch Data\n"),
+        output.contains("hook.rs:1: [data_hook] fn data_hook() {} // Fetch Data\n"),
         "{output}"
     );
-    assert!(!output.contains("the_hook, called from"), "{output}");
+    assert!(!output.contains("data_hook, called from"), "{output}");
 }
 
 // ============================================================================
@@ -3451,6 +3459,106 @@ fn a_called_definition_that_is_the_added_place_shows_under_its_file_only() {
         "{output}"
     );
     assert!(!output.contains("called: "), "{output}");
+    assert!(
+        value
+            .get("called_definitions")
+            .is_none_or(|sites| sites == &json!([]))
+    );
+}
+
+// ============================================================================
+// The extra place of the word view
+// ============================================================================
+
+/// `RIVAL_SOURCE`, then a definition that holds two words in its body and none
+/// in its name.
+const EXTRA_SOURCE: &str = "// fetch data lock\n\
+    fn fetch_data() {}\n\
+    fn fetch_all() {\n    let data = 1;\n}\n\
+    fn run() {\n    fetch(data);\n}\n";
+
+#[test]
+fn the_extra_place_is_one_more_line_and_one_more_json_field() {
+    let (query, mut scan) =
+        scan_fixture(EXTRA_SOURCE, &["fetch data lock"], DefinitionMode::Ordinary);
+    let with_text = text(&query, &scan);
+    let mut with_json = json_of(&query, &scan, Layout::default());
+    scan.files[0].extra_place = None;
+    let without_text = text(&query, &scan);
+    let without_json = json_of(&query, &scan, Layout::default());
+
+    assert!(
+        with_text.contains(
+            "\ndef a.rs:2-2: fetch_data, doc: lock\n\
+             def a.rs:3-5: fetch_all\n\
+             def a.rs:6-8: run\n"
+        ),
+        "{with_text}"
+    );
+    assert_eq!(
+        with_text.replacen("def a.rs:6-8: run\n", "", 1),
+        without_text
+    );
+    let file = with_json["files"][0]
+        .as_object_mut()
+        .expect("a file object");
+    assert_eq!(file["added_definition"]["name"], "fetch_all");
+    assert_eq!(
+        file.remove("extra_definition"),
+        Some(json!({"name":"run", "line":6, "first_line":6, "end_line":8}))
+    );
+    assert_eq!(with_json, without_json);
+}
+
+#[test]
+fn a_listed_line_that_shows_the_extra_place_replaces_its_text_line_only() {
+    let (query, mut scan) = scan_fixture(
+        "fn fetch_data() {}\nfn run() { fetch(data);\n}\n",
+        &["fetch data"],
+        DefinitionMode::Ordinary,
+    );
+    let with_text = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+    scan.files[0].extra_place = None;
+
+    assert_eq!(with_text, text(&query, &scan));
+    assert!(!with_text.contains("\ndef "), "{with_text}");
+    assert_eq!(value["files"][0]["extra_definition"]["name"], "run");
+}
+
+#[test]
+fn a_called_definition_that_is_the_extra_place_shows_under_its_file_only() {
+    // The caller holds the typed case, so the other file is one that the
+    // counted word rule added.
+    let (query, scan) = scan_tree(
+        &[
+            (
+                "a.rs",
+                "// Fetch the Data\nfn run() {\n    fetch_more();\n}\n",
+            ),
+            (
+                "b.rs",
+                "// fetch data\nfn fetch_data() {}\nfn fetch_all() {\n    let data = 1;\n}\n\
+                 fn fetch_more() {\n    go(data, 1, 2, 3);\n}\n",
+            ),
+        ],
+        &["Fetch the Data"],
+        DefinitionMode::Ordinary,
+    );
+
+    let output = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("def b.rs:6-8: fetch_more"))
+            .collect::<Vec<_>>(),
+        ["def b.rs:6-8: fetch_more"],
+        "{output}"
+    );
+    assert!(!output.contains("called: "), "{output}");
+    assert_eq!(value["files"][1]["extra_definition"]["name"], "fetch_more");
     assert!(
         value
             .get("called_definitions")
@@ -3637,5 +3745,305 @@ fn files_past_the_budget_and_the_reserve_give_one_parse_budget_in_the_note() {
     assert!(
         output.contains("note: 3 matched files have no labels (parse budget: 1 file or 32 MiB); "),
         "{output}"
+    );
+}
+
+// ============================================================================
+// The mixed list of the counted word rule
+// ============================================================================
+
+/// `full` files hold both words only inside other words, so only the list of
+/// today holds them. `partial` files hold one word at its start, so only the new
+/// order brings them: the two lists take turns.
+fn mixed_scan(full: usize, partial: usize) -> (QueryInfo, ScanOutput) {
+    let files: Vec<(String, &str)> = (0..full)
+        .map(|i| (format!("full{i}.rs"), "// xfetch xdata\n"))
+        .chain((0..partial).map(|i| (format!("part{i}.rs"), "// fetch\n")))
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, source)| (path.as_str(), *source))
+        .collect();
+    word_scan(&files, &["fetch data"])
+}
+
+fn paths_and_scores(value: &Value) -> Vec<(String, f64)> {
+    value["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            (
+                file["path"].as_str().unwrap().to_owned(),
+                file["score"].as_f64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_pages_of_a_mixed_list_join_to_the_whole_list_with_one_score_for_each_file() {
+    let (query, scan) = mixed_scan(6, 5);
+    let whole = paths_and_scores(&json_of(&query, &scan, limited(20, 0)));
+    let names: Vec<&str> = whole.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "full0.rs", "part0.rs", "full1.rs", "part1.rs", "full2.rs", "part2.rs", "full3.rs",
+            "part3.rs", "full4.rs", "part4.rs", "full5.rs"
+        ]
+    );
+    for limit in [3, 7, 20] {
+        let mut joined = Vec::new();
+        for offset in (0..whole.len()).step_by(limit) {
+            let page = json_of(&query, &scan, limited(limit, offset));
+            assert_eq!(page["total_files"], whole.len());
+            assert_eq!(page["has_more"], offset + limit < whole.len());
+            joined.extend(paths_and_scores(&page));
+        }
+        assert_eq!(joined, whole, "--limit {limit}");
+    }
+}
+
+#[test]
+fn the_scores_of_a_mixed_list_are_finite_numbers_that_fall_at_each_step() {
+    let (query, scan) = mixed_scan(12, 10);
+    let value = json_of(&query, &scan, limited(100, 0));
+    let scores: Vec<f64> = paths_and_scores(&value).iter().map(|f| f.1).collect();
+    assert_eq!(scores.len(), 22);
+    assert!(scores.iter().all(|score| score.is_finite()), "{scores:?}");
+    assert!(scores.windows(2).all(|w| w[0] > w[1]), "{scores:?}");
+}
+
+#[test]
+fn a_partial_file_before_a_full_one_keeps_the_heading_count_and_limit_true() {
+    let (query, scan) = mixed_scan(4, 1);
+    let head = |output: String| {
+        output
+            .lines()
+            .take(3)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let page = |limit, offset| {
+        let layout = limited(limit, offset);
+        head(render_with(&query, &scan, layout, Format::Text).stdout)
+    };
+
+    assert_eq!(
+        page(2, 0),
+        [
+            "note: 4 files hold all 2 words; files with fewer words follow (most words first)",
+            "files: 4 hold all 2 words; 2 listed",
+            "not listed: 3 more files hold all 2 words (--limit 5 lists them)",
+        ]
+    );
+    assert_eq!(
+        page(3, 0)[0],
+        "note: 4 files hold all 2 words; files with fewer words are listed too"
+    );
+    assert_eq!(
+        page(1, 1),
+        [
+            "note: 4 files hold all 2 words; files with fewer words follow (most words first)",
+            "files: 4 hold all 2 words; 1 listed",
+            "not listed: 3 more files hold all 2 words (--limit 4 lists them)",
+        ]
+    );
+    // The limit of the line lists each of them.
+    let output = render_with(&query, &scan, limited(5, 0), Format::Text).stdout;
+    assert!(!output.contains("not listed:"), "{output}");
+    assert_eq!(output.matches("  fetch=1 data=1\n").count(), 4, "{output}");
+}
+
+/// A source file: `head`, then one function that calls `calls`.
+fn calling_file(head: &str, calls: &[String]) -> String {
+    let body: String = calls
+        .iter()
+        .map(|name| format!("    {name}();\n"))
+        .collect();
+    format!("{head}fn run() {{\n{body}}}\n")
+}
+
+/// `prefix0` to `prefix{count - 1}`.
+fn numbered(prefix: &str, count: usize) -> Vec<String> {
+    (0..count).map(|i| format!("{prefix}{i}")).collect()
+}
+
+/// A JavaScript file with one definition for each name. Under `.min.js` the new
+/// order puts it behind every source file.
+fn defining_file(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("function {name}() {{}}\n"))
+        .collect()
+}
+
+fn called_names(value: &Value) -> Vec<String> {
+    value["called_definitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|site| site["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The page of `files` for `phrase` shows the links `expected`, in that order,
+/// and counts `hidden` more.
+fn assert_links(
+    files: &[(&str, String)],
+    phrase: &str,
+    layout: Layout,
+    expected: &[String],
+    hidden: usize,
+) {
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, source)| (*path, source.as_str()))
+        .collect();
+    let (query, scan) = word_scan(&files, &[phrase]);
+    let value = json_of(&query, &scan, layout);
+    assert_eq!(called_names(&value), expected, "{value}");
+    let note = format!(
+        "not listed: {hidden} more called definitions (display cap 10; narrow the pattern to \
+         see others)"
+    );
+    assert!(
+        value["notices"].as_array().unwrap().contains(&json!(note)),
+        "{value}"
+    );
+    let output = render_with(&query, &scan, layout, Format::Text).stdout;
+    assert!(output.contains(&format!("{note}\n")), "{output}");
+}
+
+// `near.rs` holds one word on many lines: the new order brings it to the second
+// place of the page, before files that stand before it in the list of today.
+
+#[test]
+fn a_mixed_page_keeps_the_links_of_today_first_and_in_their_order() {
+    let [a, b, c] = ["fetch_a", "fetch_b", "fetch_c"].map(|p| numbered(p, 3));
+    let [added, near] = [numbered("fetch_d", 2), numbered("fetch_n", 3)];
+    let all = [&a, &b, &c, &added, &near].map(Vec::as_slice).concat();
+    // The list is e0, near, e1, e2, f, then the definitions.
+    let files = [
+        ("e0.rs", calling_file("// fetch data\n", &a)),
+        ("e1.rs", calling_file("// fetch data\n", &b)),
+        ("e2.rs", calling_file("// fetch data\n", &c)),
+        ("f.rs", calling_file("// Fetch Data\n", &added)),
+        ("near.rs", calling_file(&"// fetch\n".repeat(20), &near)),
+        ("z.min.js", defining_file(&all)),
+    ];
+    assert_links(&files, "fetch data", limited(5, 0), &all[..10], 4);
+}
+
+#[test]
+fn a_mixed_page_with_two_exact_files_keeps_the_links_of_today_first() {
+    let [a, b] = ["fetch_a", "fetch_b"].map(|p| numbered(p, 4));
+    let [added, near] = [numbered("FETCH_D", 2), numbered("FETCH_N", 2)];
+    let all = [&a, &b, &added, &near].map(Vec::as_slice).concat();
+    // The list is e0, near, e1, d, then the definitions and f.
+    let files = [
+        ("e0.rs", calling_file("// fetch data\n", &a)),
+        ("e1.rs", calling_file("// fetch data\n", &b)),
+        (
+            "d.rs",
+            calling_file(
+                &format!("// Fetch Data\n{}", "// Fetch\n".repeat(8)),
+                &added,
+            ),
+        ),
+        ("f.rs", "// Fetch Data\n".to_owned()),
+        ("near.rs", calling_file(&"// Fetch\n".repeat(40), &near)),
+        ("z.min.js", defining_file(&all)),
+    ];
+    assert_links(&files, "fetch data", limited(4, 0), &all[..10], 2);
+}
+
+#[test]
+fn a_mixed_page_of_a_query_of_17_words_keeps_the_links_of_today_first() {
+    let rest: Vec<String> = (1..=14).map(|i| format!("w{i:02}")).collect();
+    let phrase = format!("Fetch fetch data {}", rest.join(" "));
+    assert_eq!(phrase.split(' ').count(), 17);
+    let head = format!("// xfetch xdata x{}\n", rest.join(" x"));
+    let [a, b, c] = ["fetch_a", "fetch_b", "fetch_c"].map(|p| numbered(p, 4));
+    let near = numbered("fetch_n", 2);
+    let all = [&a, &b, &c, &near].map(Vec::as_slice).concat();
+    // The list is e0, near, e1, e2, then the definitions.
+    let files = [
+        ("e0.rs", calling_file(&head, &a)),
+        ("e1.rs", calling_file(&head, &b)),
+        ("e2.rs", calling_file(&head, &c)),
+        ("near.rs", calling_file(&"// fetch\n".repeat(8), &near)),
+        ("z.min.js", defining_file(&all)),
+    ];
+    assert_links(&files, &phrase, limited(4, 0), &all[..10], 4);
+}
+
+#[test]
+fn a_new_page_file_that_stands_far_down_in_the_exact_group_links_after_today() {
+    // `late.rs` has the fewest lines with the words, so it is the twelfth file
+    // of the exact group, and the most with a hit at the start of a word part.
+    let filler = format!("// fetch data\n{}", "// xfetch xdata\n".repeat(5));
+    let paths: Vec<String> = (0..11).map(|i| format!("e{i:02}.rs")).collect();
+    let mut files: Vec<(&str, String)> =
+        paths.iter().map(|p| (p.as_str(), filler.clone())).collect();
+    files[0].1 = calling_file(&filler, &["fetch_a".to_owned(), "fetch_inlate".to_owned()]);
+    files[1].1 = calling_file(&filler, &["fetch_b".to_owned()]);
+    let late = calling_file(&"// fetch data\n".repeat(3), &["fetch_late".to_owned()]);
+    files.push(("late.rs", format!("{late}fn fetch_inlate() {{}}\n")));
+    let defined = ["fetch_a", "fetch_b", "fetch_late"].map(str::to_owned);
+    files.push(("z.min.js", defining_file(&defined)));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, source)| (*path, source.as_str()))
+        .collect();
+    let (query, scan) = word_scan(&files, &["fetch data"]);
+
+    let value = json_of(&query, &scan, Layout::default());
+    assert_eq!(value["files"][1]["path"], "late.rs", "{value}");
+    assert_eq!(
+        called_names(&value),
+        ["fetch_a", "fetch_inlate", "fetch_b", "fetch_late"],
+        "{value}"
+    );
+    // The page does not show the definition in `late.rs`, so it keeps its line.
+    assert_eq!(value["called_definitions"][1]["path"], "late.rs");
+}
+
+#[test]
+fn links_that_only_the_reserve_brings_come_after_those_of_today() {
+    let full = |path: &str, called: &[(&str, u32)], defs: &[(&str, u32)]| {
+        let mut file = linked_file(path, called, defs);
+        file.word_lines = vec![1, 1];
+        file
+    };
+    // `0.rs` stands first in today's list, and only the reserve parsed it.
+    let mut reserve = full(
+        "0.rs",
+        &[("readLate", 2), ("readNowhere", 3)],
+        &[("readReserved", 20)],
+    );
+    reserve.reserved_parse = true;
+    reserve.new_place = Some(0);
+    let mut scan = scan_of(vec![
+        reserve,
+        full("a.rs", &[("readReserved", 2), ("readToday", 3)], &[]),
+        full("b.rs", &[], &[]),
+        linked_file("t.rs", &[], &[("readToday", 10), ("readLate", 30)]),
+    ]);
+    scan.counted_words = true;
+    scan.parse.unlabelled_files = 1;
+    let query = words(&["read", "other"]);
+
+    let value = json_of(&query, &scan, Layout::default());
+    assert_eq!(
+        called_names(&value),
+        ["readToday", "readReserved", "readLate"],
+        "{value}"
+    );
+    let note = "1 called name has no definition in the parsed files; 1 matched file has no labels";
+    assert!(
+        value["notices"].as_array().unwrap().contains(&json!(note)),
+        "{value}"
     );
 }

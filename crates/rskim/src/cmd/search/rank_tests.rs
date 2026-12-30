@@ -675,11 +675,182 @@ fn counted_full_matches_do_not_displace_exact_fallback_files() {
     // The link-only file 15 has no place, so twelve exact files come first.
     assert_eq!(from_exact, 12);
     assert_eq!(order(&result), (0..15).collect::<Vec<_>>());
+}
+
+// ============================================================================
+// New order
+// ============================================================================
+
+fn start_order<'a>(files: &[(&'a str, &[u32])], searched: u64) -> Vec<&'a str> {
+    let inputs: Vec<_> = files
+        .iter()
+        .map(|&(path, counts)| PartStartInput {
+            path: Path::new(path),
+            prior: prior(path),
+            counts,
+        })
+        .collect();
+    rank_part_starts(&inputs, searched)
+        .into_iter()
+        .map(|index| files[index].0)
+        .collect()
+}
+
+#[test]
+fn vendored_minified_and_translation_files_stand_behind_source_test_and_docs() {
+    let demoted = [
+        "vendor/a.rs",
+        "a/vendored/a.rs",
+        "third_party/a.rs",
+        "third-party/a.rs",
+        "node_modules/x/a.js",
+        "bower_components/a.js",
+        "web/app.min.js",
+        "web/app.min.css",
+        "i18n/de.po",
+        "i18n/de.pot",
+    ];
+    let kept = ["z.rs", "z_test.go", "z.md"];
+    let mut files: Vec<(&str, &[u32])> = demoted.iter().map(|&path| (path, &[9][..])).collect();
+    files.truncate(NEW_ORDER_PLACES - kept.len());
+    for path in kept {
+        files.push((path, &[1]));
+    }
+    assert_eq!(start_order(&files, 20)[..kept.len()], kept);
+    for path in demoted {
+        let order = start_order(&[(path, &[9]), ("z.md", &[1])], 20);
+        assert_eq!(order, ["z.md", path]);
+    }
+}
+
+#[test]
+fn only_a_parent_folder_with_the_exact_case_makes_a_file_vendored() {
+    for path in [
+        "static/a.js",
+        "locale/a.py",
+        "src/vendor",
+        "src/vendor.rs",
+        "Vendor/a.rs",
+        "vendors/a.rs",
+        "de.PO",
+        "app.MIN.js",
+        "a.min.rs",
+    ] {
+        let order = start_order(&[(path, &[9]), ("zz/z.rs", &[1])], 20);
+        assert_eq!(order, [path, "zz/z.rs"]);
+    }
+}
+
+#[test]
+fn a_rare_word_and_more_lines_rank_higher() {
+    let files: [(&str, &[u32]); 4] = [
+        ("a.rs", &[1, 0]),
+        ("b.rs", &[4, 0]),
+        ("c.rs", &[0, 1]),
+        ("none.rs", &[0, 0]),
+    ];
+    // The second word is in one file of ten, the first in two.
+    assert_eq!(start_order(&files, 10), ["b.rs", "c.rs", "a.rs"]);
+}
+
+#[test]
+fn weights_are_finite_for_the_smallest_and_largest_inputs() {
+    for searched in [0, 1, 2, u64::MAX] {
+        for df in [0, 1, searched, u64::MAX] {
+            let weight = part_weight(df, searched);
+            assert!(weight.is_finite() && weight >= 0.0, "{df} {searched}");
+        }
+    }
+    assert!(part_weight(0, 5).abs() < f64::EPSILON);
+    // More files than the search read count as all of them.
+    assert_eq!(part_weight(9, 2).to_bits(), part_weight(2, 2).to_bits());
     assert_eq!(
-        result[12].score,
-        rank_word_view(&counted)[2].score / 1_000.0
+        part_weight(2, 2).to_bits(),
+        std::f64::consts::LN_2.to_bits()
     );
-    assert!(never_increases(
-        &result.iter().map(|file| file.score).collect::<Vec<_>>()
-    ));
+
+    let most = [u32::MAX; MAX_WORDS];
+    let one = [1; MAX_WORDS];
+    let files: [(&str, &[u32]); 2] = [("a.rs", &one), ("z.rs", &most)];
+    for searched in [1, 2, u64::MAX] {
+        assert_eq!(start_order(&files, searched), ["z.rs", "a.rs"]);
+    }
+    assert_eq!(start_order(&files, 0), ["a.rs", "z.rs"]);
+}
+
+#[test]
+fn equal_sums_sort_by_path_and_the_order_has_ten_places() {
+    // The same three terms, added in another order.
+    let files: [(&str, &[u32]); 3] = [
+        ("c.rs", &[1, 2, 6]),
+        ("a.rs", &[6, 2, 1]),
+        ("b.rs", &[2, 6, 1]),
+    ];
+    assert_eq!(start_order(&files, 3), ["a.rs", "b.rs", "c.rs"]);
+
+    let paths: Vec<String> = (0..12).rev().map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<(&str, &[u32])> = paths.iter().map(|p| (p.as_str(), &[1][..])).collect();
+    let order = start_order(&files, 12);
+    assert_eq!(order.len(), NEW_ORDER_PLACES);
+    assert_eq!((order[0], order[9]), ("f00.rs", "f09.rs"));
+}
+
+// ============================================================================
+// Mixed list
+// ============================================================================
+
+fn today_list(files: &[usize]) -> Vec<Ranked> {
+    files
+        .iter()
+        .map(|&index| Ranked { index, score: 0.0 })
+        .collect()
+}
+
+#[test]
+fn the_lists_take_turns_and_a_duplicate_uses_its_turn() {
+    // Today A B C and the new order A D E give A B D C E.
+    let (a, b, c, d, e) = (0, 1, 2, 3, 4);
+    let mixed = merge_word_lists(&today_list(&[a, b, c]), &[a, d, e]);
+    assert_eq!(order(&mixed.files), [a, b, d, c, e]);
+    assert_eq!(
+        mixed.files.iter().map(|f| f.score).collect::<Vec<_>>(),
+        [5.0, 4.0, 3.0, 2.0, 1.0]
+    );
+}
+
+#[test]
+fn the_mixed_list_holds_each_file_of_today_once_and_at_most_ten_more() {
+    let today: Vec<usize> = (0..25).collect();
+    let new_order: Vec<usize> = (100..105).chain([0, 3, 12, 20, 24]).collect();
+    let files = order(&merge_word_lists(&today_list(&today), &new_order).files);
+    assert_eq!(files.len(), 30);
+    for file in &today {
+        assert_eq!(files.iter().filter(|&f| f == file).count(), 1, "{file}");
+    }
+    for file in &today[..5] {
+        assert!(files[..10].contains(file), "{file} in {files:?}");
+    }
+    // The files of today past the tenth place keep their order at the end.
+    assert_eq!(files[files.len() - 5..], [18, 19, 21, 22, 23]);
+
+    let new_order: Vec<usize> = (100..110).collect();
+    let files = order(&merge_word_lists(&today_list(&today), &new_order).files);
+    assert_eq!(files.len(), today.len() + NEW_ORDER_PLACES);
+    assert_eq!(order(&merge_word_lists(&[], &[7, 9]).files), [7, 9]);
+    assert_eq!(
+        order(&merge_word_lists(&today_list(&[4, 2]), &[]).files),
+        [4, 2]
+    );
+}
+
+#[test]
+fn a_file_keeps_its_place_of_today_unless_only_the_new_order_brings_it_forward() {
+    let today: Vec<usize> = (10..22).collect();
+    // 12 is in the first ten of today, 21 stands twelfth, 40 is not in it.
+    let mixed = merge_word_lists(&today_list(&today), &[21, 12, 40]);
+    assert_eq!(mixed.today_places.get(&12), Some(&2));
+    assert_eq!(mixed.today_places.get(&20), Some(&10));
+    assert_eq!(mixed.today_places.get(&21), None);
+    assert_eq!(mixed.today_places.get(&40), None);
+    assert_eq!(mixed.today_places.len(), 11);
 }

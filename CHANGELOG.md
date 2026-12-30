@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+In a large project, a `skim search` for several words now finds the right files more often.
+The first page mixes the order of 3.19.0 with a second order that gives rare words more weight.
+A listed code file can point to one more definition.
+
+**After the upgrade, run `skim init` again.** It updates the search guidance for your agent.
+Use the same `--agent` and `--project` options as the first time.
+
+**Read this before you upgrade:**
+
+- **The answers to a list of words are longer than in 3.19.0.** We measured the first page of ten files.
+  The numbers of this entry compare with 3.19.0. For a list of words, 3.20.0 gives the same answers as 3.19.0.
+  For 120 new questions, the median answer has 6,105 characters (before: 5,194.5). The 90th percentile is 9,503 (before: 9,005).
+  For 132 known questions, the median answer has 4,648 characters (before: 3,739.5). The 90th percentile is 6,149 (before: 5,554).
+- **In small projects, the first ten files hold a smaller share of relevant files.**
+  We measured this with known questions in the four projects of our search tests.
+  The share of the first ten files that are about the subject is 0.629 (before: 0.709). In the first five files, it is 0.703 (before: 0.722).
+  The main causes: a short list is now filled to ten files, and some files of the second list hold only common words of the question.
+- **The JSON of a list of words changes.** `score` gives only the order, and `total_files` can be up to ten higher.
+  The new key is `files[].extra_definition`.
+- **`-g` and `-t` can change the order of the files.** The weight of a word uses the number of searched files.
+
+### Added
+
+- A word search can point to one more definition in a code file, the extra definition.
+  Its name, comment and body hold at least two of the words that count. It needs no word in its name.
+  A file has at most three `def` pointers. C and C++ functions get no extra definition. In JSON, it is `extra_definition`.
+
+### Changed
+
+- The page of a list of words mixes two lists. It takes one file from each list in turn, ten places from each.
+  A file shows one time. Then the rest of the first list follows.
+  The first list has the order of 3.19.0. The second list uses only the words that count.
+  It sorts by file kind first. Then a rare word counts more, and a hit must start a word part.
+  It can list a file that holds only some of the words, also when three or more files hold all of them.
+  The first five files of the first list are always in the first ten files.
+  With `-i`, `-S`, `-w` or `--def`, there is no second list.
+- In the second list only, some files stand at the end, with the generated files: `.min.js`, `.min.css`, `.po` and `.pot` files,
+  and the files in a folder named `vendor`, `vendored`, `third_party`, `third-party`, `node_modules` or `bower_components`.
+  They stay in the results.
+- We ran 120 new questions about three large projects, each with more than 3,000 files. We did not use them during the work.
+  The right function or section is on the first page for 29 questions (before: 14). 16 questions gained it, and 1 lost it.
+  The right file is in the first ten files for 49 questions (before: 27).
+- We also used known questions. For 132 questions about five projects, which we used during the work,
+  the answer is right for 86 (before: 67). No question lost its answer.
+- We ran the 135 questions of the 3.19.0 entry again, one time. We did not tune the ranking on them.
+  The answer names a right definition for 83 (before: 60). 23 questions gained it, and no question lost it.
+- In the `called:` block, an ignored word such as `is` no longer gives a link.
+  The block shows at most ten links. The links of files that the first list holds come before the links that only the second list brings.
+- The CPU time of a search for several words stays about the same as in 3.20.0.
+  In six projects, with known questions, the average is from 1% less to 1.5% more.
+
+### Known limits
+
+- Many questions still find no right answer. Some of them need synonyms, and skim has no list of synonyms.
+- The one-name search and the first list do not move vendored files. Only the second list does.
+- One line of 5 MiB that is full of hits inside words needs 1.75 times the CPU time (0.11 s, before: 0.07 s).
+  If the line and the word repeat one letter, it is up to 4 times (0.36 s, before: 0.09 s). These are rare cases.
+
 ## [3.20.0] - 2026-12-30
 
 Small reads end sooner, and the cache of skim now removes old entries by itself.

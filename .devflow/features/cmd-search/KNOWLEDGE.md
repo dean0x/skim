@@ -97,9 +97,9 @@ index to build and nothing is cached or written. Two views answer two kinds of q
   other roles as counts (`--all` lists them, `--full` prints long sections whole).
 - **Word view** (a quoted argument with several words): `files: N hold all M words; K listed`, then word counts and the best
   lines for each file. The best code declaration or Markdown heading can lead its file block as a line or a `def` pointer.
-  The default list of words ignores case and common words (see Word rule).
+  The default list of words ignores case and common words (see Word rule), and its page mixes two orders (see Rank).
   The `called:` block gives name links from listed source files to callable definitions that the page does not show.
-  Each definition name must hold a query word. These links do not resolve calls.
+  Each definition name must hold a counted word. These links do not resolve calls.
 
 Exit codes of a query: `0` a line matched, `1` no line matched, `2` a usage or input error, `141` on unix when the reader
 of stdout closed the pipe (`pipe_closed_exit`).
@@ -115,12 +115,12 @@ of stdout closed the pipe (`pipe_closed_exit`).
 | `filter.rs` | `PathFilter`: the `-g` and `-t` filters, with the rules of `rg` from the `ignore` crate. |
 | `suggest.rs` | `correction`: the command that a usage error prints. |
 | `universe.rs` | `list_universe`, `first_listed`, `Containment`, `LeftOut`, `SensitivePolicy`, `sensitive_admission`. |
-| `matcher.rs` | `Matcher`: one compiled pattern, the case rules, the whole-word rule, the regex size limits. |
+| `matcher.rs` | `Matcher`: one compiled pattern, the case rules, the whole-word rule, the word-part hit (`word_hit`), the regex size limits. |
 | `scan.rs` | `count` (phase A) and `label` / `into_counts` (phase B), `Limits`, `ScanOutput`. |
 | `classifier.rs`, `field.rs`, `fields/` | The syntactic field of a byte range: comment, string, code (a name or a body, kept so that the innermost range wins). The role rules read only the comment and string fields. Markdown and data formats have their own classifiers. |
 | `roles.rs` | `Role`, `Labels`, `classify_line`, `Unlabelled`: hit roles, holders and word-view sites. |
 | `doc_comment.rs` | `word_masks`: comment and Python docstring evidence for code sites. |
-| `rank.rs` | `FilePrior`, `rank_labelled`, `rank_words`, `rank_word_view`, `rank_counted_view`: file order in parse and display. |
+| `rank.rs` | `FilePrior`, `rank_labelled`, `rank_words`, `rank_word_view`, `rank_counted_view`, `rank_part_starts`, `merge_word_lists`: file order in parse and display. |
 | `render.rs` | `render`: the text views, `-l`, `-c` and the JSON envelope. `usual_view` gives the same text as groups. Pure: it reads no file and writes no stream. |
 | `budget.rs` | `render` for `--tokens N`: selects whole groups and bodies. Pure: the counter and the readiness test are arguments. |
 | `token_parts.rs` | `TokenCount`, `PartCounter`: counts each long line once for the fill. |
@@ -201,12 +201,13 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 - `counted_word_query` keeps one copy of each word by ASCII case. `definition_words` then drops the 60 `COMMON_WORDS`
   (`roles.rs`), unless fewer than two words remain. At most 16 words count. With more than 16 typed words
   (`TypedWords::TooMany`), there is no exact group.
+- The new order, the added place and the extra place act only under `Counted`.
 - Each file has two counts: the typed words with case (`ExactWordFile`) and the counted words without case (`word_lines`).
-  `rank_counted_view` lists the exact group first, then the files that match only without case and common words. Each group
-  ranks by the word view rules and applies `FALLBACK_MIN_FILES` (3) by itself. So a partial exact file can stand before a
-  full counted file. `ADDED_WORD_SCORE_DIVISOR` keeps the scores of the second group below the first.
+  `rank_counted_view` makes the list of `today`: the exact group first, then the counted files that are not in it. Each
+  group ranks by the word view rules and applies `FALLBACK_MIN_FILES` (3) by itself. So a partial exact file can stand
+  before a full counted file. `merge_word_lists` then mixes this list with the new order (see Rank).
 - An exact match with no counted hit is not a row. It goes to `ScanOutput.link_only`: it takes part in the exact rank and
-  can give `called:` links.
+  gives no `called:` link, because a name that holds a counted word puts that word on its line.
 - The first pass of an exact file (`collect_lines`, `roles_replaced`) asks for a role only for a definition line or a line
   that gets a record. It leaves the role counts empty: the second pass writes them, and no output reads those of a
   `link_only` file. A new reader of first-pass roles must change this rule.
@@ -272,7 +273,9 @@ With `SKIM_DEBUG=1`, search and graph print `pool threads: N`. Two phases run on
 
 - **Phase A (`count`)** reads every admitted file once. It counts the matching lines exactly (per word for a word
   query, and both counts for a counted list), notes whether a matching line holds a declaration keyword before the match,
-  takes the file prior and a digest of the content. It keeps no line text, so memory is O(files).
+  takes the file prior and a digest of the content. It keeps no line text, so memory is O(files). For a counted list it
+  also counts, per word, the lines with a hit at the start of a word part (`part_lines`), and `mark_new_order` gives the
+  first files of the new order their `new_place`.
 - **Phase B (`label`)** visits the matched files in parse order. It reads each file with `Containment::read` and checks
   the length and digest against phase A. A file that fails this check has the `changed` reason. Phase B labels each
   verified file once (a Rust file with macro blocks can need more parses; see `symbol-read`). `cost.bytes_parsed` includes
@@ -291,6 +294,13 @@ With an exact group, its files take the parse budget first. The other counted fi
 `COUNTED_PARSE_FILES` = 10 and `COUNTED_PARSE_BYTES` = 10 MiB. A file past the reserve has the reason
 `counted_budget`, and the note states the reserve. With files past both, `note_reasons` counts them under the
 budget: a longer note would take lines from a `--tokens` answer. `parse.budget_hit` is true for the budget or the reserve.
+
+**Reserve of the new order** (`reserve_new_order`). A new file can be far down in parse order, so each file with a
+`new_place` (at most `NEW_ORDER_PLACES` = 10) gets one parse if a budget or a reserve is spent (`reserved_parse`), and
+line records up to two. `PER_FILE_PARSE_CAP` stays. This is on top of all allocations of today and of
+`MAX_STORED_LINES`, so it costs at most 10 parses, 10 MiB and 20 lines. A file that only the reserve parsed gives
+today's order and the links of the exact group nothing, and it takes the shared definition budgets after all other files.
+So the list of today stays as it is without the reserve.
 
 The stored-line quota of a file counts every matching line, definitions included, because phase A cannot tell them
 apart; the definitions have their own two caps. `ScanOutput.caps` (`CapsHit`) says which of three caps cut a line: the
@@ -381,7 +391,7 @@ In a non-strict `.js` file, a function declared inside a block is also visible a
 
 **Word-view name links** use `name_holds_word`: whole tokens, compared with `eq_ignore_ascii_case`.
 Separators, lower-to-upper case, acronym ends and letter/digit boundaries split tokens. There is no plural rule or substring match.
-`called_names` collects any `is_callee` shape. `word_declarations` keeps only callable declarations that hold bytes and whose name holds a query word.
+`called_names` collects any `is_callee` shape. `word_declarations` keeps only callable declarations that hold bytes and whose name holds a counted word.
 Callable kinds include Rust functions and signatures; TS/JS functions, generators, methods and function-valued variable declarations;
 Python functions; Go functions and methods; and function or method kinds in other languages. A function variable inside a block is not a link target and uses no link quota. Fields, variants and type aliases do not count.
 **Word-view code sites.** `Labels::word_definitions` uses `WordDefinition::score`: count distinct query words in the union
@@ -410,15 +420,20 @@ Most words win. An equally strong heading inside the current best section replac
 This comparison uses the selection ranges, not the container limits for holders.
 A clipped heading cannot win. Headings have zero `def_words` and no `doc_words`. They supply no body or name link.
 
-**Added definition.** `added_search` and `AddedSearch` (`roles.rs`) choose `FileScan.added_place`, only under the counted
-rule and only in a code file with declarations. C and C++ functions and Markdown headings get no added place.
+**Added place and extra place.** `added_search` and `AddedSearch::choose` (`roles.rs`) choose `FileScan.added_place`
+(JSON `added_definition`) and `FileScan.extra_place` (`extra_definition`), only under the counted rule and only in a code
+file with declarations. C and C++ functions and Markdown headings get neither.
 
-- It is added only when fewer than `MAX_SHOWN_PLACES` = 2 places show (`shown_places`), so it never replaces one. It is not
-  around or inside a shown place.
-- It has a counted word in its name, and at least two counted words in name, comment and body, as whole name tokens.
-- A definition of more than `MAX_BODY_WORD_LINES` = 200 lines gives no body words.
+- A candidate is a `word_definition_kind` declaration with a name within `MAX_NAME_BYTES` and at least two counted words
+  in name, comment and body, as whole name tokens. It is not around or inside a shown place (`shown_places`).
+- A definition of more than `MAX_BODY_WORD_LINES` = 200 lines gives no body words: a long body holds most words by chance.
+- The added place also needs a counted word in its name, and fewer than `MAX_SHOWN_PLACES` = 2 shown places, so it never
+  replaces one.
+- The extra place needs no word in its name, because the definition that does the work can have a name without one. It is
+  not around or inside the added place. It does not depend on the number of shown places, so a file shows at most three.
+- For both: most words in name, comment and body win, then in name and comment, then in the name, then the shorter, then
+  the first.
 - Body words come from the line pass (`note_line`), with no second read or walk.
-- Most words in name, comment and body win, then in name and comment, then in the name, then the shorter, then the first.
 - These `rivals` stay apart from `matches`, which also supplies the `--def` bodies.
 
 The link is by name, not import or type resolution. A renamed import can be missed; a same-name definition can be unrelated.
@@ -502,6 +517,22 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   Impact text and JSON use this shared function with empty content (cmd-search KB-INV-14).
   A Rust inline test module in a source file does not make the path a test path.
 - One function per view computes the key and the score together, so the score never increases down the ranked list.
+- **New order** (`rank_part_starts`, counted rule only). A hit counts if it starts a word part: `starts_word_part`
+  refuses it only between two characters with case where `part_border` (the border rule of `name_tokens`) gives no
+  border. Case is ignored. Key: `new_order_kind` ascending, then the sum over the words of
+  `ln(1 + N/df) * ln(1 + count)` descending (rounded with `WORD_TAIL_KEY_SCALE`), then path. `N` = searched files,
+  `count` = lines of the file with such a hit, `df` = files with such a line. A file with no such line is not in the
+  order. It has no all-words or three-file condition. `Matcher::word_hit` limits the work on one line: the refused hits
+  cover the line at most `REFUSED_HIT_READS` (4) times, then the line counts as a hit inside a word. Only a word that
+  overlaps itself more often than that gets there.
+- `new_order_kind` is `file_prior`, but a file below a `VENDORED_FOLDERS` folder, `.min.js`, `.min.css`, `.po` and `.pot`
+  count as generated (case exact). Only the new order uses it: today's list and the labelled view keep their answers.
+- **Mixed list** (`merge_word_lists`): place `i` of today, then place `i` of the new order, for `i` up to
+  `NEW_ORDER_PLACES` = 10. Later copies go away, then the rest of today follows. So the first five of today stay in the
+  first ten, and the list gets at most ten more files. `score` is the list length minus the position, because the two
+  orders have no common key.
+- `RankedList.today_places` gives no place to a file that stands after place ten of today and is in the new order: the new
+  order put it on the page. The `called:` block reads these places.
 
 ## Output (`render.rs`)
 
@@ -514,8 +545,11 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   `notices` and `duration_ms`. An error is `{"error": "…"}`.
 - A word answer adds `words` and `files_with_all_words`. Under the counted rule it adds `ignored_words` (`[]` if none), and
   `words`, `word_counts`, `words_total` and `words_matched` hold counted words only; `case` is `insensitive`.
-- Under the counted rule, text names the ignored words in the heading. If files with all words are after the page,
-  `full_files_after` gives their count and the flag that lists them.
+  `total_files` counts the mixed list, and `score` gives only its order.
+- Under the counted rule, text names the ignored words in the heading. A mixed page can hold weaker files and files with
+  all words after them. `word_heading` adds a note that says so. `full_files_after` counts all full files after the page,
+  and its flag reaches the last one (`--limit`, or `--offset` past `MAX_LIMIT`). The other files after the page are counted
+  apart as `hold some of the words`.
 - In a word search, the note about files with no labels gives the number of listed files with no definition or section name.
 - `definitions.sites` holds counted definition lines of all matched files: the listed files in rank order, then the
   others by path. The two definition caps bound it. `count == sites.len() + sites_not_listed` holds in each view.
@@ -563,21 +597,26 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   For a Markdown pointer or holder, `heading_label` also escapes `doc:`, an initial `def` word and Unicode line separators. It keeps
   balanced brackets. It escapes all brackets if the printed name is not balanced or holds `[doc limited]`. JSON keeps the stored name.
   `append_doc_words` adds `, doc: WORD, WORD` when needed. A pointer does not count as a match or change any totals.
-  The added definition gets a pointer under the same test (`pointer_adds`).
+  The added and extra places get a pointer under the same test (`pointer_adds`).
 - `file_json` gives a best site as `definition` (`name`, `line`, `first_line`, `end_line`). It adds `doc_words` only when not empty.
   A heading uses the same fields, with no heading flag, no `doc_words` and no body.
   Optional `name_match` gives the best name site if it differs or has no literal hit. In the second case, `text` holds the clipped source line, not a new occurrence.
   Budgeted body headers add `doc: WORD, WORD` after `def PATH:FIRST-LAST:`. `budget::identity` adds the same reason to the body lists.
-  `added_definition` has the fields of `definition`. It is set when the file has an added place, also with no text pointer.
+  `added_definition` and `extra_definition` have the fields of `definition`. Each is set when the file has that place, also
+  with no text pointer.
 - For Markdown hits, `holder_prefix` puts `[HEADING]` before the text except on the rows of the heading itself. An empty
   heading gives no prefix. JSON keeps `holder` and `holder_range` on the heading line too.
 - `markdown_sections_notice` counts the files whose sections are not shown and that have a printed line in the present view
   (`PrintedMarkdown`). Text puts the note on stderr before stdout and outside the token budget. JSON puts it in `notices`.
 - Word-view `called_definitions` rows hold `name`, `path`, `line`, `first_line`, `end_line` and `caller: {path, line}`.
-  Paths can also have `path_lossy`. Text and JSON show the same set once each. It leaves out the definitions that the page
-  shows (`page_shows`, which counts the added place) and every definition in a listed exact-group file, or in any listed
-  file under the legacy rule. Links of the exact rule sort first, so the display cap cuts a new one first.
+  Paths can also have `path_lossy`. Text and JSON show the same set once each. A definition in a listed file of the exact
+  group of today (any listed file under the legacy rule) needs no pointer. In another listed file, only a definition that
+  the page shows needs none (`page_shows`, which counts the added and extra places).
   No row joins `files[]`, and `occurrences` do not change. Names use `escape_text`, text paths use `quote_path`, and JSON paths use `insert_path`.
+- The display cap cuts the end, so `called_definitions` sorts the links: those of the exact group of today, then other
+  calls of a file with a place of today, then calls of files with no such place or that only the reserve parsed. In each
+  of the last two groups, a definition that only the reserve parsed comes after the others. Thus a new link is cut before
+  a link that the files of today give.
 - Bounds print notes with the remedy: `CAP_REMEDY` ("use -c or -l for every file, or narrow the pattern") and
   `CONTEXT_REMEDY` ("use a smaller -C, or narrow the pattern").
 - `--limit` and `--offset` page the files in rank order; `has_more` states whether more files follow.
@@ -660,6 +699,10 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
   Removing a row is a behaviour change.
 - The gate for this module is the search scoreboard. A change to a view, a role rule, a bound, the universe or an exit
   code needs the scoreboard to stay green (see `search-scoreboard`).
+- Known limit: with `-i`, `-S` or `-w` and fewer than three files with all words, the line
+  `N more files hold the words` also counts files with only some words.
+- Known limit: C and C++ functions get no extra place, because the core declaration scan misses them.
+- Known limit: `-g` and `-t` can change the new order, because the rarity of a word uses the number of searched files.
 - `SEARCH_PATHS` includes `cmd/safe_fs.rs`, `cmd/graph/` and `cmd/registry.rs`. An init change to `safe_fs.rs` also runs the gate.
   If search or graph adds a shared `crate::` import, check both filter copies (see search-scoreboard KB-INV-6).
 - **cmd-search KB-AP-6:** The walk error still contributes to `left_out` if the diagnostic cannot reach stderr.

@@ -47,10 +47,11 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rskim_core::{Declaration, Language};
 
-use super::matcher::{Matcher, name_holds_word};
+use super::matcher::{Matcher, WordHit, name_holds_word};
 use super::rank::{
-    FilePrior, LabelledInput, WORD_VIEW_BEST_LINES, WORD_VIEW_DEFAULT_LIMIT, WordInput,
-    file_name_hit, file_prior, rank_labelled, rank_word_view, rank_words,
+    FilePrior, LabelledInput, NEW_ORDER_PLACES, PartStartInput, WORD_VIEW_BEST_LINES,
+    WORD_VIEW_DEFAULT_LIMIT, WordInput, file_name_hit, file_prior, rank_labelled, rank_part_starts,
+    rank_word_view, rank_words,
 };
 use super::roles::{
     AddedSearch, BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, LineHit,
@@ -129,6 +130,8 @@ pub(super) struct Limits {
     pub(super) parse_files: usize,
     pub(super) parse_bytes: usize,
     pub(super) per_file_parse_cap: usize,
+    /// Files of the new order that get the reserve.
+    pub(super) new_places: usize,
 }
 
 impl Default for Limits {
@@ -148,6 +151,7 @@ impl Default for Limits {
             parse_files: PARSE_BUDGET_FILES,
             parse_bytes: PARSE_BUDGET_BYTES,
             per_file_parse_cap: PER_FILE_PARSE_CAP,
+            new_places: NEW_ORDER_PLACES,
         }
     }
 }
@@ -383,6 +387,12 @@ pub(super) struct FileScan {
     /// Matching lines of each word (word view only; empty otherwise).
     pub(super) word_lines: Vec<u32>,
     pub(super) exact: Option<ExactWordFile>,
+    /// The place of the file in the new order, from 0, if it is one of the
+    /// first [`NEW_ORDER_PLACES`](super::rank::NEW_ORDER_PLACES).
+    pub(super) new_place: Option<usize>,
+    /// The reserve of the new order paid for the parse. Today's order does not
+    /// read what that parse found, and its links come after those of today.
+    pub(super) reserved_parse: bool,
     /// Exact definitions already shown by the base view.
     pub(super) protected_defs: Vec<u32>,
     pub(super) counted_view: bool,
@@ -411,6 +421,9 @@ pub(super) struct FileScan {
     pub(super) best_name: Option<BestDeclaration>,
     /// One more definition for the word view to point to, chosen with body words.
     pub(super) added_place: Option<BestDeclaration>,
+    /// Another definition with at least two counted words, which needs none in
+    /// its name. It is clear of the winners and of the added place.
+    pub(super) extra_place: Option<BestDeclaration>,
     /// A declaration line without a literal hit is not an occurrence.
     pub(super) unmatched_name_line: Option<(String, u32)>,
     /// Unfiltered definition-name evidence for rank, even without a selected definition.
@@ -429,6 +442,43 @@ pub(super) struct FileScan {
 }
 
 impl FileScan {
+    /// A file with no line and no count. A test sets the fields that it needs.
+    #[cfg(test)]
+    pub(super) fn fixture(path: impl Into<PathBuf>, prior: FilePrior) -> Self {
+        Self {
+            path: path.into(),
+            prior,
+            lines: 0,
+            word_lines: Vec::new(),
+            exact: None,
+            new_place: None,
+            reserved_parse: false,
+            protected_defs: Vec::new(),
+            counted_view: false,
+            uncounted_defs: Vec::new(),
+            ignored_only: Vec::new(),
+            name_hit: false,
+            unlabelled: None,
+            markdown_sections_not_shown: false,
+            roles: RoleCounts::default(),
+            assigned_calls: 0,
+            call_shape_counts: Default::default(),
+            links: NameLinks::default(),
+            best_declaration: None,
+            best_name: None,
+            added_place: None,
+            extra_place: None,
+            unmatched_name_line: None,
+            rank_name_words: 0,
+            defs: Vec::new(),
+            def_declarations: 0,
+            macro_blocks_not_read: 0,
+            def_body: None,
+            records: Vec::new(),
+            context: Vec::new(),
+        }
+    }
+
     /// A cut that removes the only definition must also remove its assignments,
     /// including the exact count of call lines beyond the stored-line quota.
     fn clear_call_assignments(&mut self) {
@@ -581,7 +631,8 @@ pub(super) struct ScanOutput {
     pub(super) budget_definitions: BudgetDefinitions,
     /// The matched files, in path order.
     pub(super) files: Vec<FileScan>,
-    /// Exact matches with no counted hit. Only name links can use these files.
+    /// Exact matches with no counted hit. They are not rows and give no name
+    /// links. The exact rank reads them.
     pub(super) link_only: Vec<FileScan>,
     pub(super) counted_words: bool,
     /// The scan counted unread macro blocks, so a count of 0 is a fact.
@@ -687,6 +738,11 @@ struct Matched {
     digest: u64,
     lines: u32,
     word_lines: Vec<u32>,
+    /// Lines of each counted word with a hit at the start of a word part.
+    /// Empty for the other plans.
+    part_lines: Vec<u32>,
+    /// The place in the new order, from 0.
+    new_place: Option<usize>,
     name_hit: bool,
     keyword_line: bool,
     exact: Option<ExactWordFile>,
@@ -753,6 +809,14 @@ pub(super) fn count<'a>(
             Outcome::LeftOut(reason) => left_out.add(reason),
         }
     }
+    if matches!(config.query.plan, QueryPlan::Counted(_)) {
+        mark_new_order(
+            &mut matched,
+            &candidates,
+            searched_files,
+            config.limits.new_places,
+        );
+    }
     Ok(Counted {
         config,
         candidates,
@@ -763,6 +827,27 @@ pub(super) fn count<'a>(
         bytes_read,
         left_out,
     })
+}
+
+/// Give the first `places` files of the new order their place.
+fn mark_new_order(
+    matched: &mut [Matched],
+    candidates: &[Candidate],
+    searched_files: u64,
+    places: usize,
+) {
+    let inputs: Vec<_> = matched
+        .iter()
+        .map(|m| PartStartInput {
+            path: &candidates[m.candidate].rel,
+            prior: m.prior,
+            counts: &m.part_lines,
+        })
+        .collect();
+    let order = rank_part_starts(&inputs, searched_files);
+    for (place, index) in order.into_iter().take(places).enumerate() {
+        matched[index].new_place = Some(place);
+    }
 }
 
 fn phase_a_file(
@@ -783,6 +868,8 @@ fn phase_a_file(
         digest: digest(&text),
         lines: found.lines,
         word_lines: found.word_lines,
+        part_lines: found.part_lines,
+        new_place: None,
         name_hit: file_name_hit(&candidate.rel, &query.words),
         keyword_line: found.keyword_line,
         exact: found.exact.map(|mut exact| {
@@ -837,6 +924,7 @@ impl ExactWordFile {
 struct FileMatch {
     lines: u32,
     word_lines: Vec<u32>,
+    part_lines: Vec<u32>,
     keyword_line: bool,
     exact: Option<ExactWordFile>,
 }
@@ -847,6 +935,7 @@ fn match_file(text: &str, query: &ScanQuery, lang: Option<Language>) -> FileMatc
     let mut found = FileMatch {
         lines: 0,
         word_lines: Vec::new(),
+        part_lines: Vec::new(),
         keyword_line: false,
         exact: None,
     };
@@ -898,6 +987,7 @@ fn match_file(text: &str, query: &ScanQuery, lang: Option<Language>) -> FileMatc
             if !words.may_match(text) {
                 return found;
             }
+            found.part_lines = vec![0; words.matchers.len()];
             let exact = words.exact.as_ref().map(|group| {
                 let active: Vec<_> = group
                     .matchers
@@ -920,10 +1010,15 @@ fn match_file(text: &str, query: &ScanQuery, lang: Option<Language>) -> FileMatc
             let mut exact = exact.filter(|(active, _)| !active.is_empty());
             for (_, _, line) in matching_lines(text, words.prefilter.as_ref()) {
                 let mut hit = false;
-                for (count, matcher) in found.word_lines.iter_mut().zip(&words.matchers) {
-                    if matcher.is_match(line) {
+                let counts = found.word_lines.iter_mut().zip(&mut found.part_lines);
+                for ((count, parts), matcher) in counts.zip(&words.matchers) {
+                    let word = matcher.word_hit(line);
+                    if word != WordHit::None {
                         *count = count.saturating_add(1);
                         hit = true;
+                    }
+                    if word == WordHit::PartStart {
+                        *parts = parts.saturating_add(1);
                     }
                 }
                 found.lines = found.lines.saturating_add(u32::from(hit));
@@ -977,6 +1072,11 @@ struct Job {
     plan: Plan,
     record_quota: usize,
     extra_records: usize,
+    /// The reserve of the new order pays for the parse.
+    reserved_parse: bool,
+    /// Today's quotas give the file no line, so its context lines take what
+    /// the other files leave.
+    context_last: bool,
 }
 
 /// The matched files in parse order, with the plan and the record quota of
@@ -1009,13 +1109,11 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
     };
     let mut jobs = Vec::with_capacity(matched.len());
     let mut stored_left = limits.max_stored_lines;
-    let mut counted_budget_hit = false;
     let mut quota = ParseQuota {
         files: limits.parse_files,
         bytes: limits.parse_bytes,
         file_cap: limits.per_file_parse_cap,
         spent: Unlabelled::Budget,
-        hit: false,
     };
     match &counted.config.query.plan {
         QueryPlan::Pattern(_) => {
@@ -1054,7 +1152,6 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
                 files: COUNTED_PARSE_FILES,
                 bytes: COUNTED_PARSE_BYTES,
                 spent: Unlabelled::CountedBudget,
-                hit: false,
                 ..quota
             };
             let mut new = word_group(false);
@@ -1066,7 +1163,6 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
                 &mut stored_left,
                 false,
             ));
-            counted_budget_hit = reserve.hit;
         }
         QueryPlan::Words(_) | QueryPlan::Counted(_) => {
             jobs = plan_word_group(
@@ -1078,7 +1174,43 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
             );
         }
     }
-    (jobs, quota.hit || counted_budget_hit)
+    reserve_new_order(&mut jobs, matched);
+    let budget_hit = jobs.iter().any(|job| spent_budget(job.plan));
+    (jobs, budget_hit)
+}
+
+fn spent_budget(plan: Plan) -> bool {
+    matches!(
+        plan,
+        Plan::Skip(Unlabelled::Budget | Unlabelled::CountedBudget)
+    )
+}
+
+/// Give each file of the new order a parse and two lines, after all the
+/// allocations of today and with nothing taken from them. A parsed file is at
+/// most [`PER_FILE_PARSE_CAP`], so ten places cost at most 10 files, 10 MiB
+/// and 20 lines.
+fn reserve_new_order(jobs: &mut [Job], matched: &[Matched]) {
+    for job in jobs {
+        let m = &matched[job.matched];
+        if m.new_place.is_none() {
+            continue;
+        }
+        if spent_budget(job.plan) {
+            job.plan = Plan::Parse;
+            job.reserved_parse = true;
+        }
+        let today = job.record_quota + job.extra_records;
+        let missing = word_record_count(m.lines).saturating_sub(today);
+        job.context_last = today == 0;
+        // The first pass of an exact file keeps the lines of today's view, so
+        // its new lines go to the counted pass.
+        if m.exact.is_some() {
+            job.extra_records += missing;
+        } else {
+            job.record_quota += missing;
+        }
+    }
 }
 
 struct ParseQuota {
@@ -1087,7 +1219,6 @@ struct ParseQuota {
     file_cap: usize,
     /// The reason of a file that this quota has no room for.
     spent: Unlabelled,
-    hit: bool,
 }
 
 impl ParseQuota {
@@ -1095,10 +1226,7 @@ impl ParseQuota {
         match Language::from_path(rel) {
             None => Plan::Text,
             Some(_) if m.len > self.file_cap => Plan::Skip(Unlabelled::ParseCap),
-            Some(_) if self.files == 0 || m.len > self.bytes => {
-                self.hit = true;
-                Plan::Skip(self.spent)
-            }
+            Some(_) if self.files == 0 || m.len > self.bytes => Plan::Skip(self.spent),
             Some(_) => {
                 self.files -= 1;
                 self.bytes -= m.len;
@@ -1123,6 +1251,8 @@ fn make_job(
         plan: quota.take(m, path),
         record_quota,
         extra_records: 0,
+        reserved_parse: false,
+        context_last: false,
     }
 }
 
@@ -1280,16 +1410,26 @@ impl Counted<'_> {
         };
         let mut context_left = self.config.limits.max_context_lines;
         let mut results = Vec::with_capacity(jobs.len());
+        // At most one for each place of the new order, so at most ten texts
+        // are held past their wave.
+        let mut last = Vec::new();
         for jobs in jobs.chunks(wave) {
-            let mut labelled: Vec<Labelled> = self.pool.install(|| {
+            let labelled: Vec<Labelled> = self.pool.install(|| {
                 jobs.par_iter()
                     .map(|job| phase_b_file(job, self, read))
                     .collect()
             });
-            for result in &mut labelled {
-                result.keep_context(context, &mut context_left);
+            for (job, mut result) in jobs.iter().zip(labelled) {
+                if job.context_last {
+                    last.push(results.len());
+                } else {
+                    result.keep_context(context, &mut context_left);
+                }
+                results.push(result);
             }
-            results.append(&mut labelled);
+        }
+        for index in last {
+            results[index].keep_context(context, &mut context_left);
         }
         results
     }
@@ -1325,8 +1465,14 @@ impl Counted<'_> {
         let mut word_defs_kept = 0usize;
         let mut files = Vec::with_capacity(results.len());
         let mut definitions = Vec::new();
+        // The reserve's files spend the shared definition budgets after all
+        // others. The sort is stable: the rest keeps the parse order.
+        results.sort_by_key(|r| r.file.reserved_parse);
         // Exact results spend the definition budget before any counted result.
-        for result in results.iter_mut().filter(|r| r.file.exact.is_some()) {
+        for result in results
+            .iter_mut()
+            .filter(|r| r.file.exact.is_some() && !r.file.reserved_parse)
+        {
             caps.all_defs |= limit_definitions(
                 &mut result.file,
                 self.config.limits.max_def_sites,
@@ -1338,9 +1484,13 @@ impl Counted<'_> {
             if let Some(sites) = result.budget_definitions.take() {
                 definitions.push((files.len(), sites));
             }
-            if let Some(exact) = &mut result.file.exact {
+            // Today's order and the links of the exact group do not read what the
+            // reserve parsed: that keeps the list of today as it was.
+            let reserved = result.file.reserved_parse;
+            if !reserved && let Some(exact) = &mut result.file.exact {
                 exact.def_words = result.file.rank_name_words;
-            } else {
+            }
+            if reserved || result.file.exact.is_none() {
                 caps.all_defs |= limit_definitions(
                     &mut result.file,
                     self.config.limits.max_def_sites,
@@ -1368,9 +1518,12 @@ impl Counted<'_> {
                 links.defs.truncate(room);
             }
             word_defs_kept += links.defs.len();
-            if let Some(exact) = &mut result.file.exact {
+            if !reserved && let Some(exact) = &mut result.file.exact {
                 exact.called = links.called.len();
                 exact.defs = links.defs.len();
+            }
+            if reserved {
+                result.file.rank_name_words = 0;
             }
             caps.merge(result.caps);
             if let Some(bytes) = result.parsed_bytes {
@@ -1378,6 +1531,8 @@ impl Counted<'_> {
                 cost.bytes_parsed += bytes as u64;
             }
             if result.file.lines == 0 {
+                // A name that holds a counted word puts that word on its line.
+                debug_assert!(links_are_empty(&result.file.links));
                 link_only.push(result.file);
                 continue;
             }
@@ -1480,8 +1635,9 @@ fn merge_counted_file(
         file.best_name = counted.best_name;
         file.unmatched_name_line = counted.unmatched_name_line;
     }
-    // Chosen beside the merged winners, so the counted scan holds it.
+    // Chosen beside the merged winners, so the counted scan holds both places.
     file.added_place = counted.added_place;
+    file.extra_place = counted.extra_place;
     // Exact definitions already occupy their slots. Use their label on a
     // shared line and spend only the remaining slots on new definitions.
     for exact in &mut file.defs {
@@ -1519,6 +1675,21 @@ fn merge_counted_file(
 }
 
 impl FileScan {
+    /// Whether the second pass writes the role counts, so the first pass needs
+    /// none. That is the first pass of an exact file. A file with no counted
+    /// line has no second pass: it is `link_only`, and no output reads its role
+    /// counts.
+    fn roles_replaced(&self) -> bool {
+        self.exact.is_some() && !self.counted_view
+    }
+
+    /// Set the added place and the extra place from one search.
+    fn choose_places(&mut self, search: Option<AddedSearch<'_, '_>>) {
+        let places = search.map(AddedSearch::choose).unwrap_or_default();
+        self.added_place = places.added;
+        self.extra_place = places.extra;
+    }
+
     pub(super) fn word_input(&self) -> WordInput<'_> {
         WordInput {
             path: &self.path,
@@ -1560,6 +1731,8 @@ fn file_scan(
         lines: m.lines,
         word_lines: m.word_lines.clone(),
         exact: m.exact.clone(),
+        new_place: m.new_place,
+        reserved_parse: false,
         protected_defs: Vec::new(),
         counted_view: false,
         uncounted_defs: Vec::new(),
@@ -1574,6 +1747,7 @@ fn file_scan(
         best_declaration: None,
         best_name: None,
         added_place: None,
+        extra_place: None,
         unmatched_name_line: None,
         rank_name_words: 0,
         defs: Vec::new(),
@@ -1650,6 +1824,7 @@ fn phase_b_file(
     };
 
     let mut file = file_scan(candidate, m, unlabelled, RoleCounts::default());
+    file.reserved_parse = job.reserved_parse;
     file.markdown_sections_not_shown = markdown_sections_not_shown;
     if let (QueryPlan::Pattern(matcher), Labelling::Labelled(labels)) =
         (&config.query.plan, &labelling)
@@ -1675,10 +1850,12 @@ fn phase_b_file(
         file.rank_name_words = scored.rank_name_words;
         file.best_declaration = scored.best_word_declaration();
         file.best_name = scored.best_name_declaration();
+        // Links take the counted words, also in a file of the exact group: an
+        // ignored word such as "is" would link each `is_` name.
         file.links = name_links(
             &text,
             labels,
-            names,
+            &config.query.words,
             file.prior,
             config.limits,
             scored.long_names,
@@ -1719,8 +1896,8 @@ fn phase_b_file(
         quota,
         &mut file,
     );
-    file.added_place = added.and_then(AddedSearch::choose);
-    let counted = if exact.is_some()
+    file.choose_places(added);
+    let counted = if file.roles_replaced()
         && let Some(words) = prefilter
         && m.lines > 0
     {
@@ -1742,7 +1919,7 @@ fn phase_b_file(
             supplemental.best_declaration = scored.best_word_declaration();
             supplemental.best_name = scored.best_name_declaration();
         }
-        // The page shows the merged winners, so the added place keeps clear of those.
+        // The page shows the merged winners, so both places keep clear of those.
         let (declaration, name) = merged_winners(&file, &supplemental);
         let mut added = rescored
             .as_ref()
@@ -1764,7 +1941,7 @@ fn phase_b_file(
             quota,
             &mut supplemental,
         ));
-        supplemental.added_place = added.and_then(AddedSearch::choose);
+        supplemental.choose_places(added);
         Some(supplemental)
     } else {
         None
@@ -2112,6 +2289,10 @@ fn definition_text_view(
     }
 }
 
+fn links_are_empty(links: &NameLinks) -> bool {
+    links.called.is_empty() && links.defs.is_empty()
+}
+
 /// Reuse only the phase-B tree and its verified source. Non-code labels return
 /// no evidence. Callees come from source files; declarations use every parsed
 /// code file. Name cuts do not cut matching lines or affect their cap notices.
@@ -2191,7 +2372,7 @@ enum LinePlan<'a> {
 /// What only the counted word rule adds to a pass over the lines of a file.
 struct CountedPass<'p, 's, 'a> {
     words: &'p CountedWords,
-    /// Takes the body words of the hit lines, for the added place.
+    /// Takes the body words of the hit lines, for the added and extra places.
     added: Option<&'p mut AddedSearch<'s, 'a>>,
 }
 
@@ -2281,10 +2462,9 @@ fn collect_lines(
     };
     let prefilter = counted_pass.as_ref().map(|pass| pass.words);
     let pattern = prefilter.and_then(|words| words.prefilter.as_ref());
-    // The second pass of an exact file writes its role counts, and no output
-    // reads those of a `link_only` file, which has no second pass. So the first
-    // pass needs a role only for a definition line or a stored line.
-    let roles_replaced = file.exact.is_some() && !file.counted_view;
+    // With replaced role counts, a role is necessary only for a definition line
+    // or a stored line.
+    let roles_replaced = file.roles_replaced();
     // In an identifier query a declared name can be `partial`. A word list is
     // never such a query.
     debug_assert!(!(roles_replaced && identifier));

@@ -40,33 +40,9 @@ fn scan(lines: &[&str]) -> ScanOutput {
         context_hidden: 0,
     };
     let mut file = FileScan {
-        path: "src.rs".into(),
-        prior: FilePrior::Source,
         lines: lines.len() as u32,
         word_lines: vec![lines.len() as u32; 2],
-        exact: None,
-        protected_defs: Vec::new(),
-        counted_view: false,
-        uncounted_defs: Vec::new(),
-        ignored_only: Vec::new(),
-        name_hit: false,
-        unlabelled: None,
-        markdown_sections_not_shown: false,
-        roles: Default::default(),
-        assigned_calls: 0,
-        call_shape_counts: Default::default(),
-        links: Default::default(),
-        best_declaration: None,
-        best_name: None,
-        added_place: None,
-        unmatched_name_line: None,
-        rank_name_words: 0,
-        defs: Vec::new(),
-        def_declarations: 0,
-        macro_blocks_not_read: 0,
-        def_body: None,
-        records: Vec::new(),
-        context: Vec::new(),
+        ..FileScan::fixture("src.rs", FilePrior::Source)
     };
     for (index, text) in lines.iter().enumerate() {
         file.roles.add(Role::Call);

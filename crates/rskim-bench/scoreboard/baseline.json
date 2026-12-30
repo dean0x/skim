@@ -690,15 +690,15 @@
         "bytes.rg_text_median": 669.0,
         "bytes.rg_text_p90": 6308.0,
         "bytes.text_median": 1035.0,
-        "bytes.text_p90": 3199.0,
+        "bytes.text_p90": 3646.0,
         "concept.def_body_complete": 0.8333,
         "concept.def_graded": 6.0,
         "concept.def_in_answer": 1.0,
         "concept.first_right_mrr": 1.0,
-        "concept.p10": 0.6976,
+        "concept.p10": 0.5786,
         "concept.p10.baseline_alpha": 0.6048,
         "concept.p10.baseline_count": 0.7333,
-        "concept.p5": 0.6429,
+        "concept.p5": 0.6286,
         "concept.p5.baseline_alpha": 0.6714,
         "concept.p5.baseline_count": 0.8714,
         "cost.bytes_parsed_median": 182729.0,
@@ -730,7 +730,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.python": 1.0,
         "tokens.def_budget_median": 629.0,
-        "tokens.def_two_call_median": 1168.0,
+        "tokens.def_two_call_median": 1428.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -1421,17 +1421,17 @@
         "bytes.rg_first_correct_median": 622.0,
         "bytes.rg_text_median": 1439.0,
         "bytes.rg_text_p90": 16252.0,
-        "bytes.text_median": 1640.0,
-        "bytes.text_p90": 4298.0,
+        "bytes.text_median": 1650.0,
+        "bytes.text_p90": 4892.0,
         "clash.split_assigned": 4.0,
         "concept.def_body_complete": 0.8,
         "concept.def_graded": 10.0,
-        "concept.def_in_answer": 0.8,
-        "concept.first_right_mrr": 0.775,
-        "concept.p10": 0.7556,
+        "concept.def_in_answer": 0.9,
+        "concept.first_right_mrr": 0.79,
+        "concept.p10": 0.66,
         "concept.p10.baseline_alpha": 0.7622,
         "concept.p10.baseline_count": 0.8622,
-        "concept.p5": 0.8,
+        "concept.p5": 0.7867,
         "concept.p5.baseline_alpha": 0.76,
         "concept.p5.baseline_count": 0.9333,
         "cost.bytes_parsed_median": 494210.0,
@@ -1461,7 +1461,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.7027,
         "tokens.def_budget_median": 565.0,
-        "tokens.def_two_call_median": 1081.0,
+        "tokens.def_two_call_median": 1220.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -1491,7 +1491,7 @@
           "def_body_complete": true
         },
         "ripgrep-C23": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": false
         },
         "ripgrep-C24": {
@@ -2253,15 +2253,15 @@
         "bytes.rg_text_median": 1692.0,
         "bytes.rg_text_p90": 20251.0,
         "bytes.text_median": 1586.0,
-        "bytes.text_p90": 5068.0,
+        "bytes.text_p90": 5626.0,
         "concept.def_body_complete": 0.3333,
         "concept.def_graded": 9.0,
-        "concept.def_in_answer": 0.6667,
-        "concept.first_right_mrr": 0.6889,
-        "concept.p10": 0.6633,
+        "concept.def_in_answer": 0.7778,
+        "concept.first_right_mrr": 0.6944,
+        "concept.p10": 0.6133,
         "concept.p10.baseline_alpha": 0.6433,
         "concept.p10.baseline_count": 0.73,
-        "concept.p5": 0.71,
+        "concept.p5": 0.7067,
         "concept.p5.baseline_alpha": 0.6033,
         "concept.p5.baseline_count": 0.79,
         "cost.bytes_parsed_median": 963902.0,
@@ -2292,7 +2292,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.9683,
         "tokens.def_budget_median": 683.0,
-        "tokens.def_two_call_median": 1455.0,
+        "tokens.def_two_call_median": 1615.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -2310,7 +2310,7 @@
           "def_body_complete": true
         },
         "skim-C09": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": false
         },
         "skim-C21": {
@@ -3016,16 +3016,16 @@
         "bytes.rg_text_median": 1582.0,
         "bytes.rg_text_p90": 26252.0,
         "bytes.text_median": 1519.0,
-        "bytes.text_p90": 4152.0,
+        "bytes.text_p90": 5184.0,
         "clash.split_assigned": 9.0,
         "concept.def_body_complete": 0.2857,
         "concept.def_graded": 7.0,
-        "concept.def_in_answer": 0.2857,
-        "concept.first_right_mrr": 0.7381,
-        "concept.p10": 0.7195,
+        "concept.def_in_answer": 0.5714,
+        "concept.first_right_mrr": 0.761,
+        "concept.p10": 0.6643,
         "concept.p10.baseline_alpha": 0.5195,
         "concept.p10.baseline_count": 0.7123,
-        "concept.p5": 0.7286,
+        "concept.p5": 0.6857,
         "concept.p5.baseline_alpha": 0.5286,
         "concept.p5.baseline_count": 0.8143,
         "cost.bytes_parsed_median": 696055.0,
@@ -3058,7 +3058,7 @@
         "refs.call_precision": 1.0,
         "roles.precision.typescript": 1.0,
         "tokens.def_budget_median": 615.0,
-        "tokens.def_two_call_median": 1493.0,
+        "tokens.def_two_call_median": 1796.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       },
@@ -3068,7 +3068,7 @@
           "def_body_complete": true
         },
         "zod-C08": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": true
         },
         "zod-C21": {
@@ -3076,7 +3076,7 @@
           "def_body_complete": false
         },
         "zod-C23": {
-          "def_in_answer": false,
+          "def_in_answer": true,
           "def_body_complete": false
         },
         "zod-C24": {
@@ -3101,16 +3101,16 @@
     "bytes.rg_text_median": 1284.0,
     "bytes.rg_text_p90": 16146.0,
     "bytes.text_median": 1509.0,
-    "bytes.text_p90": 4152.0,
+    "bytes.text_p90": 4905.0,
     "clash.split_assigned": 13.0,
     "concept.def_body_complete": 0.5625,
     "concept.def_graded": 32.0,
-    "concept.def_in_answer": 0.6875,
-    "concept.first_right_mrr": 0.7849,
-    "concept.p10": 0.709,
+    "concept.def_in_answer": 0.8125,
+    "concept.first_right_mrr": 0.7962,
+    "concept.p10": 0.6293,
     "concept.p10.baseline_alpha": 0.6349,
     "concept.p10.baseline_count": 0.7607,
-    "concept.p5": 0.7216,
+    "concept.p5": 0.7034,
     "concept.p5.baseline_alpha": 0.6422,
     "concept.p5.baseline_count": 0.8526,
     "cost.bytes_parsed_median": 479212.0,
@@ -3150,7 +3150,7 @@
     "roles.precision.rust": 0.87,
     "roles.precision.typescript": 1.0,
     "tokens.def_budget_median": 630.0,
-    "tokens.def_two_call_median": 1271.0,
+    "tokens.def_two_call_median": 1586.0,
     "universe.delta": 0.0,
     "universe.skipped_by_reason_mismatch": 0.0
   },
@@ -4014,6 +4014,39 @@
         "ripgrep/concept.p5: 0.88 -> 0.8",
         "flask/concept.p10: 0.7405 -> 0.6976",
         "flask/concept.p5: 0.6714 -> 0.6429"
+      ]
+    },
+    {
+      "reason": "A listed code file can show one more definition, so the text is longer. This is the one cause of the 8 worse rows: bytes.text_p90 and tokens.def_two_call_median, each for skim, ripgrep, flask and zod.",
+      "regressions": [
+        "skim/bytes.text_p90: 5068 -> 5580",
+        "skim/tokens.def_two_call_median: 1455 -> 1573",
+        "ripgrep/bytes.text_p90: 4298 -> 4577",
+        "ripgrep/tokens.def_two_call_median: 1081 -> 1211",
+        "flask/bytes.text_p90: 3199 -> 3369",
+        "flask/tokens.def_two_call_median: 1168 -> 1217",
+        "zod/bytes.text_p90: 4152 -> 4341",
+        "zod/tokens.def_two_call_median: 1493 -> 1530"
+      ]
+    },
+    {
+      "reason": "Mixed list of the word view: concept.p10 and concept.p5 are lower for all 4 projects, because the first ten files now hold more different files and short lists now hold ten. bytes.text_p90 (flask, ripgrep, zod) and tokens.def_two_call_median (all 4) are higher, because the answers are longer. No concept question lost its right answer.",
+      "regressions": [
+        "skim/concept.p10: 0.6633 -> 0.6133",
+        "skim/concept.p5: 0.71 -> 0.7067",
+        "skim/tokens.def_two_call_median: 1573 -> 1615",
+        "ripgrep/bytes.text_p90: 4577 -> 4892",
+        "ripgrep/concept.p10: 0.7556 -> 0.66",
+        "ripgrep/concept.p5: 0.8 -> 0.7867",
+        "ripgrep/tokens.def_two_call_median: 1211 -> 1220",
+        "flask/bytes.text_p90: 3369 -> 3646",
+        "flask/concept.p10: 0.6976 -> 0.5786",
+        "flask/concept.p5: 0.6429 -> 0.6286",
+        "flask/tokens.def_two_call_median: 1217 -> 1428",
+        "zod/bytes.text_p90: 4341 -> 5184",
+        "zod/concept.p10: 0.7195 -> 0.6643",
+        "zod/concept.p5: 0.7286 -> 0.6857",
+        "zod/tokens.def_two_call_median: 1530 -> 1796"
       ]
     }
   ]

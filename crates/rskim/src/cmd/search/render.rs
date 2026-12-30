@@ -45,9 +45,9 @@ use serde_json::{Map, Value, json};
 
 use super::args::MAX_LIMIT;
 use super::rank::{
-    FALLBACK_MIN_FILES, FilePrior, LabelledInput, Ranked, WORD_VIEW_BEST_LINES,
-    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_counted_view, rank_labelled,
-    rank_word_view,
+    FALLBACK_MIN_FILES, FilePrior, LabelledInput, Ranked, RankedList, WORD_VIEW_BEST_LINES,
+    WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, merge_word_lists, rank_counted_view,
+    rank_labelled, rank_word_view,
 };
 use super::roles::{BestDeclaration, CalledName, Role, Unlabelled, WordDeclaration, shown_places};
 use super::scan::{
@@ -889,10 +889,10 @@ fn word_inputs(files: &[FileScan]) -> Vec<WordInput<'_>> {
     files.iter().map(FileScan::word_input).collect()
 }
 
-/// Every matched file in rank order, for the view of the query, and how many of
-/// the first ones are in the list also without the counted word rule. The rule
-/// adds the files after those.
-fn ranked_files(report: &Report<'_>) -> (Vec<Ranked>, usize) {
+/// Every matched file in rank order for the view of the query, with the place of
+/// each in the list of today, and how many places of that list are of the exact
+/// group. Without the counted word rule the whole list is of today.
+fn ranked_files(report: &Report<'_>) -> (RankedList, usize) {
     let files = &report.scan.files;
     let ranked = match report.query.view() {
         View::Labelled => {
@@ -915,12 +915,20 @@ fn ranked_files(report: &Report<'_>) -> (Vec<Ranked>, usize) {
                 .filter_map(|(index, file)| {
                     Some((index, file.exact.as_ref()?.input(&file.path, file.prior)))
                 });
-            return rank_counted_view(exact, &word_inputs(files));
+            let (today, exact_places) = rank_counted_view(exact, &word_inputs(files));
+            let mut marked: Vec<(usize, usize)> = files
+                .iter()
+                .enumerate()
+                .filter_map(|(index, file)| Some((file.new_place?, index)))
+                .collect();
+            marked.sort_unstable();
+            let new_order: Vec<usize> = marked.into_iter().map(|(_, index)| index).collect();
+            return (merge_word_lists(&today, &new_order), exact_places);
         }
         View::Words => rank_word_view(&word_inputs(files)),
     };
     let all = ranked.len();
-    (ranked, all)
+    (RankedList::of_today(ranked), all)
 }
 
 /// How many files hold all the words of a word query.
@@ -930,7 +938,8 @@ fn all_words_count(report: &Report<'_>) -> usize {
 
 /// The files a view pages through: for a word query that is the files holding
 /// all the words, or every matched file when fewer than
-/// [`FALLBACK_MIN_FILES`] hold them all.
+/// [`FALLBACK_MIN_FILES`] hold them all. Under the counted word rule it is the
+/// whole list, which [`ranked_files`] already made.
 fn candidates<'r>(report: &Report<'_>, ranked: &'r [Ranked]) -> &'r [Ranked] {
     match report.query.view() {
         View::Labelled => ranked,
@@ -1023,9 +1032,9 @@ struct CalledDefinitions<'a> {
     unmatched: usize,
 }
 
-/// The called names and definitions of `file` that the answer holds also
-/// without the counted word rule: all of them when the rule is not in use, else
-/// those of the exact words.
+/// The called names and definitions of `file` that come first in the block: all
+/// of them when the counted word rule is not in use, else those of a file of
+/// the exact group.
 fn base_links(counted: bool, file: &FileScan) -> (&[CalledName], &[WordDeclaration]) {
     let links = &file.links;
     if !counted {
@@ -1042,6 +1051,7 @@ fn base_links(counted: bool, file: &FileScan) -> (&[CalledName], &[WordDeclarati
 fn page_shows(file: &FileScan, site: &WordDeclaration) -> bool {
     shown_places(file.best_declaration.as_ref(), file.best_name.as_ref())
         .chain(&file.added_place)
+        .chain(&file.extra_place)
         .any(|best| best.site == *site)
         || best_word_lines(file)
             .iter()
@@ -1094,45 +1104,61 @@ fn join_links<'a>(
 }
 
 /// The pointers from the listed source files. The scan bounds the input; the
-/// display cap cuts only the sorted pointers, not file rows. The first `base`
-/// files of the page are in the list also without the counted word rule. Their
-/// pointers under that rule come first, so the cap removes a new one before one
-/// of them. A definition in such a listed file satisfies a name and needs no
-/// pointer. In a file that the rule added, only a definition that the page
-/// shows needs none.
+/// display cap cuts only the sorted pointers, not file rows.
+///
+/// `today` and `exact_places` are those of [`ranked_files`]. The pointers that
+/// the page files of today give come first, so the cap removes a pointer of the
+/// new order before one of them: those of the exact group, then the other calls
+/// of a file of today, then the calls of the files that have no place or that
+/// only the reserve parsed. A definition in a listed file of the exact group
+/// satisfies a name and needs no pointer. In another listed file, only a
+/// definition that the page shows needs none.
 fn called_definitions<'a>(
     report: &Report<'a>,
     page: &[Ranked],
-    base: usize,
+    today: &HashMap<usize, usize>,
+    exact_places: usize,
 ) -> CalledDefinitions<'a> {
     if report.query.view() != View::Words {
         return CalledDefinitions::default();
     }
     let scan = report.scan;
     let counted = scan.counted_words;
-    let all_files = || scan.files.iter().chain(&scan.link_only);
-    let listed: HashMap<usize, bool> = page
-        .iter()
-        .enumerate()
-        .map(|(position, r)| (r.index, position >= base))
-        .collect();
+    let listed: HashSet<usize> = page.iter().map(|r| r.index).collect();
+    let in_exact_group = |index: usize| today.get(&index).is_some_and(|&at| at < exact_places);
     let needs_pointer = |index: usize, site: &WordDeclaration| {
-        listed
-            .get(&index)
-            .is_none_or(|&added| added && !page_shows(&scan.files[index], site))
+        !listed.contains(&index)
+            || (!in_exact_group(index) && !page_shows(&scan.files[index], site))
     };
-    let source = |r: &Ranked| {
-        let file = &scan.files[r.index];
+    // A file that only the reserve parsed gives no link today, so it calls with
+    // the files that have no place.
+    let place_of_today = |index: usize| {
+        today
+            .get(&index)
+            .copied()
+            .filter(|_| !scan.files[index].reserved_parse)
+    };
+    // The page files in the order of today, then the others in page order.
+    let mut callers: Vec<usize> = page.iter().map(|r| r.index).collect();
+    callers.sort_by_key(|&index| {
+        let place = place_of_today(index);
+        (place.is_none(), place)
+    });
+    let source = |index: usize| {
+        let file = &scan.files[index];
         (file.prior == FilePrior::Source).then_some(file)
     };
 
     let mut joined = HashSet::new();
     let (mut sites, _) = join_links(
-        page.iter()
-            .take(base)
-            .filter_map(source)
+        callers
+            .iter()
+            .filter(|&&index| in_exact_group(index))
+            .filter_map(|&index| source(index))
             .map(|f| (f.path.as_path(), base_links(counted, f).0)),
-        all_files().map(|f| (f.path.as_path(), base_links(counted, f).1)),
+        scan.files
+            .iter()
+            .map(|f| (f.path.as_path(), base_links(counted, f).1)),
         |index, site| {
             let keep = needs_pointer(index, site);
             if keep {
@@ -1141,14 +1167,36 @@ fn called_definitions<'a>(
             keep
         },
     );
-    let (new_sites, unmatched) = join_links(
-        page.iter()
-            .filter_map(source)
+    let (mut rest, unmatched) = join_links(
+        callers
+            .iter()
+            .filter_map(|&index| source(index))
             .map(|f| (f.path.as_path(), f.links.called.as_slice())),
-        all_files().map(|f| (f.path.as_path(), f.links.defs.as_slice())),
+        scan.files
+            .iter()
+            .map(|f| (f.path.as_path(), f.links.defs.as_slice())),
         |index, site| !joined.contains(&std::ptr::from_ref(site)) && needs_pointer(index, site),
     );
-    sites.extend(new_sites);
+    let callers_of_today: HashSet<&Path> = callers
+        .iter()
+        .filter(|&&index| place_of_today(index).is_some())
+        .map(|&index| scan.files[index].path.as_path())
+        .collect();
+    let reserved: HashSet<&Path> = scan
+        .files
+        .iter()
+        .filter(|f| f.reserved_parse)
+        .map(|f| f.path.as_path())
+        .collect();
+    // Stable: within a group the order of the join stays. A definition that only
+    // the reserve parsed is new, also when a file of today calls it.
+    rest.sort_by_key(|s| {
+        (
+            !callers_of_today.contains(s.caller),
+            reserved.contains(s.path),
+        )
+    });
+    sites.extend(rest);
     let hidden = sites
         .len()
         .saturating_sub(report.layout.limits.max_called_shown);
@@ -1696,7 +1744,7 @@ fn labelled_text<'a>(
 ) -> Vec<String> {
     let scan = report.scan;
     let layout = &report.layout;
-    let (ranked, _) = ranked_files(report);
+    let ranked = ranked_files(report).0.files;
 
     // The definitions.
     let def_files: Vec<&Ranked> = ranked
@@ -1861,9 +1909,9 @@ impl WordHeading {
     }
 }
 
-/// The heading of a page. Under the counted word rule the files of the two
-/// rules are one list, so a page can hold a weaker file also when many files
-/// hold all the words, and its order can differ from "most words first".
+/// The heading of a page. Under the counted word rule the list mixes two orders,
+/// so a page can hold a weaker file also when many files hold all the words, and
+/// its order can differ from "most words first".
 fn word_heading(report: &Report<'_>, page: &[Ranked]) -> (WordHeading, bool) {
     let all = all_words_count(report);
     let few = all < FALLBACK_MIN_FILES;
@@ -1928,8 +1976,8 @@ fn word_pointer(path: &str, definition: &BestDeclaration) -> String {
 
 fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
     let scan = report.scan;
-    let (ranked, base) = ranked_files(report);
-    let list = candidates(report, &ranked);
+    let (ranked, exact_places) = ranked_files(report);
+    let list = candidates(report, &ranked.files);
     let (page, hidden) = Page::of(&report.layout, View::Words).take(list);
     let offset = report.layout.offset.min(list.len());
 
@@ -1969,7 +2017,11 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
                 ));
             }
         }
-        let definitions = file.best_declaration.iter().chain(&file.added_place);
+        let definitions = file
+            .best_declaration
+            .iter()
+            .chain(&file.added_place)
+            .chain(&file.extra_place);
         for definition in definitions.filter(|d| pointer_adds(d, &best)) {
             out.push_line(&word_pointer(&path, definition));
         }
@@ -1989,14 +2041,16 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
     let rest = hidden.saturating_sub(full);
     if rest > 0 {
         let verb = if rest == 1 { "holds" } else { "hold" };
-        let some = if full > 0 { "some of " } else { "" };
+        // Under the counted word rule the full files after the page are
+        // counted apart, so each file of this line holds only some words.
+        let some = if scan.counted_words { "some of " } else { "" };
         out.line(&format!(
             "not listed: {} {verb} {some}the words (--limit N lists more)",
             plural(rest as u64, "more file")
         ));
     }
 
-    let called = called_definitions(report, page, base.saturating_sub(offset));
+    let called = called_definitions(report, page, &ranked.today_places, exact_places);
     if !called.sites.is_empty() {
         out.push_line(&format!(
             "called: {} definitions that the listed files call hold a query word (by name)",
@@ -2157,6 +2211,9 @@ fn file_json<'a>(
         if let Some(place) = &file.added_place {
             map.insert("added_definition".to_owned(), declaration_json(place));
         }
+        if let Some(place) = &file.extra_place {
+            map.insert("extra_definition".to_owned(), declaration_json(place));
+        }
     }
     if view == View::Words
         && let Some(name) = &file.best_name
@@ -2298,8 +2355,8 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
     let scan = report.scan;
     let query = report.query;
     let view = query.view();
-    let (ranked, base) = ranked_files(report);
-    let list = candidates(report, &ranked);
+    let (ranked, exact_places) = ranked_files(report);
+    let list = candidates(report, &ranked.files);
     let (page, _) = Page::of(&report.layout, view).take(list);
     let offset = report.layout.offset.min(list.len());
     let assignments = view == View::Labelled && definition_count(scan) >= 2;
@@ -2368,9 +2425,9 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
     envelope.insert("has_more".to_owned(), json!(has_more));
     envelope.insert(
         "definitions".to_owned(),
-        definitions_json(report, &ranked, answer),
+        definitions_json(report, &ranked.files, answer),
     );
-    let called = called_definitions(report, page, base.saturating_sub(offset));
+    let called = called_definitions(report, page, &ranked.today_places, exact_places);
     envelope.insert(
         "called_definitions".to_owned(),
         Value::Array(called.sites.iter().map(called_definition_json).collect()),

@@ -295,13 +295,15 @@ thread_local! {
     pub(super) static ROLE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The definitions that can be the added place of one file, and the body words
-/// found for them. The line pass supplies the words, so this needs no second
-/// read and no second walk.
+/// The definitions that can be the added place or the extra place of one file,
+/// and the body words found for them. The line pass supplies the words, so this
+/// needs no second read and no second walk.
 pub(super) struct AddedSearch<'s, 'a> {
     scored: &'s WordDefinitions<'a>,
     tree: &'a Tree,
-    rivals: Vec<&'s WordDefinition<'a>>,
+    rivals: Vec<&'s Rival<'a>>,
+    /// Fewer than two places show, so there is room for the added place.
+    added_open: bool,
     /// The byte ranges that can take a body word: sorted and disjoint.
     spans: Vec<Range<usize>>,
     /// The counted words, as bits of `distinct_words`.
@@ -310,7 +312,7 @@ pub(super) struct AddedSearch<'s, 'a> {
     hits: Vec<Vec<usize>>,
 }
 
-impl AddedSearch<'_, '_> {
+impl<'a> AddedSearch<'_, 'a> {
     /// Keep the whole-word hits of one line. A word is a whole name token, as in
     /// a name or a comment. Give the lines in file order.
     pub(super) fn note_line(&mut self, line_start: usize, line: &str) {
@@ -341,8 +343,8 @@ impl AddedSearch<'_, '_> {
 
     /// The counted words of `rival` in its name, comment and body. Each word
     /// that the name and comment lack costs one lookup.
-    fn all_words(&self, rival: &WordDefinition<'_>) -> u16 {
-        let decl = rival.declaration.as_ref();
+    fn all_words(&self, rival: &Rival<'_>) -> u16 {
+        let decl = rival.declaration;
         let mut all = rival.name_mask | rival.comment_mask;
         if !takes_body_words(decl) {
             return all;
@@ -362,15 +364,18 @@ impl AddedSearch<'_, '_> {
         all
     }
 
-    /// The rival with at least two counted words. Most words in name, comment
-    /// and body win, then in name and comment, then in the name, then the
-    /// shorter definition, then the first one.
-    pub(super) fn choose(self) -> Option<BestDeclaration> {
-        let (_, best) = self
+    /// Choose both places. Each takes a definition with at least two counted
+    /// words in name, comment and body. Most words in all three win, then in
+    /// name and comment, then in the name, then the shorter definition, then
+    /// the first one. The added place also needs a counted word in its name.
+    /// The extra place is not around or inside the added place.
+    pub(super) fn choose(self) -> ChosenPlaces {
+        // The words of each rival are found one time, for both places.
+        let found: Vec<_> = self
             .rivals
             .iter()
             .filter_map(|&rival| {
-                let decl = rival.declaration.as_ref();
+                let decl = rival.declaration;
                 let all = self.all_words(rival).count_ones();
                 let order = (
                     Reverse(all),
@@ -381,9 +386,38 @@ impl AddedSearch<'_, '_> {
                 );
                 (all >= 2).then_some((order, rival))
             })
-            .min_by_key(|&(order, _)| order)?;
-        self.scored.code_site(self.tree, best, true)
+            .collect();
+        let added = found
+            .iter()
+            .filter(|(_, rival)| self.added_open && rival.name_mask != 0)
+            .min_by_key(|&&(order, _)| order)
+            .map(|&(_, rival)| rival);
+        let extra = found
+            .iter()
+            .filter(|(_, rival)| {
+                added.is_none_or(|added| {
+                    !nests(&added.declaration.byte_range, &rival.declaration.byte_range)
+                })
+            })
+            .min_by_key(|&&(order, _)| order)
+            .map(|&(_, rival)| rival);
+        let site = |rival: Option<&Rival<'a>>| {
+            rival.and_then(|rival| self.scored.code_site(self.tree, &rival.definition(), true))
+        };
+        ChosenPlaces {
+            added: site(added),
+            extra: site(extra),
+        }
     }
+}
+
+/// The places that one search chooses for a file.
+#[derive(Default)]
+pub(super) struct ChosenPlaces {
+    /// A definition with a counted word in its name. None if two places show.
+    pub(super) added: Option<BestDeclaration>,
+    /// A definition that needs no word in its name.
+    pub(super) extra: Option<BestDeclaration>,
 }
 
 /// A scoped declaration can only mark a call inside its block.
@@ -405,7 +439,7 @@ pub(super) struct CalledName {
     pub(super) line: u32,
 }
 
-/// A declaration whose name holds a query word.
+/// A declaration that the word view can point to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct WordDeclaration {
     pub(super) name: String,
@@ -432,9 +466,10 @@ pub(super) struct BestDeclaration {
 pub(super) struct WordDefinitions<'a> {
     source: Option<WordViewSource<'a>>,
     pub(super) matches: Vec<WordDefinition<'a>>,
-    /// Definitions with a counted word in the name, for the added place. They
-    /// stay apart from `matches`, which also supplies the bodies of `--def`.
-    rivals: Vec<WordDefinition<'a>>,
+    /// Each definition with a name within the cap, for the added place and the
+    /// extra place. They stay apart from `matches`, which also supplies the
+    /// bodies of `--def`.
+    rivals: Vec<Rival<'a>>,
     pub(super) distinct_words: Vec<&'a str>,
     pub(super) long_names: u64,
     pub(super) rank_name_words: usize,
@@ -451,6 +486,26 @@ pub(super) struct WordDefinition<'a> {
     name_mask: u16,
     comment_mask: u16,
     pub(super) doc_limited: bool,
+}
+
+/// A definition that the added place or the extra place can take. It is small,
+/// because a file keeps one for each of its definitions.
+struct Rival<'a> {
+    declaration: &'a Declaration,
+    name_mask: u16,
+    comment_mask: u16,
+    doc_limited: bool,
+}
+
+impl<'a> Rival<'a> {
+    fn definition(&self) -> WordDefinition<'a> {
+        WordDefinition {
+            declaration: Cow::Borrowed(self.declaration),
+            name_mask: self.name_mask,
+            comment_mask: self.comment_mask,
+            doc_limited: self.doc_limited,
+        }
+    }
 }
 
 impl<'a> WordDefinition<'a> {
@@ -526,12 +581,12 @@ impl<'a> WordDefinitions<'a> {
                 comment_mask: comment.mask & counted,
                 doc_limited: comment.limited,
             };
-            if candidate.name_mask != 0 {
-                self.rivals.push(WordDefinition {
-                    declaration: Cow::Borrowed(decl),
-                    ..candidate
-                });
-            }
+            self.rivals.push(Rival {
+                declaration: decl,
+                name_mask: candidate.name_mask,
+                comment_mask: candidate.comment_mask,
+                doc_limited: candidate.doc_limited,
+            });
             if candidate.score().0 >= 2 {
                 self.matches.push(candidate);
             }
@@ -610,9 +665,9 @@ impl<'a> WordDefinitions<'a> {
         }
     }
 
-    /// Start the search for the added place beside the shown winners. `None`
-    /// means that there is no work: two places show, the query has fewer than
-    /// two counted words, or no definition can be added.
+    /// Start the search for the added place and the extra place beside the
+    /// shown winners. `None` means that there is no work: the query has fewer
+    /// than two counted words, or no definition is clear of the shown places.
     pub(super) fn added_search<'s>(
         &'s self,
         best_declaration: Option<&BestDeclaration>,
@@ -626,12 +681,13 @@ impl<'a> WordDefinitions<'a> {
         let mut shown = shown_places(best_declaration, best_name);
         let shown: [Option<&BestDeclaration>; MAX_SHOWN_PLACES] =
             std::array::from_fn(|_| shown.next());
-        if counted.count_ones() < 2 || shown.iter().all(Option::is_some) {
+        if counted.count_ones() < 2 {
             return None;
         }
         let rivals: Vec<_> = self
             .rivals
             .iter()
+            // Neither place is around or inside a shown one.
             .filter(|rival| {
                 let range = &rival.declaration.byte_range;
                 !shown
@@ -646,7 +702,7 @@ impl<'a> WordDefinitions<'a> {
         let mut spans: Vec<Range<usize>> = rivals
             .iter()
             .filter(|rival| {
-                takes_body_words(&rival.declaration)
+                takes_body_words(rival.declaration)
                     && (rival.name_mask | rival.comment_mask) != counted
             })
             .map(|rival| rival.declaration.byte_range.clone())
@@ -663,6 +719,7 @@ impl<'a> WordDefinitions<'a> {
             scored: self,
             tree,
             rivals,
+            added_open: shown.iter().any(Option::is_none),
             spans,
             counted,
             hits: vec![Vec::new(); self.distinct_words.len()],

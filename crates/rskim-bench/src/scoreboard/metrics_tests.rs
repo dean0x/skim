@@ -3241,3 +3241,63 @@ fn a_partial_file_above_the_right_file_lowers_the_concept_rank() {
     assert_eq!(sample.first_right_rank, Some(6));
     assert_eq!(sample.p5, 0.0);
 }
+
+#[test]
+fn a_partial_row_that_outscores_the_row_above_it_fails_score_monotone() {
+    let mut p = word_page(&[("a.rs", true), ("some.rs", false)], false);
+    p.rows[1].score = 2.0;
+    let o = check_score_monotone(&p.rows);
+    assert!(is_fail(&o), "{o:?}");
+    assert!(detail(&o).contains("some.rs"), "{o:?}");
+}
+
+#[test]
+fn a_partial_row_out_of_place_fails_the_prefix_check() {
+    let full = word_page(&[("a.rs", true), ("some.rs", false)], false);
+    let limited = [(2, word_page(&[("a.rs", true), ("other.rs", false)], false))];
+    let o = check_prefix(&full.rows, &limited);
+    assert!(is_fail(&o), "{o:?}");
+    assert!(detail(&o).contains("got other.rs, want some.rs"), "{o:?}");
+}
+
+#[test]
+fn a_partial_row_shown_twice_fails_unique_paths() {
+    let full = word_page(
+        &[("a.rs", true), ("some.rs", false), ("some.rs", false)],
+        false,
+    );
+    let o = check_unique_paths(&full.rows, &[], &[]);
+    assert!(is_fail(&o), "{o:?}");
+    assert_eq!(
+        detail(&o),
+        "full list: 1 file(s) shown more than once: some.rs"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_partial_row_can_be_the_right_file_and_gives_the_concept_rank() {
+    let repo = ranked_concept_repo();
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let golden = golden_with(&format!("{RANKED_CONCEPT}first = [\"lib.rs\"]\n"));
+    let answer = |stdout: &str| TextOutput {
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: Vec::new(),
+    };
+    let observation = EntryObservation {
+        id: "skim-C01".to_owned(),
+        full: word_page(&[("p1.rs", true), ("lib.rs", false)], false),
+        text: Some(answer("lib.rs\n")),
+        symbol: Some(answer(PINNED_CONCEPT_SOURCE)),
+        ..EntryObservation::default()
+    };
+    let report = evaluate(&text, &plan(&golden).unwrap(), &[observation]).unwrap();
+    let top5 = report
+        .outcomes
+        .iter()
+        .find(|(_, check, _)| *check == CheckId::ConceptFirstRightTop5)
+        .map(|(_, _, outcome)| outcome)
+        .unwrap();
+    assert!(top5.is_pass(), "{top5:?}");
+    assert_eq!(report.samples.concepts[0].first_right_rank, Some(2));
+}
