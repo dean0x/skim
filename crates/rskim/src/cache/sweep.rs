@@ -17,8 +17,9 @@ use std::time::{Duration, SystemTime};
 
 /// An entry goes when its last write is older than this.
 const MAX_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
-/// The entries use at most this many bytes of disk after a sweep.
-const MAX_DISK_BYTES: u64 = 200 * 1024 * 1024;
+/// The entries use at most this many bytes of disk (500 MB) after a sweep. It
+/// is a guard for an extreme day: the age limit is the normal bound.
+const MAX_DISK_BYTES: u64 = 500_000_000;
 /// The most directory entries that one sweep reads.
 const MAX_EXAMINED: usize = 200_000;
 /// The most files that one sweep removes.
@@ -27,8 +28,8 @@ const MAX_DELETED: usize = 100_000;
 const MIN_ENTRY_BYTES: u64 = 4096;
 
 // Each entry counts as MIN_ENTRY_BYTES or more, so at most
-// MAX_DISK_BYTES / MIN_ENTRY_BYTES (51,200) examined entries can stay. A full
-// window of entries holds more, so its sweep removes some and makes progress.
+// MAX_DISK_BYTES / MIN_ENTRY_BYTES (122,070) examined entries can stay. So a
+// sweep of a full window of entries removes 77,930 or more and makes progress.
 const _: () = assert!(MAX_DISK_BYTES / MIN_ENTRY_BYTES < MAX_EXAMINED as u64);
 const _: () = assert!(MAX_DELETED > 0);
 
