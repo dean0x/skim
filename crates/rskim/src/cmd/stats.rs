@@ -239,6 +239,10 @@ fn print_help() {
     );
     println!("  For another caller, there is no limit.");
     println!("  Skim does not see a pipe or a redirect after it.");
+    println!(
+        "  The SAVED columns and the JSON keys summary, session_stats, cost_estimate and by_*"
+    );
+    println!("  compare with the full text.");
     println!();
     println!("FLAGS:");
     println!("  --since <DURATION>    Filter to recent data (e.g., 7d, 24h, 4w)");
@@ -1028,6 +1032,14 @@ fn age_suffix(at: i64) -> String {
     }
 }
 
+/// The header of a table with a SAVED column.
+fn write_saved_header(w: &mut dyn Write, title: &str) -> std::io::Result<()> {
+    writeln!(w, "{}", section_header(title))?;
+    writeln!(w)?;
+    writeln!(w, "  Compared with the full text:")?;
+    writeln!(w)
+}
+
 fn render_by_category(
     w: &mut dyn Write,
     by_command: &[crate::analytics::CommandStats],
@@ -1035,8 +1047,7 @@ fn render_by_category(
     if by_command.is_empty() {
         return Ok(());
     }
-    writeln!(w, "{}", section_header("By Category"))?;
-    writeln!(w)?;
+    write_saved_header(w, "By Category")?;
     writeln!(
         w,
         "  {:<COL_NAME$}  {:>COL_COUNT$}  {:>COL_SAVED$}  {:<9}  {:>COL_DUR$}",
@@ -1065,8 +1076,7 @@ fn render_by_language(
     if by_language.is_empty() {
         return Ok(());
     }
-    writeln!(w, "{}", section_header("By Language"))?;
-    writeln!(w)?;
+    write_saved_header(w, "By Language")?;
     writeln!(
         w,
         "  {:<COL_NAME$}  {:>COL_COUNT$}  {:>COL_SAVED$}  {:<9}",
@@ -1094,8 +1104,7 @@ fn render_by_mode(
     if by_mode.is_empty() {
         return Ok(());
     }
-    writeln!(w, "{}", section_header("By Mode"))?;
-    writeln!(w)?;
+    write_saved_header(w, "By Mode")?;
     writeln!(
         w,
         "  {:<COL_NAME$}  {:>COL_COUNT$}  {:>COL_SAVED$}  {:<9}",
@@ -1140,8 +1149,7 @@ fn render_by_original_cmd(
     if by_original_cmd.is_empty() {
         return Ok(());
     }
-    writeln!(w, "{}", section_header("By Command"))?;
-    writeln!(w)?;
+    write_saved_header(w, "By Command")?;
     writeln!(
         w,
         "  {:<DISPLAY_CMD_LEN$}  {:>COL_COUNT$}  {:>COL_SAVED$}  {:<9}  {:>COL_DUR$}",
@@ -1310,7 +1318,7 @@ mod tests {
                 let text = String::from_utf8(output.unwrap()).unwrap();
                 let line = match view {
                     View::Ledger => {
-                        "  Commands: 20 not sent (20 less, 0 more); rows: 1 \
+                        "  Commands: 20 not sent (20 left out, 0 added); rows: 1 \
                          (0 expansions; 0 of 1 eligible passthrough, 0.0%)"
                     }
                     View::Dashboard => "  Commands                   1                20",

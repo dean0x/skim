@@ -314,7 +314,9 @@ fn stats_dashboard_merges_before_ranking_commands() {
     let rows = dashboard_section(&stdout, "By Command");
     let rows: Vec<_> = rows
         .iter()
-        .filter(|line| !line.is_empty() && !line.contains("AVG TIME"))
+        .filter(|line| {
+            !line.is_empty() && !line.contains("AVG TIME") && !line.contains("full text")
+        })
         .collect();
     assert_eq!(rows.len(), 15, "{rows:?}");
     assert_eq!(
@@ -347,7 +349,9 @@ fn stats_dashboard_does_not_print_unsafe_command_text() {
         let rows = dashboard_section(&stdout, "By Command");
         let rows: Vec<_> = rows
             .iter()
-            .filter(|line| !line.is_empty() && !line.contains("AVG TIME"))
+            .filter(|line| {
+                !line.is_empty() && !line.contains("AVG TIME") && !line.contains("full text")
+            })
             .collect();
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(
@@ -383,7 +387,8 @@ fn stats_use_the_correct_token_baseline_for_each_view() {
     assert!(
         ledger
             .lines()
-            .any(|line| line.starts_with("  File reads: -3 not sent (0 less, 3 more); rows: 1 ")),
+            .any(|line| line
+                .starts_with("  File reads: -3 not sent (0 left out, 3 added); rows: 1 ")),
         "{ledger}"
     );
 }
@@ -479,9 +484,9 @@ fn stats_ledger_and_json_show_net_and_keep_labels_short() {
     assert_eq!(text.lines().next(), Some("skim Token Ledger (all time)"));
     assert!(dashboard_headings(&text).is_empty(), "{text}");
     for line in [
-        "  Commands: -5 not sent (0 less, 5 more); rows: 2 ",
+        "  Commands: -5 not sent (0 left out, 5 added); rows: 2 ",
         "  Views after a run: no rows\n",
-        "  File reads: 17 not sent (20 less, 3 more); rows: 2 ",
+        "  File reads: 17 not sent (20 left out, 3 added); rows: 2 ",
     ] {
         assert!(text.contains(line), "{text}");
     }
@@ -733,10 +738,10 @@ fn stats_reads_an_old_database_without_basis_columns() {
         if flags == ["--ledger"] {
             result
                 .stdout(predicate::str::contains(
-                    "  Commands: -5 not sent (0 less, 5 more); rows: 2 ",
+                    "  Commands: -5 not sent (0 left out, 5 added); rows: 2 ",
                 ))
                 .stdout(predicate::str::contains(
-                    "  File reads: 20 not sent (20 less, 0 more); rows: 1 ",
+                    "  File reads: 20 not sent (20 left out, 0 added); rows: 1 ",
                 ))
                 .stdout(predicate::str::contains(
                     "Unknown basis: 2 full rows excluded",
@@ -972,7 +977,7 @@ fn stats_leaves_a_closed_wal_database_unchanged() {
         let stdout = stats_stdout(&home, flags);
         if flags == ["--ledger"] {
             assert!(
-                stdout.contains("\n  File reads: 17 not sent (20 less, 3 more); rows: 2 "),
+                stdout.contains("\n  File reads: 17 not sent (20 left out, 3 added); rows: 2 "),
                 "{stdout}"
             );
         }
@@ -1200,7 +1205,7 @@ fn stats_preserves_recent_and_old_expansion_rows() {
         if flags == ["--ledger"] {
             assert!(
                 stdout.contains(
-                    "  File reads: -15 not sent (0 less, 15 more); rows: 2 (2 expansions"
+                    "  File reads: -15 not sent (0 left out, 15 added); rows: 2 (2 expansions"
                 ),
                 "{stdout}"
             );

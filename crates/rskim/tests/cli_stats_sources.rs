@@ -166,6 +166,10 @@ fn the_dashboard_shows_each_source_with_two_numbers() {
         1,
         "{text}"
     );
+    assert!(
+        text.contains("  For another caller, there is no limit.\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -303,6 +307,31 @@ fn the_cost_section_has_one_amount_for_each_source() {
     let amounts: Vec<_> = standard.split_ascii_whitespace().rev().take(3).collect();
     // No measured run of a source is not an amount of zero.
     assert_eq!(amounts, ["-", "$6.00", "$3.00"], "{cost}");
+}
+
+#[test]
+fn an_amount_that_rounds_to_zero_has_no_sign() {
+    let text = Case::new(&[row("build", "b", (100, 130))]).stats(&[]);
+    let cost = text.split_once("── Cost Estimates").unwrap().1;
+    assert!(cost.contains(" $0.00"), "{cost}");
+    assert!(!cost.contains("-$0.00"), "{cost}");
+}
+
+#[test]
+fn each_table_with_a_saved_column_names_the_text_of_its_comparison() {
+    let text = Case::new(&three_sources()).stats(&[]);
+    let lines: Vec<_> = text.lines().collect();
+    let tables: Vec<_> = (0..lines.len())
+        .filter(|&n| lines[n].contains(" SAVED "))
+        .collect();
+    assert!(tables.len() >= 2, "{text}");
+    for n in tables {
+        assert_eq!(
+            lines[n - 2..n],
+            ["  Compared with the full text:", ""],
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -450,6 +479,12 @@ fn stats_reads_a_database_without_the_new_facts() {
         assert_eq!(json["sources"]["commands"]["runs"], 0, "{state}");
         assert_eq!(json["sources"].get("counted_from"), None, "{state}");
         case.stats(&["--verbose"]);
+        let recent = case.stats(&["--since=7d"]);
+        assert_eq!(
+            other_rows(&recent, FILE_READS).unwrap(),
+            ["1", "300,600"],
+            "{state}: {recent}"
+        );
     }
 }
 

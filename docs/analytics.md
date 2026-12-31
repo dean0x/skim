@@ -1,6 +1,6 @@
 # Analytics
 
-Skim records token counts in a local SQLite database. By default, `skim stats` shows the token analytics dashboard with a summary of three sources, breakdowns by category, language, mode and command, and cost estimates. By Command merges rows with the same label and shows the top 15 by the `SAVED` column. If more than 10,000 labels match, use `--ledger` or `--format json` instead.
+Skim records token counts in a local SQLite database. By default, `skim stats` shows the token analytics dashboard with a summary of three sources, breakdowns by category, language, mode and command, and cost estimates. The `SAVED` column of these tables compares with the full text. By Command merges rows with the same label and shows the top 15 by the `SAVED` column. If more than 10,000 labels match, use `--ledger` or `--format json` instead.
 
 | Command | Result |
 |---|---|
@@ -38,6 +38,7 @@ Know these limits of the numbers:
 - The tokens of a preview are an estimate from the average of the whole text.
 - Skim does not see a pipe or a redirect after it. `skim git log | head` counts all the text that skim wrote.
 - The headers and the notice of a folder read are not in the count.
+- Skim can read a pipe only one time. A `--show-stats` read of a named pipe or of `<(command)` has only the comparison with the full text. Without `--show-stats`, it has no row.
 - If the output limit or `--tokens` leaves a file out of a folder or glob read, that file has no row. The full text of that run counts only the printed files, so the "not sent" number is lower than for the whole folder.
 - Skim can recognize Claude Code 2.1.172 or later. For a run of an older version, it uses no limit.
 
@@ -47,7 +48,7 @@ With `--since`, a run counts whole if one of its rows is in the period.
 
 The cost section gives one amount for each source, from the text that the agent would get. A negative amount means that skim sent more.
 
-The JSON output has the same numbers in `sources`, with the keys `commands`, `after_run` and `file_reads`. `sources.counted_from` gives the start of the count. It is absent if the database has no start mark. The older keys of the JSON keep their meaning: `summary`, `session_stats`, `cost_estimate` and `ledger.headline` add all sources.
+The JSON output has the same numbers in `sources`, with the keys `commands`, `after_run` and `file_reads`. `sources.counted_from` gives the start of the count. It is absent if the database has no start mark. The older keys of the JSON keep their meaning: `summary`, `session_stats`, `cost_estimate` and `ledger.headline` add all sources. The first three, and the keys `by_command`, `by_language` and `by_mode` next to them, compare with the full text. `ledger.headline` compares as the ledger does.
 
 ## The ledger
 
@@ -61,7 +62,7 @@ Only `skim stats --clear` writes to the database; other views open it read-only,
 
 Stats does not count `skim search`, `skim graph`, `--symbol` reads, or a run with `SKIM_PASSTHROUGH=1`.
 
-The after-run hook adds a row only to a database that exists. It waits at most 50 ms for the database, and it stores no command text and no output text.
+The after-run hook adds a row only to a database that exists. It waits at most 50 ms for the database. As other rows, the row holds the folder path, the session id and the time. It holds no command text and no output text.
 
 For `git log`, stats counts the default text of git for the listed commits. For a log of more than 1 MiB, the count is too low. With `format.pretty` or `log.abbrevCommit` in the git config, stats counts only the short view and shows a difference of 0.
 
@@ -81,4 +82,4 @@ Use `--disable-analytics` to record nothing for one run.
 | `SKIM_ANALYTICS_DB` | Override analytics database path |
 | `SKIM_DEPTH` | Set by skim. Do not set it yourself. It counts the skim processes in one chain of starts. When the count is more than 32, skim prints one error line and exits with status 126 |
 
-Skim records analytics in the background. The recorder checks for rows older than 90 days and deletes them at most once per day.
+Skim records analytics in the background. The recorder checks for rows older than 90 days and deletes them at most once per day. The after-run hook deletes no rows; the next normal skim command does.

@@ -54,6 +54,7 @@ pub(super) fn write_table(w: &mut dyn Write, report: &SourceReport) -> io::Resul
         w,
         "  This is the limit of a shell command in Claude Code; its Read tool has another limit."
     )?;
+    writeln!(w, "  For another caller, there is no limit.")?;
     if let Some(start) = &report.counted_from {
         write!(w, "  Both numbers are true from {} (UTC) on", start.date)?;
         match &start.skim_version {
@@ -138,8 +139,13 @@ pub(super) fn write_cost(
 
 fn signed_cost(tier: PricingModel, tokens: i128) -> String {
     let size = u64::try_from(tokens.unsigned_abs()).unwrap_or(u64::MAX);
-    let sign = if tokens < 0 { "-" } else { "" };
-    format!("{sign}${:.2}", tier.estimate_savings(size))
+    let amount = format!("${:.2}", tier.estimate_savings(size));
+    let sign = if tokens < 0 && amount != "$0.00" {
+        "-"
+    } else {
+        ""
+    };
+    format!("{sign}{amount}")
 }
 
 /// One line for each source, in place of a net over all of them.
@@ -149,7 +155,7 @@ pub(super) fn write_ledger_nets(
 ) -> io::Result<()> {
     writeln!(
         w,
-        "Tokens that skim did not send, compared with the text of the request:"
+        "Tokens not sent, compared with the full text or with the lines that a read asked for:"
     )?;
     for (source, totals) in by_source.each() {
         if totals.rows == 0 {
@@ -181,7 +187,7 @@ pub(super) fn write_ledger_nets(
 /// The net of rows that all have one source.
 pub(super) fn net_text(totals: &LedgerTotals) -> String {
     format!(
-        "{} not sent ({} less, {} more)",
+        "{} not sent ({} left out, {} added)",
         signed_tokens(totals.net_tokens()),
         count(totals.tokens_saved),
         count(totals.tokens_lost)
