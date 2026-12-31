@@ -3,9 +3,11 @@
 //! The command already ran. [`run_post_hook`] reads the captured `tool_response`
 //! and, in auto permission mode, replaces `stdout` with a compressed view and
 //! adds one skim marker line to `stderr`. It only transforms the text it was
-//! given: it starts no process, opens no file, writes no analytics row, and
-//! never returns a permission decision. Every path exits 0 with empty stderr;
-//! a decline sends nothing, so the model gets the raw output.
+//! given: it starts no process, opens no file, and never returns a permission
+//! decision. The one exception is the analytics row of a view that it served:
+//! after the answer, it opens the analytics database if that exists. Every path
+//! exits 0 with empty stderr; a decline sends nothing, so the model gets the raw
+//! output.
 //!
 //! This module also owns the allow-list of commands whose output it may
 //! compress. A command is on it when the rewrite engine matched one of the rule
@@ -22,7 +24,7 @@
 
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
@@ -32,6 +34,7 @@ use super::hook::{
     AUTO_PERMISSION_MODE, command_gates, guarded, install_hook_panic_logger, write_hook_response,
 };
 use super::types::RewriteResult;
+use crate::analytics::{AfterRunView, record_after_run};
 use crate::cmd::execution::{ExitSource, raw_unless_view_is_proven};
 use crate::cmd::hooks::claude::{PostToolUseInput, format_post_response};
 use crate::cmd::lint::{
@@ -147,17 +150,39 @@ fn cat_post_tool(tokens: &[String]) -> Option<PostTool> {
 
 /// Run the `PostToolUse` hook for `input`, which the router read from stdin.
 /// A decline, a bad input, a closed stdout and a panic all end the same way:
-/// nothing on stdout, nothing on stderr, exit 0.
-pub(super) fn run_post_hook(input: &Value, agent: AgentKind) -> ExitCode {
+/// nothing on stdout, nothing on stderr, exit 0. A view that went out gets one
+/// analytics row, and no failure of that write shows.
+pub(super) fn run_post_hook(input: &Value, agent: AgentKind, analytics_enabled: bool) -> ExitCode {
     install_hook_panic_logger("post");
-    if let Some(response) = guarded(|| post_response(input, agent)).flatten() {
-        let _ = write_hook_response(&response);
+    let start = Instant::now();
+    if let Some(answer) = guarded(|| post_answer(input, agent)).flatten()
+        && write_hook_response(&answer.response).is_ok()
+        && analytics_enabled
+    {
+        let duration = start.elapsed();
+        let _ = guarded(|| {
+            record_after_run(&AfterRunView {
+                raw: answer.raw,
+                served: &answer.view.served,
+                marker: &answer.view.marker,
+                session_id: answer.session_id,
+                duration,
+            });
+        });
     }
     ExitCode::SUCCESS
 }
 
-/// The response for a `PostToolUse` input, or `None` for no output.
-fn post_response(input: &Value, agent: AgentKind) -> Option<Value> {
+/// The response of the hook, and what its analytics row needs.
+struct PostAnswer<'a> {
+    response: Value,
+    raw: &'a str,
+    view: ServedView,
+    session_id: Option<&'a str>,
+}
+
+/// The answer for a `PostToolUse` input, or `None` for no output.
+fn post_answer(input: &Value, agent: AgentKind) -> Option<PostAnswer<'_>> {
     if agent != AgentKind::ClaudeCode {
         return None;
     }
@@ -167,7 +192,12 @@ fn post_response(input: &Value, agent: AgentKind) -> Option<Value> {
     }
     let (stdout, stderr) = captured_stdout(call.tool_response)?;
     let view = served_view(call.command, stdout, stderr).ok()?;
-    format_post_response(call.tool_response, &view.served, &view.marker)
+    Some(PostAnswer {
+        response: format_post_response(call.tool_response, &view.served, &view.marker)?,
+        raw: stdout,
+        view,
+        session_id: call.session_id,
+    })
 }
 
 /// A replacement for stdout and the notice to append to stderr.
@@ -649,7 +679,7 @@ mod tests {
     }
 
     fn respond(input: &Value) -> Option<Value> {
-        post_response(input, AgentKind::ClaudeCode)
+        post_answer(input, AgentKind::ClaudeCode).map(|answer| answer.response)
     }
 
     fn updated(response: &Value) -> &Value {
@@ -1042,7 +1072,7 @@ mod tests {
             );
         }
         for agent in [AgentKind::CodexCli, AgentKind::GeminiCli, AgentKind::Cursor] {
-            assert!(post_response(&baseline(), agent).is_none(), "{agent:?}");
+            assert!(post_answer(&baseline(), agent).is_none(), "{agent:?}");
         }
     }
 

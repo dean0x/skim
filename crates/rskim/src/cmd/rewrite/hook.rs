@@ -632,11 +632,11 @@ fn log_provenance_findings(agent_kind: AgentKind) {
 ///
 /// Only a Claude Code Bash call gets a before-run answer. Other calls can
 /// still update the session and wrapper information.
-pub(super) fn run_hook_mode(agent_kind: AgentKind) -> ExitCode {
-    run_before_hook(|| run_hook_mode_inner(agent_kind))
+pub(super) fn run_hook_mode(agent_kind: AgentKind, analytics_enabled: bool) -> ExitCode {
+    run_before_hook(|| run_hook_mode_inner(agent_kind, analytics_enabled))
 }
 
-fn run_hook_mode_inner(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
+fn run_hook_mode_inner(agent_kind: AgentKind, analytics_enabled: bool) -> anyhow::Result<ExitCode> {
     use crate::cmd::hooks::{HookSupport, protocol_for_agent};
 
     // SKIM_PASSTHROUGH=1 disables all hook rewriting — the agent sees no hook response,
@@ -671,8 +671,8 @@ fn run_hook_mode_inner(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
     // Read stdin (bounded), then route on the event. A PostToolUse call ends in
     // `run_post_hook` before any write below and before the provenance log: it
     // must leave the sidecar, the force-raw marker, hook.log and the audit log
-    // unchanged. Every other call logs provenance findings, on a read or parse
-    // failure too.
+    // unchanged. Its one write is an analytics row. Every other call logs
+    // provenance findings, on a read or parse failure too.
     let mut stdin_buf = Vec::new();
     let bytes_read = std::io::stdin()
         .lock()
@@ -683,7 +683,7 @@ fn run_hook_mode_inner(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
         Err(_) => HookRoute::Skip { audit: false }, // passthrough on read failure
     };
     let json = match route {
-        HookRoute::Post(json) => return Ok(run_post_hook(&json, agent_kind)),
+        HookRoute::Post(json) => return Ok(run_post_hook(&json, agent_kind, analytics_enabled)),
         HookRoute::Skip { audit } => {
             log_provenance_findings(agent_kind);
             if audit {

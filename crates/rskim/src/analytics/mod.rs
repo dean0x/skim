@@ -32,6 +32,7 @@
 //!   not survive a foreign table REBUILD, in either direction, and both
 //!   directions fail silently.
 
+mod after_run;
 // Remove this `expect` when `skim stats` calls the module.
 #[cfg_attr(not(test), expect(dead_code, reason = "no reader yet"))]
 mod agent_text;
@@ -40,6 +41,7 @@ mod run_origin;
 mod schema;
 mod unsaved;
 
+pub(crate) use after_run::{AfterRunView, record_after_run};
 pub(crate) use command_rows::{
     CommandLabelRow, CommandRowFold, RawCommandGroup, TooManyCommandLabels,
 };
@@ -118,6 +120,7 @@ command_types! {
     Log => "log",
     Heatmap => "heatmap",
     Db => "db",
+    AfterRun => "after-run",
 }
 
 impl CommandType {
@@ -134,7 +137,9 @@ impl CommandType {
             Self::Db => cmd::DB_TOOLS,
             Self::FileOps => cmd::FILE_TOOLS,
             Self::Lint => cmd::lint::KNOWN_LINTERS,
-            Self::File | Self::Build | Self::Git | Self::Log | Self::Heatmap => &[],
+            Self::File | Self::Build | Self::Git | Self::Log | Self::Heatmap | Self::AfterRun => {
+                &[]
+            }
         }
     }
 }
@@ -1200,6 +1205,10 @@ impl AnalyticsDb {
     const DELIVERED_ROW: &str =
         "notice_tokens IS NOT NULL AND raw_tokens IS NOT NULL AND compressed_tokens IS NOT NULL";
 
+    /// The statement of [`Self::record`].
+    const INSERT_ROW: &str = "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served, raw_basis, window_raw_tokens, run_id, caller, raw_chars, view_chars)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)";
+
     /// Record a token savings measurement.
     ///
     /// The `original_cmd` field is truncated to [`Self::MAX_CMD_LEN`] characters
@@ -1233,8 +1242,7 @@ impl AnalyticsDb {
         };
         let (raw_basis, window_raw_tokens) = r.basis.columns();
         self.conn.execute(
-            "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served, raw_basis, window_raw_tokens, run_id, caller, raw_chars, view_chars)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            Self::INSERT_ROW,
             rusqlite::params![
                 r.timestamp,
                 r.command_type.as_str(),

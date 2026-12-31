@@ -81,7 +81,7 @@ They share the output handlers, but not the code before them. A test of one does
 
 1. **Rewrite engine** (the hook before a command, and `skim rewrite`): changes the command text before it runs. In hook mode, only a Claude Code Bash call gets a changed command. It never sees the output. In hook mode, never write to stderr. Use `hook.log`.
 2. **PATH wrappers** (`skim init --wrappers`): skim runs as the tool, by `argv[0]`. No text changes. It compresses only when stdout is a terminal or a pipe.
-3. **After-run hook** (Claude Code, auto mode only): changes the captured output of a command that ran. It starts no process and opens no file.
+3. **After-run hook** (Claude Code, auto mode only): changes the captured output of a command that ran. It starts no process. It opens no file, except an analytics database that exists, for one row after its answer.
 
 ## Tests
 
