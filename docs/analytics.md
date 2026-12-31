@@ -38,6 +38,7 @@ Know these limits of the numbers:
 - The tokens of a preview are an estimate from the average of the whole text.
 - Skim does not see a pipe or a redirect after it. `skim git log | head` counts all the text that skim wrote.
 - The headers and the notice of a folder read are not in the count.
+- If the output limit or `--tokens` leaves a file out of a folder or glob read, that file has no row. The full text of that run counts only the printed files, so the "not sent" number is lower than for the whole folder.
 - Skim can recognize Claude Code 2.1.172 or later. For a run of an older version, it uses no limit.
 
 The summary names the date and the skim version from which both numbers are true. Rows without the second number have their own lines, with only the comparison with the full text. These are older rows, and rows for which skim did not measure the text or the caller.

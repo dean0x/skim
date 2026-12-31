@@ -914,8 +914,8 @@ fn render_delivered(
     // never against a denominator containing rows the effect cannot reach).
     writeln!(
         w,
-        "  File reads with their notices: {} tokens not sent over {} disclosure-measured file reads, {} \
-         (not comparable above)",
+        "  File reads with their notices: {} tokens not sent compared with the full text, over {} \
+         disclosure-measured file reads, {} (not comparable above)",
         signed_tokens(delivered.tokens.into()),
         tokens::format_number(delivered.rows as usize),
         window,
@@ -2219,6 +2219,10 @@ mod tests {
         assert!(
             out.contains("File reads with their notices"),
             "delivered series missing"
+        );
+        assert!(
+            out.contains("tokens not sent compared with the full text"),
+            "delivered total must say what it compares with; got:\n{out}"
         );
         assert!(
             out.contains("2026-03-24..2026-03-25"),
