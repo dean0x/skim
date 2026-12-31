@@ -58,12 +58,15 @@ fn default_db_path() -> Option<PathBuf> {
 
     #[cfg(not(target_os = "windows"))]
     {
-        dirs::home_dir().map(|h| {
-            AgentKind::Cursor
-                .config_dir(&h)
-                .join("User/globalStorage/state.vscdb")
-        })
+        dirs::home_dir().map(|home| db_path_in(&home))
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn db_path_in(home: &std::path::Path) -> PathBuf {
+    AgentKind::Cursor
+        .config_dir(home)
+        .join("User/globalStorage/state.vscdb")
 }
 
 impl SessionProvider for CursorProvider {
@@ -835,24 +838,19 @@ mod tests {
         assert_eq!(invocations.len(), 2);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn test_platform_path_detection() {
-        // Verify default_db_path returns a path (platform-specific)
-        let path = default_db_path();
-        // On CI or containers without a home dir this may be None, which is fine
-        if let Some(p) = path {
-            let path_str = p.to_string_lossy();
-            #[cfg(target_os = "macos")]
-            assert!(
-                path_str.contains("Library/Application Support/Cursor"),
-                "macOS path should contain Cursor app support dir, got: {path_str}"
-            );
-            #[cfg(target_os = "linux")]
-            assert!(
-                path_str.contains(".config/Cursor"),
-                "Linux path should contain .config/Cursor, got: {path_str}"
-            );
-        }
+        const DB: &str = "User/globalStorage/state.vscdb";
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            db_path_in(home.path()),
+            home.path().join(".config/Cursor").join(DB)
+        );
+
+        let app_support = home.path().join("Library/Application Support/Cursor");
+        std::fs::create_dir_all(&app_support).unwrap();
+        assert_eq!(db_path_in(home.path()), app_support.join(DB));
     }
 
     #[test]
