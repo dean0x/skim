@@ -32,6 +32,9 @@
 //!   not survive a foreign table REBUILD, in either direction, and both
 //!   directions fail silently.
 
+// Remove this `expect` when `skim stats` calls the module.
+#[cfg_attr(not(test), expect(dead_code, reason = "no reader yet"))]
+mod agent_text;
 mod command_rows;
 mod run_origin;
 mod schema;
