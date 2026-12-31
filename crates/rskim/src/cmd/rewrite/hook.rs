@@ -410,10 +410,11 @@ pub(super) const AUTO_PERMISSION_MODE: &str = "auto";
 
 /// Whether the hook input says the agent runs in auto permission mode.
 ///
-/// In auto mode, a hook that changes a tool call voids the auto-mode review of
-/// the other calls in the same response, and each void costs the user one more
-/// model turn. So skim does not rewrite in auto mode, except where the rewrite
-/// must run (see [`withholds_rewrite`]). Only the string `"auto"` in the
+/// A changed call can make Claude Code refuse other calls of the same reply.
+/// Claude Code 2.1.353 corrected this in part: an earlier call of the reply that
+/// failed can still cause a refusal. One refused call costs more than the rewrite
+/// saves. So skim does not rewrite in auto mode, except where the rewrite must run
+/// (see [`withholds_rewrite`]). Only the string `"auto"` in the
 /// top-level `permission_mode` field counts: any other value, a missing field
 /// and a non-string field all keep the normal rewrite behaviour.
 fn is_auto_permission_mode(input: &serde_json::Value) -> bool {
