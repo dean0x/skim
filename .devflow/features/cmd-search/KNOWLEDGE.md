@@ -527,7 +527,7 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   next start of a word part, because a hit before it is refused too. So a word of one repeated letter costs about one
   search of the line.
   The refused hits cover the line at most `REFUSED_HIT_READS` (4) times, then the line counts as a hit inside a word.
-  Only a long word that holds the start of a word part and overlaps itself gets there.
+  Only a word that overlaps itself gets there, on a line where the refused hits hold the start of a word part.
 - `new_order_kind` is `file_prior`, but a file below a `VENDORED_FOLDERS` folder, `.min.js`, `.min.css`, `.po` and `.pot`
   count as generated (case exact). Only the new order uses it: today's list and the labelled view keep their answers.
 - **Mixed list** (`merge_word_lists`): place `i` of today, then place `i` of the new order, for `i` up to

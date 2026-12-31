@@ -4149,7 +4149,8 @@ fn the_second_list_adds_a_file_only_with_two_of_the_words() {
         repo.write(name, "// fetch data lock\n");
     }
     repo.write("one.rs", "// lock\n".repeat(50));
-    repo.write("two.rs", "// data lock\n");
+    // A hit inside a longer word counts for the two words.
+    repo.write("two.rs", "// data xlock\n");
     repo.track_all();
     let paths = |query: &str| {
         let value = json_of(&repo.search(&[query, "--json"]));

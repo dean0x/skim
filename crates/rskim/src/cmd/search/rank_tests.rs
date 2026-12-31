@@ -850,11 +850,12 @@ fn the_mixed_list_holds_each_file_of_today_once_and_at_most_ten_more() {
 #[test]
 fn a_file_keeps_its_place_of_today_unless_only_the_new_order_brings_it_forward() {
     let today: Vec<usize> = (10..22).collect();
-    // 12 is in the first ten of today, 21 stands twelfth, 40 is not in it.
-    let mixed = merge_word_lists(&today_list(&today), &[21, 12, 40], |_| true);
+    // 12 is in the first ten of today, 20 stands eleventh, 40 is not in it.
+    let mixed = merge_word_lists(&today_list(&today), &[20, 12, 40], |_| true);
     assert_eq!(mixed.today_places.get(&12), Some(&2));
-    assert_eq!(mixed.today_places.get(&20), Some(&10));
-    assert_eq!(mixed.today_places.get(&21), None);
+    assert_eq!(mixed.today_places.get(&19), Some(&9));
+    assert_eq!(mixed.today_places.get(&20), None);
+    assert_eq!(mixed.today_places.get(&21), Some(&11));
     assert_eq!(mixed.today_places.get(&40), None);
     assert_eq!(mixed.today_places.len(), 11);
 }
@@ -862,15 +863,15 @@ fn a_file_keeps_its_place_of_today_unless_only_the_new_order_brings_it_forward()
 #[test]
 fn a_refused_file_leaves_its_turn_empty_and_keeps_its_place_of_today() {
     let today: Vec<usize> = (0..12).collect();
-    // 11 stands twelfth today, and 40 is not in the list of today.
-    let new_order = [40, 9, 11, 41];
+    // 10 stands eleventh today, and 40 is not in the list of today.
+    let new_order = [40, 9, 10, 41];
     let mixed = merge_word_lists(&today_list(&today), &new_order, |i| i == 41);
     // 41 stays in the fourth turn: it does not move up to the first one.
     assert_eq!(
         order(&mixed.files),
         [0, 1, 9, 2, 3, 41, 4, 5, 6, 7, 8, 10, 11]
     );
-    assert_eq!(mixed.today_places.get(&11), Some(&11));
+    assert_eq!(mixed.today_places.get(&10), Some(&10));
     assert_eq!(mixed.today_places.get(&41), None);
     // A file in the first ten of today needs no second word.
     assert_eq!(mixed.today_places.get(&9), Some(&9));

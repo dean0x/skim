@@ -188,9 +188,9 @@ impl Matcher {
     ///
     /// Each step can read the whole word again, so the refused hits may hold
     /// at most [`REFUSED_HIT_READS`] times the bytes of the line. After that,
-    /// the line counts as [`WordHit::Inside`]. The limit needs a word that
-    /// holds the start of a word part and overlaps itself more often than that,
-    /// along most of the line.
+    /// the line counts as [`WordHit::Inside`]. The limit needs refused hits
+    /// that hold the start of a word part, and a word that overlaps itself more
+    /// often than that, along most of the line.
     pub(super) fn word_hit(&self, line: &str) -> WordHit {
         let mut found = WordHit::None;
         let mut from = 0;

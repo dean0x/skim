@@ -41,7 +41,7 @@ Use the same `--agent` and `--project` options as the first time.
   The first list has the order of 3.19.0. The second list uses only the words that count.
   It sorts by file kind first. Then a rare word counts more, and a hit must start a word part.
   It can list a file that holds only some of the words, also when three or more files hold all of them.
-  A file that is not in the first ten of the first list needs at least two of the words that count.
+  A file that is not in the first ten of the first list needs at least two of the words that count, or all of them if fewer than two count.
   The first five files of the first list are always in the first ten files.
   With `-i`, `-S`, `-w` or `--def`, there is no second list.
 - In the second list only, some files stand at the end, with the generated files: `.min.js`, `.min.css`, `.po` and `.pot` files,
@@ -68,7 +68,9 @@ Use the same `--agent` and `--project` options as the first time.
 - Many questions still find no right answer. Some of them need synonyms, and skim has no list of synonyms.
 - The one-name search and the first list do not move vendored files. Only the second list does.
 - One line of 5 MiB that is full of hits inside words needs 1.75 times the CPU time (0.11 s, before: 0.07 s).
-  If the line and the word repeat one letter, it is up to 1.6 times (0.08 s, before: 0.05 s). These are rare cases.
+  If the line and the word repeat one letter, it is up to 1.6 times (0.08 s, before: 0.05 s).
+  If the word overlaps itself and each hit holds the start of a word part, it is up to 5 times (0.20 s, before: 0.04 s).
+  These are rare cases.
 
 ## [3.20.0] - 2026-12-30
 

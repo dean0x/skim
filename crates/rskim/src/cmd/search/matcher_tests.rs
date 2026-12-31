@@ -518,13 +518,24 @@ fn a_hit_in_text_without_case_or_with_a_leading_separator_starts_a_word_part() {
 }
 
 #[test]
-fn a_refused_hit_goes_on_at_the_next_word_part_after_letters_of_any_width() {
+fn a_refused_hit_goes_on_by_one_character_or_to_the_next_word_part() {
     // Lower-case letters of two, three and four bytes.
     for word in ["ébis", "ḁbis", "𐐨bis"] {
         assert_hits(word, &[&format!("x{word}{word}")], WordHit::Inside);
         assert_hits(
             word,
             &[&format!("x{word}{word} {word}")],
+            WordHit::PartStart,
+        );
+    }
+    // The word overlaps itself, so the search jumps to the next word part.
+    for (small, capital) in [("é", "É"), ("ḁ", "Ḁ"), ("𐐨", "𐐀")] {
+        let word = small.repeat(2);
+        let run = format!("x{word}{word}");
+        assert_hits(&word, &[&run], WordHit::Inside);
+        assert_hits(
+            &word,
+            &[&format!("{run} {word}"), &format!("{run}{capital}{small}")],
             WordHit::PartStart,
         );
     }
@@ -541,6 +552,8 @@ fn the_word_part_checks_are_at_most_the_characters() {
         (format!("x{}", "a".repeat(100)), 100),
         // The space starts a word part, and the hit after it is accepted.
         (format!("x{} aa", "a".repeat(100)), 102),
+        // The hits do not overlap: one check for each hit.
+        ("xaab".repeat(100), 100),
         // The first accepted hit ends the search.
         ("aa aa aa".to_owned(), 1),
     ] {
@@ -557,6 +570,12 @@ fn the_refused_hits_of_a_long_word_read_a_line_a_bounded_number_of_times() {
     let word = "a1a".repeat(400);
     let line = format!("{} {word}", "aa1".repeat(8_000));
     assert_hits(&word, &[&line], WordHit::Inside);
+    // Each part of the word covers the line one time.
+    for (parts, expected) in [(4, WordHit::PartStart), (5, WordHit::Inside)] {
+        let word = "a1a".repeat(parts);
+        let line = format!("{} {word}", "aa1".repeat(8_000));
+        assert_hits(&word, &[&line], expected);
+    }
     // A short word of the same kind reads the whole line.
     assert_hits(
         "a1a",
