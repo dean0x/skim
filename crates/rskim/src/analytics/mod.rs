@@ -17,12 +17,12 @@
 //!   test code can provide a mock without a real SQLite database.
 //! - **TWO schema regimes in [`schema`], and they are not interchangeable.**
 //!   The numbered migrations (v1-v3) are idempotent and each is guarded by a
-//!   `user_version` PRAGMA check. The delivered-cost columns
-//!   (`notice_tokens`, `notice_bytes`, `served`) are NOT: they are
+//!   `user_version` PRAGMA check. The additive columns (`ADDITIVE_SETS`:
+//!   delivered-cost, raw-basis and agent-text) are NOT: they are
 //!   **presence**-gated -- added iff absent -- and deliberately stamp NO
 //!   version at all, because three lineages each want the next number against
 //!   the same file (ADR-020). Nothing consults `user_version` to know where
-//!   that series opens; the boundary is row-level NULL-ness, which is why
+//!   the delivered-cost series opens; the boundary is row-level NULL-ness, which is why
 //!   `query_summary` opens the delivered series at `notice_tokens IS NOT NULL`
 //!   (alongside operand guards that are not part of the boundary -- see
 //!   `AnalyticsDb::DELIVERED_ROW`).
@@ -33,12 +33,15 @@
 //!   directions fail silently.
 
 mod command_rows;
+mod run_origin;
 mod schema;
 mod unsaved;
 
 pub(crate) use command_rows::{
     CommandLabelRow, CommandRowFold, RawCommandGroup, TooManyCommandLabels,
 };
+
+use run_origin::{Caller, RunOrigin};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -178,6 +181,27 @@ pub(crate) struct TokenSavingsRecord {
     /// `Delivery::default()` on every path that takes no such measurement.
     pub(crate) delivery: Delivery,
     pub(crate) basis: RawBasis,
+    /// `None` if skim did not have both texts when it recorded the row.
+    pub(crate) chars: Option<TextChars>,
+    pub(crate) origin: RunOrigin,
+}
+
+/// Characters (not bytes) of the two texts whose tokens a row holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TextChars {
+    /// For [`RawBasis::Window`], the window and not the whole input.
+    raw: usize,
+    view: usize,
+}
+
+impl TextChars {
+    /// Reads both texts to the end: call it only after the output is written.
+    pub(crate) fn of(raw: &str, view: &str) -> Self {
+        Self {
+            raw: raw.chars().count(),
+            view: view.chars().count(),
+        }
+    }
 }
 
 /// Raw token baseline for a file row. Subcommands have no file baseline.
@@ -565,6 +589,8 @@ pub(crate) struct AnalyticsConfig {
 impl AnalyticsConfig {
     /// Read process env once at the system boundary.
     ///
+    /// Also starts the [`RunOrigin`] that each row of this process gets.
+    ///
     /// `cli_disable` is the value of `--disable-analytics` from CLI parsing.
     /// `session_id` is extracted from `--session-id=VALUE` in `main()` before
     /// this call. Call this in main(), then thread the result down to all callers.
@@ -577,6 +603,7 @@ impl AnalyticsConfig {
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|c| c.is_finite() && *c >= 0.0);
+        RunOrigin::start(std::env::var("CLAUDE_CODE_CHILD_SESSION").ok().as_deref());
         Self {
             enabled: !cli_disable && !env_disabled,
             input_cost_per_mtok: cost,
@@ -1175,7 +1202,7 @@ impl AnalyticsDb {
     /// The `original_cmd` field is truncated to [`Self::MAX_CMD_LEN`] characters
     /// before storage to bound database row size.
     ///
-    /// # This INSERT names a FIXED 17 columns, and that is a dependency
+    /// # This INSERT names a FIXED list of columns, and that is a dependency
     ///
     /// It omits every column it does not know about, which is safe only while
     /// each of those is nullable or carries a `DEFAULT`. Nothing in this build
@@ -1203,8 +1230,8 @@ impl AnalyticsDb {
         };
         let (raw_basis, window_raw_tokens) = r.basis.columns();
         self.conn.execute(
-            "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served, raw_basis, window_raw_tokens)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served, raw_basis, window_raw_tokens, run_id, caller, raw_chars, view_chars)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             rusqlite::params![
                 r.timestamp,
                 r.command_type.as_str(),
@@ -1225,6 +1252,10 @@ impl AnalyticsDb {
                 r.delivery.served.map(Served::as_str),
                 raw_basis,
                 window_raw_tokens.map(|n| n as i64),
+                r.origin.run_id,
+                r.origin.caller.map(Caller::as_str),
+                r.chars.map(|c| c.raw as i64),
+                r.chars.map(|c| c.view as i64),
             ],
         )?;
         Ok(())
@@ -2110,7 +2141,7 @@ pub(crate) fn flush_pending() {
 /// That silence is load-bearing for the hazards the delivered-cost block in
 /// [`super::schema`] documents. Each of them — a foreign table rebuild dropping
 /// our columns, a rebuild adding a `NOT NULL` column with no `DEFAULT` so this
-/// build's fixed 15-column INSERT violates a constraint on every row, a
+/// build's fixed INSERT violates a constraint on every row, a
 /// same-named foreign column adopted with different semantics, a concurrent
 /// unreconciled open losing the presence-gate race with `duplicate column name`
 /// — surfaces HERE and nowhere else. [`unsaved`] prints a short cause once a day,
@@ -2165,6 +2196,7 @@ fn record_fire_and_forget(
             };
             ct
         };
+        let chars = TextChars::of(&raw_text, &compressed_text);
         let record = TokenSavingsRecord {
             timestamp: now_unix_secs(),
             command_type,
@@ -2183,6 +2215,8 @@ fn record_fire_and_forget(
             // NOT charged. Nothing was measured, so nothing is claimed.
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
+            chars: Some(chars),
+            origin: RunOrigin::current(),
         };
         persist_record(&record);
     }));
@@ -2244,10 +2278,25 @@ pub(crate) enum RawSource {
     Inline(String),
 }
 
+impl RawSource {
+    fn read(self) -> Option<String> {
+        match self {
+            Self::Reread(path) => crate::process::read_source(&path).ok(),
+            Self::Inline(text) => Some(text),
+        }
+    }
+}
+
 /// How token counts are obtained for a file-op row.
 pub(crate) enum FileCounts {
     /// `--show-stats` or count-carrying cache hit: counts already computed, no re-work.
-    Known { raw: usize, compressed: usize },
+    Known {
+        raw: usize,
+        compressed: usize,
+        /// The raw source and the view, for the character counts. `None` if the
+        /// raw text is gone (stdin with `--show-stats`).
+        texts: Option<(RawSource, String)>,
+    },
     /// Count delivered text, whole raw text and any raw window off the main thread.
     Tokenize {
         raw: RawSource,
@@ -2265,7 +2314,11 @@ impl FileCounts {
         raw_source: impl FnOnce() -> Option<RawSource>,
     ) -> Option<Self> {
         match (known, window) {
-            ((Some(raw), Some(compressed)), None) => Some(Self::Known { raw, compressed }),
+            ((Some(raw), Some(view_tokens)), None) => Some(Self::Known {
+                raw,
+                compressed: view_tokens,
+                texts: raw_source().map(|source| (source, compressed)),
+            }),
             _ => Some(Self::Tokenize {
                 raw: raw_source()?,
                 compressed,
@@ -2274,26 +2327,35 @@ impl FileCounts {
         }
     }
 
-    /// Resolve counts on the worker. Skip a file if its source cannot be read.
-    fn measure(self) -> Option<(usize, usize, RawBasis)> {
+    /// Resolve counts on the worker. If the source cannot be read, a row with
+    /// known tokens has no character counts, and any other row is skipped.
+    fn measure(self) -> Option<(usize, usize, RawBasis, Option<TextChars>)> {
         match self {
-            Self::Known { raw, compressed } => Some((raw, compressed, RawBasis::Whole)),
+            Self::Known {
+                raw,
+                compressed,
+                texts,
+            } => {
+                let chars =
+                    texts.and_then(|(source, view)| Some(TextChars::of(&source.read()?, &view)));
+                Some((raw, compressed, RawBasis::Whole, chars))
+            }
             Self::Tokenize {
                 raw,
                 compressed,
                 window,
             } => {
-                let text = match raw {
-                    RawSource::Reread(path) => crate::process::read_source(&path).ok()?,
-                    RawSource::Inline(text) => text,
-                };
-                let basis = window.map_or(RawBasis::Whole, |window| RawBasis::Window {
-                    tokens: count_tokens_bounded(window.slice(&text)),
+                let text = raw.read()?;
+                let asked = window.map_or(text.as_str(), |window| window.slice(&text));
+                let basis = window.map_or(RawBasis::Whole, |_| RawBasis::Window {
+                    tokens: count_tokens_bounded(asked),
                 });
+                let chars = TextChars::of(asked, &compressed);
                 Some((
                     count_tokens_bounded(&text),
                     count_tokens_bounded(&compressed),
                     basis,
+                    Some(chars),
                 ))
             }
         }
@@ -2437,7 +2499,7 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
         let records: Vec<TokenSavingsRecord> = rows
             .into_par_iter()
             .filter_map(|r| {
-                let (raw, comp, basis) = r.counts.measure()?;
+                let (raw, comp, basis, chars) = r.counts.measure()?;
                 // Where a cost is measured at all, it is measured off the very
                 // String the emitter wrote to stderr, so it is the emitted cost
                 // rather than a second estimate of it — and it is tokenised
@@ -2469,6 +2531,8 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
                     session_id: common.session_id.clone(),
                     delivery,
                     basis,
+                    chars,
+                    origin: RunOrigin::current(),
                 })
             })
             .collect();
@@ -2560,6 +2624,8 @@ pub(crate) fn try_record_command(
 /// Delegates to [`record_with_counts`] after resolving cwd and building
 /// the record.
 ///
+/// `chars` is `None` if the caller did not keep both texts.
+///
 /// `rec` bundles the recording control fields (enabled, command_type,
 /// parse_tier, session_id) so this function stays under the
 /// `clippy::too_many_arguments` threshold.
@@ -2567,6 +2633,7 @@ pub(crate) fn try_record_command_with_counts(
     rec: RecordingContext<'_>,
     raw_tokens: usize,
     compressed_tokens: usize,
+    chars: Option<TextChars>,
     original_cmd: String,
     duration: Duration,
 ) {
@@ -2594,6 +2661,8 @@ pub(crate) fn try_record_command_with_counts(
             session_id: rec.session_id.map(str::to_string),
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
+            chars,
+            origin: RunOrigin::current(),
         },
     );
 }
@@ -2635,6 +2704,8 @@ mod tests {
             session_id: None,
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
+            chars: None,
+            origin: RunOrigin::default(),
         }
     }
 
@@ -2938,8 +3009,20 @@ mod tests {
                 RawBasis::Window {
                     tokens: tokens::count_tokens("first line\n").unwrap()
                 },
+                Some(TextChars::of("first line\n", "served")),
             ))
         );
+    }
+
+    #[test]
+    fn a_row_with_known_tokens_stays_when_its_file_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let counts = FileCounts::for_read((Some(123), Some(45)), None, "served".into(), || {
+            Some(RawSource::Reread(dir.path().join("deleted.rs")))
+        })
+        .unwrap();
+
+        assert_eq!(counts.measure(), Some((123, 45, RawBasis::Whole, None)));
     }
 
     #[test]
@@ -2957,7 +3040,7 @@ mod tests {
             let counts =
                 FileCounts::for_read((Some(123), Some(45)), window, String::new(), || None)
                     .expect("whole reads can use known counts without the raw text");
-            assert_eq!(counts.measure(), Some((123, 45, RawBasis::Whole)));
+            assert_eq!(counts.measure(), Some((123, 45, RawBasis::Whole, None)));
         }
     }
 
@@ -4053,6 +4136,8 @@ mod tests {
             session_id: None,
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
+            chars: None,
+            origin: RunOrigin::default(),
         };
         db.record(&record).unwrap();
 
@@ -4156,6 +4241,8 @@ mod tests {
                 session_id: None,
                 delivery: Delivery::default(),
                 basis: RawBasis::NotRecorded,
+                chars: None,
+                origin: RunOrigin::default(),
             };
             db.record(&r).unwrap();
         }

@@ -306,6 +306,7 @@ impl DropGuard {
             },
             raw_tokens,
             compressed_tokens,
+            None,
             self.label.clone(),
             self.start.elapsed(),
         );

@@ -82,12 +82,27 @@ const RAW_BASIS_COLUMNS: &[(&str, &str)] =
 const RAW_BASIS_OPENED_AT: &str = "raw_basis_opened_at";
 pub(super) const RAW_BASIS_RESET_AT: &str = "raw_basis_reset_at";
 
+/// Which run and which caller a row belongs to, and the characters of its texts.
+const AGENT_TEXT_COLUMNS: &[(&str, &str)] = &[
+    ("run_id", "TEXT"),
+    ("caller", "TEXT"),
+    ("raw_chars", "INTEGER"),
+    ("view_chars", "INTEGER"),
+];
+const AGENT_TEXT_OPENED_AT: &str = "agent_text_opened_at";
+const AGENT_TEXT_RESET_AT: &str = "agent_text_reset_at";
+/// `analytics_meta` key: the skim version that first added the columns, as
+/// `major * 1_000_000 + minor * 1_000 + patch`. The value column holds integers.
+const AGENT_TEXT_OPENED_VERSION: &str = "agent_text_opened_version";
+
 /// An additive series has its own set of columns and marks. A rebuild can
 /// drop one series without changing the other.
 struct ColumnSet {
     columns: &'static [(&'static str, &'static str)],
     opened_key: &'static str,
     reset_key: &'static str,
+    /// Where to store the skim version that opened the series, if a report names it.
+    version_key: Option<&'static str>,
     label: &'static str,
 }
 
@@ -95,6 +110,7 @@ const DELIVERED_COST_SET: ColumnSet = ColumnSet {
     columns: DELIVERED_COST_COLUMNS,
     opened_key: DELIVERED_SERIES_OPENED_AT,
     reset_key: DELIVERED_SERIES_RESET_AT,
+    version_key: None,
     label: "delivered-cost",
 };
 
@@ -102,8 +118,19 @@ const RAW_BASIS_SET: ColumnSet = ColumnSet {
     columns: RAW_BASIS_COLUMNS,
     opened_key: RAW_BASIS_OPENED_AT,
     reset_key: RAW_BASIS_RESET_AT,
+    version_key: None,
     label: "raw-basis",
 };
+
+const AGENT_TEXT_SET: ColumnSet = ColumnSet {
+    columns: AGENT_TEXT_COLUMNS,
+    opened_key: AGENT_TEXT_OPENED_AT,
+    reset_key: AGENT_TEXT_RESET_AT,
+    version_key: Some(AGENT_TEXT_OPENED_VERSION),
+    label: "agent-text",
+};
+
+const ADDITIVE_SETS: [&ColumnSet; 3] = [&DELIVERED_COST_SET, &RAW_BASIS_SET, &AGENT_TEXT_SET];
 
 /// Run all database migrations.
 ///
@@ -306,13 +333,13 @@ fn reconcile_additive_columns(conn: &Connection) -> anyhow::Result<()> {
     // failing forever into the silent `persist_record` discard, whereas this
     // costs a one-time drop that the presence-gate then self-heals.
     //
-    // A rebuild must carry both additive column sets in its CREATE list and
+    // A rebuild must carry each set of `ADDITIVE_SETS` in its CREATE list and
     // in both halves of its INSERT ... SELECT. A rebuild that omits a set
     // discards its values. Reconcile records a separate reset for each set.
     //
     // And the obligation runs both ways: **every column a rebuild adds must be
     // nullable or carry a `DEFAULT`, or this lineage's INSERT dies silently.**
-    // `AnalyticsDb::record` names a fixed 17 columns and omits every column it
+    // `AnalyticsDb::record` names a fixed list of columns and omits each one it
     // does not know about, so a `NOT NULL` column with no `DEFAULT` makes that
     // statement violate a constraint on every row, forever, into
     // `persist_record`'s discard. Nothing self-heals it — unlike the drop
@@ -326,7 +353,7 @@ fn reconcile_additive_columns(conn: &Connection) -> anyhow::Result<()> {
     // file, not a rule anything enforces, which is why it is written down here
     // rather than relied on.)
     require_table(conn, "token_savings")?;
-    for set in [&DELIVERED_COST_SET, &RAW_BASIS_SET] {
+    for set in ADDITIVE_SETS {
         let added = add_missing_columns(conn, set)?;
         note_columns_reconciled(conn, set, &added)?;
     }
@@ -558,6 +585,14 @@ fn note_columns_reconciled(
     let now = unix_now();
 
     if !already_noted {
+        // Before the opening mark: an open that stops between the two writes
+        // then stores both the next time.
+        if let Some(key) = set.version_key {
+            conn.execute(
+                "INSERT OR IGNORE INTO analytics_meta (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, skim_version_number()?],
+            )?;
+        }
         conn.execute(
             "INSERT OR IGNORE INTO analytics_meta (key, value) VALUES (?1, ?2)",
             rusqlite::params![set.opened_key, now],
@@ -577,6 +612,14 @@ fn note_columns_reconciled(
     }
 
     Ok(())
+}
+
+/// This build's version in the form of [`AGENT_TEXT_OPENED_VERSION`].
+fn skim_version_number() -> anyhow::Result<i64> {
+    let major: i64 = env!("CARGO_PKG_VERSION_MAJOR").parse()?;
+    let minor: i64 = env!("CARGO_PKG_VERSION_MINOR").parse()?;
+    let patch: i64 = env!("CARGO_PKG_VERSION_PATCH").parse()?;
+    Ok(major * 1_000_000 + minor * 1_000 + patch)
 }
 
 /// Seconds since the Unix epoch, `0` if the clock is before it.
@@ -1011,6 +1054,81 @@ mod tests {
         let cols = columns(&conn);
         assert!(cols.iter().any(|c| c == "raw_basis"));
         assert!(cols.iter().any(|c| c == "window_raw_tokens"));
+    }
+
+    #[test]
+    fn agent_text_columns_open_with_a_date_and_a_version_at_each_user_version() {
+        for version in [3, 5] {
+            let conn = Connection::open_in_memory().unwrap();
+            run_versioned_migrations(&conn).unwrap();
+            conn.execute_batch(&format!(
+                "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens,
+                     compressed_tokens, savings_pct, duration_ms, project_path)
+                 VALUES (1, 'file', 'skim old.rs', 10, 5, 50.0, 0, '/p');
+                 PRAGMA user_version = {version};"
+            ))
+            .unwrap();
+
+            run_migrations(&conn).unwrap();
+            let opened = meta(&conn, "agent_text_opened_at").expect("opening recorded");
+            run_migrations(&conn).unwrap();
+
+            let cols = declared_columns(&conn).unwrap();
+            for (name, ty) in [
+                ("run_id", "TEXT"),
+                ("caller", "TEXT"),
+                ("raw_chars", "INTEGER"),
+                ("view_chars", "INTEGER"),
+            ] {
+                assert!(cols.contains(&(name.into(), ty.into())), "{name}");
+            }
+            assert_eq!(user_version(&conn), version);
+            assert_eq!(meta(&conn, "agent_text_opened_at"), Some(opened));
+            assert_eq!(meta(&conn, "agent_text_reset_at"), None);
+            let stored = meta(&conn, "agent_text_opened_version").expect("version recorded");
+            assert_eq!(
+                format!(
+                    "{}.{}.{}",
+                    stored / 1_000_000,
+                    stored / 1_000 % 1_000,
+                    stored % 1_000
+                ),
+                env!("CARGO_PKG_VERSION").split('-').next().unwrap()
+            );
+            let old_row: (i64, bool) = conn
+                .query_row(
+                    "SELECT raw_tokens, run_id IS NULL AND caller IS NULL
+                         AND raw_chars IS NULL AND view_chars IS NULL
+                     FROM token_savings",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(old_row, (10, true));
+        }
+    }
+
+    #[test]
+    fn a_rebuild_that_drops_the_agent_text_columns_leaves_only_their_reset_mark() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        // The version that opened the series is a fact of the past.
+        conn.execute_batch(
+            "UPDATE analytics_meta SET value = 1002003 WHERE key = 'agent_text_opened_version';
+             ALTER TABLE token_savings DROP COLUMN run_id;
+             ALTER TABLE token_savings DROP COLUMN caller;
+             ALTER TABLE token_savings DROP COLUMN raw_chars;
+             ALTER TABLE token_savings DROP COLUMN view_chars;",
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        assert!(meta(&conn, "agent_text_reset_at").is_some());
+        assert_eq!(meta(&conn, "agent_text_opened_version"), Some(1_002_003));
+        assert_eq!(meta(&conn, "raw_basis_reset_at"), None);
+        assert_eq!(meta(&conn, DELIVERED_SERIES_RESET_AT), None);
+        assert!(columns(&conn).iter().any(|c| c == "view_chars"));
     }
 
     #[test]

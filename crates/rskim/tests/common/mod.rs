@@ -177,6 +177,7 @@ pub const SANDBOX_REMOVED_VARS: &[&str] = &[
     "SKIM_GEMINI_DIR",     // session-provider transcript dir (Gemini)
     "SKIM_CRUSH_DIR",      // session-provider transcript dir (Crush)
     "ANTHROPIC_API_KEY",   // rskim-tokens credential; a host key reaches the live API
+    "CLAUDE_CODE_CHILD_SESSION", // names the caller in each analytics row
     "CLAUDE_PROJECT_DIR",  // hook mode reads the permission rules of this folder
     "GIT_CEILING_DIRECTORIES", // `skim search` root walk; a host value moves the root
     "GIT_DIR",             // heatmap card repo lookup; a host value pins the repo

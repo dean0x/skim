@@ -146,10 +146,14 @@ pub(crate) fn run(
         crate::process::report_token_stats(raw_tokens, compressed_tokens, "");
     }
 
+    let chars = analytics
+        .enabled
+        .then(|| crate::analytics::TextChars::of(raw_input, &compressed));
     record_analytics(
         analytics.enabled,
         raw_tokens,
         compressed_tokens,
+        chars,
         duration,
         effective_tier,
         analytics.session_id.as_deref(),
@@ -162,6 +166,7 @@ fn record_analytics(
     enabled: bool,
     raw_tokens: Option<usize>,
     compressed_tokens: Option<usize>,
+    chars: Option<crate::analytics::TextChars>,
     duration: std::time::Duration,
     tier: &str,
     session_id: Option<&str>,
@@ -175,6 +180,7 @@ fn record_analytics(
         },
         raw_tokens.unwrap_or(0),
         compressed_tokens.unwrap_or(0),
+        chars,
         "skim log".to_string(),
         duration,
     );
