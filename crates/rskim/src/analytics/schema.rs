@@ -89,11 +89,11 @@ const AGENT_TEXT_COLUMNS: &[(&str, &str)] = &[
     ("raw_chars", "INTEGER"),
     ("view_chars", "INTEGER"),
 ];
-const AGENT_TEXT_OPENED_AT: &str = "agent_text_opened_at";
-const AGENT_TEXT_RESET_AT: &str = "agent_text_reset_at";
+pub(super) const AGENT_TEXT_OPENED_AT: &str = "agent_text_opened_at";
+pub(super) const AGENT_TEXT_RESET_AT: &str = "agent_text_reset_at";
 /// `analytics_meta` key: the skim version that first added the columns, as
 /// `major * 1_000_000 + minor * 1_000 + patch`. The value column holds integers.
-const AGENT_TEXT_OPENED_VERSION: &str = "agent_text_opened_version";
+pub(super) const AGENT_TEXT_OPENED_VERSION: &str = "agent_text_opened_version";
 
 /// An additive series has its own set of columns and marks. A rebuild can
 /// drop one series without changing the other.
@@ -437,6 +437,18 @@ pub(super) fn validate_raw_basis_columns(conn: &Connection) -> anyhow::Result<()
     Ok(())
 }
 
+/// True if the table has each column that tells what the agent would get for a
+/// run. A column of another type belongs to another lineage: do not read it.
+pub(super) fn has_run_facts(conn: &Connection) -> anyhow::Result<bool> {
+    let existing = declared_columns(conn)?;
+    let mut needed = [&RAW_BASIS_SET, &AGENT_TEXT_SET]
+        .into_iter()
+        .flat_map(|set| set.columns.iter().map(|&column| (set.label, column)));
+    Ok(needed.all(|(label, column)| {
+        has_declared_column(conn, &existing, label, column).unwrap_or(false)
+    }))
+}
+
 /// Check both name and type before a reader or writer uses an additive column.
 fn has_declared_column(
     conn: &Connection,
@@ -620,6 +632,12 @@ fn skim_version_number() -> anyhow::Result<i64> {
     let minor: i64 = env!("CARGO_PKG_VERSION_MINOR").parse()?;
     let patch: i64 = env!("CARGO_PKG_VERSION_PATCH").parse()?;
     Ok(major * 1_000_000 + minor * 1_000 + patch)
+}
+
+/// The version text of a number from [`skim_version_number`].
+pub(super) fn version_text(number: i64) -> String {
+    let (major, rest) = (number / 1_000_000, number % 1_000_000);
+    format!("{major}.{}.{}", rest / 1_000, rest % 1_000)
 }
 
 /// Seconds since the Unix epoch, `0` if the clock is before it.

@@ -2,8 +2,12 @@
 //!
 //! The dashboard is the default. Use `--ledger` for the net token ledger,
 //! `--verbose` for the extended dashboard and ledger, or `--format json` for JSON v1.
+//! No text view adds the sources of `sources.rs`: commands, views after a run and
+//! file reads. The JSON keeps its older keys, which do.
 //! By Command merges rows by display label and reports an error above 10,000 labels.
 //! Only `--clear` writes to the database.
+
+mod sources;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -16,8 +20,9 @@ use std::time::UNIX_EPOCH;
 use colored::{ColoredString, Colorize};
 
 use crate::analytics::{
-    AnalyticsDb, AnalyticsStore, CommandLabelRow, Ledger, LedgerTotals, PricingModel, SessionStats,
-    SnapshotRead, TooManyCommandLabels, open_report_db, read_snapshot,
+    AnalyticsDb, AnalyticsStore, CommandLabelRow, Ledger, LedgerTotals, OUTPUT_LIMIT_CHARS,
+    PricingModel, SessionStats, SnapshotRead, SourceReport, TooManyCommandLabels, open_report_db,
+    read_snapshot,
 };
 use crate::cmd::report_view::{Count, DETAIL_ROWS, more_line, safe_label};
 use crate::cmd::session::types::parse_duration_ago;
@@ -209,6 +214,7 @@ fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
 // ============================================================================
 
 fn print_help() {
+    let limit = tokens::format_number(usize::try_from(OUTPUT_LIMIT_CHARS).unwrap_or(usize::MAX));
     println!("skim stats");
     println!();
     println!("  The dashboard is the default.");
@@ -217,13 +223,26 @@ fn print_help() {
     println!("  Stats does not run a one-time cleanup. Only --clear writes.");
     println!("  Unknown flags and invalid values exit 1 with a usage line.");
     println!(
-        "  The dashboard uses the whole input. For full mode with a line limit and no --tokens,\n  the ledger uses the requested lines."
+        "  The other tables of the dashboard use the whole input. For full mode with a line limit and no --tokens,\n  the ledger uses the requested lines."
     );
     println!("  {USAGE}");
     println!();
+    println!("SOURCES:");
+    println!("  The summary has a line for commands, views after a run, and file reads.");
+    println!("  No text view shows a total over them. Each line gives the tokens that skim");
+    println!("  did not send, compared with two texts:");
+    println!("    the full text                   The whole output or the whole file");
+    println!("    the text the agent would get    Above {limit} characters, a preview");
+    println!("  A negative number means that skim sent more.");
+    println!(
+        "  The limit is that of a shell command in Claude Code; its Read tool has another limit."
+    );
+    println!("  For another caller, there is no limit.");
+    println!("  Skim does not see a pipe or a redirect after it.");
+    println!();
     println!("FLAGS:");
     println!("  --since <DURATION>    Filter to recent data (e.g., 7d, 24h, 4w)");
-    println!("  --format json         Print one line with version: 1, ledger and counts");
+    println!("  --format json         Print one line with version: 1, sources, ledger and counts");
     println!("                        The JSON has no by_original_cmd field.");
     println!(
         "  --detail <SECTION>    Show the ledger with up to 25 command, project or session rows"
@@ -318,18 +337,17 @@ impl<'a> Section<'a> {
         Self { rows, count }
     }
 
-    fn write(&self, w: &mut dyn Write, title: &str, detail: &str) -> io::Result<()> {
+    fn write(
+        &self,
+        w: &mut dyn Write,
+        title: &str,
+        detail: &str,
+        text: fn(&LedgerTotals) -> String,
+    ) -> io::Result<()> {
         if !self.rows.is_empty() {
             writeln!(w, "{title}:")?;
             for row in &self.rows {
-                writeln!(
-                    w,
-                    "  {}: {} net ({} saved, {} lost)",
-                    row.label,
-                    row.value.net_tokens,
-                    row.value.totals.tokens_saved,
-                    row.value.totals.tokens_lost
-                )?;
+                writeln!(w, "  {}: {}", row.label, text(&row.value.totals))?;
             }
         }
         if let Some(more) = more_line(self.count.hidden(), format_args!("--detail {detail}")) {
@@ -382,39 +400,22 @@ impl Report<'_> {
         if totals.rows == 0 && unknown == 0 {
             writeln!(w, "No analytics data found.")?;
         }
-        writeln!(
-            w,
-            "Net: {} tokens ({} saved, {} lost)",
-            totals.net_tokens(),
-            totals.tokens_saved,
-            totals.tokens_lost
-        )?;
-        write!(
-            w,
-            "Rows: {} ({} expansions; {} of {} eligible passthrough",
-            totals.rows,
-            totals.expansions,
-            totals.passthrough_rows,
-            totals.passthrough_eligible_rows
-        )?;
-        if totals.passthrough_eligible_rows > 0 {
-            let rate =
-                100.0 * totals.passthrough_rows as f64 / totals.passthrough_eligible_rows as f64;
-            write!(w, ", {rate:.1}%")?;
-        }
-        writeln!(w, ")")?;
+        sources::write_ledger_nets(w, &self.ledger.by_source)?;
         if unknown > 0 {
             let noun = if unknown == 1 { "row" } else { "rows" };
             writeln!(w, "Unknown basis: {unknown} full {noun} excluded")?;
         }
-        self.command.write(w, "By command", "command")?;
-        self.project.write(w, "By project", "project")?;
+        self.command
+            .write(w, "By command", "command", sources::net_text)?;
+        self.project
+            .write(w, "By project", "project", sources::nets_text)?;
         writeln!(
             w,
             "Sessions: {} distinct, {} untagged rows",
             self.session_stats.distinct_sessions, self.session_stats.untagged_invocations
         )?;
-        self.session.write(w, "By session", "session")?;
+        self.session
+            .write(w, "By session", "session", sources::nets_text)?;
         let g = &self.guidance;
         writeln!(
             w,
@@ -530,6 +531,7 @@ fn render_json(
         row.mode = safe_label(&row.mode).to_owned();
     }
     let tier_dist = db.query_tier_distribution(since)?;
+    let sources = db.query_sources(since)?;
     let session_stats = &report.session_stats;
     let weighted_pct = weighted_savings_pct(&summary);
     let pricing = report.pricing;
@@ -649,6 +651,7 @@ fn render_json(
         ledger: JsonLedger<'a>,
         counts: BTreeMap<&'static str, Count>,
         guidance: &'a Guidance,
+        sources: SourceReport,
         #[serde(flatten)]
         aggregates: serde_json::Value,
     }
@@ -667,6 +670,7 @@ fn render_json(
             ("session", report.session.count),
         ]),
         guidance: &report.guidance,
+        sources,
         aggregates: root,
     };
     writeln!(w, "{}", serde_json::to_string(&envelope)?)?;
@@ -682,7 +686,6 @@ const COL_COUNT: usize = 6;
 const COL_SAVED: usize = 8;
 const COL_DUR: usize = 6;
 const BAR_WIDTH: usize = 16;
-const SUMMARY_BAR_WIDTH: usize = 50;
 /// Maximum display length for original_cmd in the By Command section.
 const DISPLAY_CMD_LEN: usize = 30;
 
@@ -767,6 +770,7 @@ fn command_label(stored: &str) -> &'static str {
         "infra" => "Infra output",
         "fileops" => "File ops",
         "log" => "Log output",
+        "after-run" => "After a run",
         _ => "Other",
     }
 }
@@ -795,120 +799,22 @@ fn weighted_savings_pct(summary: &crate::analytics::AnalyticsSummary) -> f64 {
 
 fn render_summary(
     w: &mut dyn Write,
-    summary: &crate::analytics::AnalyticsSummary,
-    session_stats: &SessionStats,
+    report: &SourceReport,
+    delivered: &crate::analytics::DeliveredSavings,
 ) -> anyhow::Result<()> {
-    let weighted_pct = weighted_savings_pct(summary);
-
     writeln!(w, "{}", section_header("Summary"))?;
     writeln!(w)?;
-    writeln!(
-        w,
-        "  Invocations:  {}",
-        tokens::format_number(summary.invocations as usize)
-    )?;
-    writeln!(
-        w,
-        "  Raw tokens:   {}",
-        tokens::format_number(summary.raw_tokens as usize)
-    )?;
-    writeln!(
-        w,
-        "  Tokens saved: {}",
-        tokens::format_number(summary.tokens_saved as usize).green(),
-    )?;
-    // Printed directly beneath `Tokens saved`, and only when there is something
-    // to disclose. This is the quantity the per-row `ELSE 0` clamp drops; the
-    // clamp is kept (it is the definition the whole retained series was built
-    // on) but it no longer gets to be silent. On the author's 90-day corpus
-    // this line reads 11,983,387 against an 80,238,562 headline — the headline
-    // is 17.6% above the true net.
-    if summary.tokens_lost > 0 {
-        // Widened to i64 and left UNCLAMPED. Computed in u64 with
-        // `saturating_sub`, an expansion-dominated `--since` window renders as
-        // `net 0` — which reintroduces, one line below, the exact clamp the
-        // `Tokens lost:` line two lines above was added to disclose. The reader
-        // would be told the headline hides expansion and then handed a net that
-        // hides it again, on the same screen. The sibling
-        // `DeliveredSavings::tokens` is `i64` and unclamped for this reason:
-        // the sign is the finding.
-        //
-        // `unwrap_or(i64::MAX)` is unreachable on real data (both operands are
-        // SUMs over i64 columns, already floored at 0 by `query_summary`) and is
-        // the saturating, non-panicking form. Both operands land in
-        // `[0, i64::MAX]`, so the subtraction itself cannot overflow.
-        let net = i64::try_from(summary.tokens_saved).unwrap_or(i64::MAX)
-            - i64::try_from(summary.tokens_lost).unwrap_or(i64::MAX);
-        writeln!(
-            w,
-            "  Tokens lost:  {}  (expansion the line above drops; net {})",
-            tokens::format_number(summary.tokens_lost as usize),
-            signed_tokens(net),
-        )?;
-    }
-    if session_stats.distinct_sessions > 0 {
-        writeln!(
-            w,
-            "  Avg/session:  {}",
-            tokens::format_number(session_stats.avg_tokens_per_session.round() as usize).green()
-        )?;
-    }
-    writeln!(w)?;
-    writeln!(
-        w,
-        "  {}  {}",
-        render_bar(weighted_pct, SUMMARY_BAR_WIDTH),
-        color_pct(weighted_pct)
-    )?;
-    // The bar above is token-weighted (PF-036). The per-invocation mean is a
-    // different statistic, and the all-rows form of it is diluted by every
-    // invocation where skim served exactly what it was given: a no-op
-    // contributes a 0% sample to an average about compression. Both means are
-    // shown with the row counts they were taken over, so neither can be quoted
-    // without its population.
-    //
-    // The narrow population is "rows that COMPRESSED", not "rows that changed".
-    // The latter was false: `savings_pct` is floored at zero at WRITE time, so
-    // every EXPANDING row entered a mean labelled "over the rows that changed"
-    // as a 0% SAVING rather than as the loss it was. Measured on the author's
-    // corpus (69,258 rows, 2026-09-25): that mean printed 35.96% over 25,682
-    // changed rows, of which 7,037 were expansions contributing a floored 0%
-    // each; over the 18,645 rows that actually compressed it reads 49.54%. The
-    // excluded population is now COUNTED on the next line rather than folded in
-    // as zeros — the same disclosure the `tokens_lost` line makes in token
-    // space, one statistic later.
-    if summary.invocations > 0 && summary.compressed_invocations < summary.invocations {
-        writeln!(w)?;
-        writeln!(
-            w,
-            "  Per-invocation mean: {:.1}% over all {} \u{2014} {:.1}% over the {} that compressed",
-            summary.avg_savings_pct,
-            tokens::format_number(summary.invocations as usize),
-            summary.avg_savings_pct_compressed,
-            tokens::format_number(summary.compressed_invocations as usize),
-        )?;
-        // Only when there is a population to name. A mean that excludes rows
-        // silently is the defect one line above; a mean that excludes rows and
-        // says how many is a statistic.
-        if summary.expansion_invocations > 0 {
-            writeln!(
-                w,
-                "    excludes {} that expanded; savings_pct is floored at 0 on write, \
-                 so they cannot enter a mean about saving",
-                tokens::format_number(summary.expansion_invocations as usize),
-            )?;
-        }
-    }
-    render_delivered(w, &summary.delivered)?;
+    sources::write_table(w, report)?;
+    render_delivered(w, delivered)?;
     writeln!(w)?;
     Ok(())
 }
 
 /// The delivered series — value and window, never one without the other.
 ///
-/// Printing an unwindowed figure next to `Tokens saved` would invite exactly
-/// the comparison it cannot support: `tokens_saved` spans the full 90-day
-/// retention, this spans only rows that carry a disclosure measurement
+/// Printing an unwindowed figure below the table would invite exactly the
+/// comparison it cannot support: the table spans the full 90-day retention,
+/// this spans only rows that carry a disclosure measurement
 /// (`notice_tokens IS NOT NULL`), which begins where that measurement began.
 /// The window is not a footnote, it is what makes the number readable at all,
 /// so it shares the line.
@@ -971,7 +877,7 @@ fn render_delivered(
         }
         // Case (3). Silence here would report it as case (1), "nothing measured
         // yet", which names a different cause. Deliberately avoids the
-        // `Delivered saved:` headline — no total is being asserted, and the
+        // `not sent` headline — no total is being asserted, and the
         // headline is what a reader scans for one.
         if delivered.unmeasured_notice_rows > 0 {
             writeln!(w)?;
@@ -993,8 +899,7 @@ fn render_delivered(
     };
     writeln!(w)?;
     // Rendered signed via `signed_tokens`. Clamping a negative total to 0 here
-    // would be the same dishonesty the `tokens_lost` line exists to undo, one
-    // series later.
+    // would hide that the notices cost more than the views left out.
     //
     // The qualifier names the COHORT as well as the window. Disclosing only the
     // window leaves the one reading of this number that is wrong: as a
@@ -1009,15 +914,16 @@ fn render_delivered(
     // never against a denominator containing rows the effect cannot reach).
     writeln!(
         w,
-        "  Delivered saved: {} over {} disclosure-measured file reads, {} (not comparable above)",
-        signed_tokens(delivered.tokens),
+        "  File reads with their notices: {} tokens not sent over {} disclosure-measured file reads, {} \
+         (not comparable above)",
+        signed_tokens(delivered.tokens.into()),
         tokens::format_number(delivered.rows as usize),
         window,
     )?;
     writeln!(
         w,
         "    file cohort only — subcommand output (git/build/test/log/db/infra/pkg/heatmap) \
-         is not disclosure-measured"
+         and views after a run are not disclosure-measured"
     )?;
     writeln!(
         w,
@@ -1057,7 +963,7 @@ fn render_delivered(
     if delivered.tokens < 0 {
         writeln!(
             w,
-            "    net NEGATIVE: the disclosures cost more than the transforms saved"
+            "    net NEGATIVE: the disclosures cost more than the transforms left out"
         )?;
     }
     // A reset is not only a zero-rows condition. Once measurement resumes the
@@ -1079,12 +985,10 @@ fn render_delivered(
 
 /// Format a signed token count as its magnitude with an explicit leading `-`.
 ///
-/// Shared by the `Tokens lost:` net and the delivered total so the two cannot
-/// drift. Both are quantities whose SIGN is the finding, and both are one
-/// careless `as usize` — or one `u64::saturating_sub` — away from rendering a
-/// loss as a saving. `unsigned_abs` is total, including at `i64::MIN`.
-fn signed_tokens(value: i64) -> String {
-    let magnitude = tokens::format_number(value.unsigned_abs() as usize);
+/// The sign of these numbers is the finding, so nothing may clamp it.
+fn signed_tokens(value: i128) -> String {
+    let magnitude =
+        tokens::format_number(usize::try_from(value.unsigned_abs()).unwrap_or(usize::MAX));
     if value < 0 {
         format!("-{magnitude}")
     } else {
@@ -1281,8 +1185,8 @@ fn render_parse_quality(
 
 /// Render per-session analytics summary.
 ///
-/// AD-AN-2: Displays distinct session count, total tokens saved across sessions,
-/// average tokens saved per session, and untagged invocation count.
+/// AD-AN-2: Displays the distinct session count and the untagged invocation count.
+/// Its token totals are only in the JSON, because they add the sources.
 /// Skipped when no session data is present (distinct_sessions == 0 and
 /// untagged_invocations == 0) to avoid cluttering the dashboard for users
 /// who have not installed the hook or enabled session tracking.
@@ -1298,11 +1202,6 @@ fn render_session_stats(w: &mut dyn Write, stats: &SessionStats) -> anyhow::Resu
             "  Sessions tracked:   {}",
             tokens::format_number(stats.distinct_sessions as usize)
         )?;
-        writeln!(
-            w,
-            "  Total tokens saved: {}",
-            tokens::format_number(stats.total_tokens_saved as usize).green()
-        )?;
     }
     if stats.untagged_invocations > 0 {
         writeln!(
@@ -1311,38 +1210,6 @@ fn render_session_stats(w: &mut dyn Write, stats: &SessionStats) -> anyhow::Resu
             tokens::format_number(stats.untagged_invocations as usize)
         )?;
     }
-    writeln!(w)?;
-    Ok(())
-}
-
-fn render_cost_section(
-    w: &mut dyn Write,
-    tokens_saved: u64,
-    cost_override: Option<f64>,
-) -> anyhow::Result<()> {
-    let pricing = PricingModel::from_cost_override(cost_override);
-    writeln!(w, "{}", section_header("Cost Estimates"))?;
-    writeln!(w)?;
-
-    for price_tier in PricingModel::all_tiers() {
-        let savings = price_tier.estimate_savings(tokens_saved);
-        writeln!(
-            w,
-            "  {:<10} ${:>5.2}/MTok    ${:.2} saved",
-            price_tier.tier_name, price_tier.input_cost_per_mtok, savings
-        )?;
-    }
-
-    // Show custom tier row if env var was used
-    if pricing.tier_name == "Custom" {
-        let savings = pricing.estimate_savings(tokens_saved);
-        writeln!(
-            w,
-            "  {:<10} ${:>5.2}/MTok    ${:.2} saved",
-            pricing.tier_name, pricing.input_cost_per_mtok, savings
-        )?;
-    }
-
     writeln!(w)?;
     Ok(())
 }
@@ -1373,10 +1240,7 @@ fn render_dashboard(
     if summary.invocations == 0 {
         writeln!(w, "{}", "No analytics data found.".dimmed())?;
         writeln!(w)?;
-        writeln!(
-            w,
-            "Run skim commands to start collecting token savings data."
-        )?;
+        writeln!(w, "Run skim commands to start collecting token data.")?;
         writeln!(w, "Example: skim src/main.rs")?;
         // The populated dashboard already ends with a blank line after Cost Estimates.
         if verbose {
@@ -1389,7 +1253,8 @@ fn render_dashboard(
         .since
         .map_or_else(|| "all time".to_owned(), |(_, p)| format!("last {p}"));
     render_header(w, &period)?;
-    render_summary(w, &summary, session_stats)?;
+    let sources = db.query_sources(since)?;
+    render_summary(w, &sources, &summary.delivered)?;
     render_by_category(w, &db.query_by_command(since)?)?;
     render_by_language(w, &db.query_by_language(since)?)?;
     render_by_mode(w, &db.query_by_mode(since)?)?;
@@ -1398,7 +1263,8 @@ fn render_dashboard(
         render_session_stats(w, session_stats)?;
         render_parse_quality(w, &db.query_tier_distribution(since)?)?;
     }
-    render_cost_section(w, summary.tokens_saved, cost_override)
+    let pricing = PricingModel::from_cost_override(cost_override);
+    Ok(sources::write_cost(w, &sources, pricing)?)
 }
 
 // ============================================================================
@@ -1443,8 +1309,11 @@ mod tests {
             if invalidated_attempts == 1 {
                 let text = String::from_utf8(output.unwrap()).unwrap();
                 let line = match view {
-                    View::Ledger => "Net: 20 tokens (20 saved, 0 lost)",
-                    View::Dashboard => "  Tokens saved: 20",
+                    View::Ledger => {
+                        "  Commands: 20 not sent (20 less, 0 more); rows: 1 \
+                         (0 expansions; 0 of 1 eligible passthrough, 0.0%)"
+                    }
+                    View::Dashboard => "  Commands                   1                20",
                     _ => unreachable!("only the tested views are in the fixture"),
                 };
                 assert_eq!(
@@ -1544,6 +1413,7 @@ mod tests {
         tier_dist: TierDistribution,
         by_original_cmd: Vec<CommandLabelRow>,
         session_stats: SessionStats,
+        sources: SourceReport,
     }
 
     impl MockStore {
@@ -1570,6 +1440,7 @@ mod tests {
                     avg_tokens_per_session: 0.0,
                     untagged_invocations: 0,
                 },
+                sources: SourceReport::default(),
             }
         }
 
@@ -1702,6 +1573,18 @@ mod tests {
                     avg_tokens_per_session: 0.0,
                     untagged_invocations: 0,
                 },
+                sources: SourceReport {
+                    counted_from: None,
+                    totals: BySource {
+                        file_reads: SourceTotals {
+                            runs: 42,
+                            not_sent_full_text: 65_000,
+                            not_sent_agent_text: 61_000,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                },
             }
         }
 
@@ -1758,6 +1641,9 @@ mod tests {
             _since: Option<i64>,
         ) -> anyhow::Result<Vec<CommandLabelRow>> {
             Ok(self.by_original_cmd.clone())
+        }
+        fn query_sources(&self, _since: Option<i64>) -> anyhow::Result<SourceReport> {
+            Ok(self.sources.clone())
         }
         fn query_session_stats(&self, _since: Option<i64>) -> anyhow::Result<SessionStats> {
             Ok(self.session_stats.clone())
@@ -2047,7 +1933,7 @@ mod tests {
         assert_eq!(
             output,
             "No analytics data found.\n\n\
-            Run skim commands to start collecting token savings data.\n\
+            Run skim commands to start collecting token data.\n\
             Example: skim src/main.rs\n"
         );
     }
@@ -2061,12 +1947,8 @@ mod tests {
             "dashboard should show invocation count"
         );
         assert!(
-            output.contains("70,000"),
-            "dashboard should show tokens saved"
-        );
-        assert!(
-            output.contains("70.0%"),
-            "dashboard should show weighted savings percentage"
+            output.contains("65,000") && output.contains("61,000"),
+            "dashboard should show both numbers of a source"
         );
         assert!(
             output.contains("all time"),
@@ -2127,6 +2009,7 @@ mod tests {
         assert_eq!(command_label("infra"), "Infra output");
         assert_eq!(command_label("fileops"), "File ops");
         assert_eq!(command_label("log"), "Log output");
+        assert_eq!(command_label("after-run"), "After a run");
         assert_eq!(command_label("unknown_cmd"), "Other");
     }
 
@@ -2319,14 +2202,9 @@ mod tests {
     // ========================================================================
 
     fn render_one(summary: &crate::analytics::AnalyticsSummary) -> String {
-        let sessions = SessionStats {
-            distinct_sessions: 0,
-            total_tokens_saved: 0,
-            avg_tokens_per_session: 0.0,
-            untagged_invocations: 0,
-        };
         let mut buf = Vec::new();
-        render_summary(&mut buf, summary, &sessions).expect("render should not fail");
+        render_summary(&mut buf, &SourceReport::default(), &summary.delivered)
+            .expect("render should not fail");
         String::from_utf8(buf).unwrap()
     }
 
@@ -2334,11 +2212,14 @@ mod tests {
     ///
     /// DISCRIMINATING: drop the window from `render_delivered` and this fails —
     /// which is the point, because an unwindowed delivered total sitting under
-    /// a 90-day `Tokens saved` invites exactly the comparison it cannot support.
+    /// a table of 90 days invites exactly the comparison it cannot support.
     #[test]
     fn delivered_total_is_never_printed_without_its_window() {
         let out = render_one(&MockStore::with_data().summary);
-        assert!(out.contains("Delivered saved"), "delivered series missing");
+        assert!(
+            out.contains("File reads with their notices"),
+            "delivered series missing"
+        );
         assert!(
             out.contains("2026-03-24..2026-03-25"),
             "delivered total must carry its window; got:\n{out}"
@@ -2366,7 +2247,7 @@ mod tests {
         };
         let out = render_one(&summary);
         assert!(
-            !out.contains("Delivered saved"),
+            !out.contains("File reads with their notices"),
             "an unmeasured series must not be rendered as a measured zero; got:\n{out}"
         );
     }
@@ -2459,7 +2340,7 @@ mod tests {
              up; got:\n{out}"
         );
         assert!(
-            !out.contains("Delivered saved"),
+            !out.contains("File reads with their notices"),
             "but must assert no total — every row it would have covered is \
              gone; got:\n{out}"
         );
@@ -2650,7 +2531,7 @@ mod tests {
              nothing measured, and must say so; got:\n{out}"
         );
         assert!(
-            !out.contains("Delivered saved"),
+            !out.contains("File reads with their notices"),
             "but still asserts no total — there is none; got:\n{out}"
         );
     }
@@ -2726,142 +2607,17 @@ mod tests {
         );
     }
 
-    /// The clamped headline is printed with the expansion it drops.
-    #[test]
-    fn expansion_is_disclosed_next_to_the_clamped_headline() {
-        let out = render_one(&MockStore::with_data().summary);
-        assert!(out.contains("Tokens saved"), "headline missing");
-        assert!(
-            out.contains("Tokens lost"),
-            "the clamp must disclose what it drops; got:\n{out}"
-        );
-        // 70,000 clamped headline less 5,000 of hidden expansion.
-        assert!(
-            out.contains("65,000"),
-            "the true net must be on the line; got:\n{out}"
-        );
-    }
-
-    /// Neither mean can be quoted without the population it was taken over.
-    #[test]
-    fn both_means_are_printed_with_their_row_counts() {
-        let out = render_one(&MockStore::with_data().summary);
-        assert!(
-            out.contains("Per-invocation mean"),
-            "no-op dilution must be visible; got:\n{out}"
-        );
-        assert!(out.contains("70.0%") && out.contains("98.0%"), "both means");
-        assert!(out.contains("42") && out.contains("30"), "both populations");
-        assert!(
-            out.contains("that compressed"),
-            "the narrow population is the rows that COMPRESSED; \"that changed\" \
-             folded floored-to-zero expansions in as 0% savings; got:\n{out}"
-        );
-        assert!(
-            !out.contains("that changed"),
-            "and the false label must be gone, not merely supplemented; got:\n{out}"
-        );
-    }
-
-    /// The narrowed mean names the population it drops, not just the one it keeps.
-    ///
-    /// DISCRIMINATING: delete the `expansion_invocations > 0` line and this
-    /// fails — which is the point, because a mean that silently excludes a
-    /// quarter of its candidate rows is the defect the rename was made to fix,
-    /// relocated rather than removed.
-    #[test]
-    fn the_narrowed_mean_counts_the_expansions_it_excludes() {
-        let out = render_one(&MockStore::with_data().summary);
-        assert!(
-            out.contains("excludes 3 that expanded"),
-            "the excluded population must be counted; got:\n{out}"
-        );
-        assert!(
-            out.contains("floored at 0 on write"),
-            "and the reason must be given — an expansion is unrecoverable from \
-             savings_pct, which is why it cannot be averaged in; got:\n{out}"
-        );
-    }
-
-    /// No expansions means no exclusion line — the disclosure is not boilerplate.
-    #[test]
-    fn a_corpus_with_no_expansions_prints_no_exclusion_line() {
-        let summary = crate::analytics::AnalyticsSummary {
-            invocations: 10,
-            raw_tokens: 1000,
-            tokens_saved: 500,
-            compressed_invocations: 4,
-            avg_savings_pct_compressed: 50.0,
-            ..Default::default()
-        };
-        let out = render_one(&summary);
-        assert!(
-            out.contains("Per-invocation mean"),
-            "the mean itself is still printed; got:\n{out}"
-        );
-        assert!(
-            !out.contains("that expanded"),
-            "nothing was excluded, so nothing may be claimed excluded; got:\n{out}"
-        );
-    }
-
-    /// An expansion-dominated window renders a NEGATIVE net, never `0`.
-    ///
-    /// DISCRIMINATING: restore `tokens_saved.saturating_sub(tokens_lost)` and
-    /// this fails — the u64 clamp printed `net 0`, reintroducing one line below
-    /// the very clamp `Tokens lost:` was added two lines above to disclose.
-    #[test]
-    fn an_expansion_dominated_net_is_rendered_negative_not_zero() {
-        let summary = crate::analytics::AnalyticsSummary {
-            invocations: 10,
-            raw_tokens: 1000,
-            compressed_tokens: 4000,
-            tokens_saved: 500,
-            tokens_lost: 3_500,
-            expansion_invocations: 6,
-            ..Default::default()
-        };
-        let out = render_one(&summary);
-        assert!(
-            out.contains("net -3,000"),
-            "the net must carry its sign; a clamped `net 0` hides exactly what \
-             the line exists to disclose; got:\n{out}"
-        );
-    }
-
     // ========================================================================
     // Weighted savings % tests
     // ========================================================================
 
     #[test]
-    fn test_weighted_savings_pct_calculation() {
-        // raw=100_000, saved=70_000 → weighted = 70.0%
-        let store = MockStore::with_data();
-        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
-        // Summary should show the weighted % (70.0%) on the bar line below "Tokens saved"
-        assert!(
-            output.contains("70.0%"),
-            "summary should show weighted savings pct"
-        );
-    }
-
-    #[test]
     fn test_weighted_savings_pct_zero_raw_tokens() {
-        // When raw_tokens == 0, weighted_pct should be 0.0 (no division by zero)
-        let summary = crate::analytics::AnalyticsSummary {
+        let summary = AnalyticsSummary {
             invocations: 1,
             ..Default::default()
         };
-        let empty_sessions = SessionStats {
-            distinct_sessions: 0,
-            total_tokens_saved: 0,
-            avg_tokens_per_session: 0.0,
-            untagged_invocations: 0,
-        };
-        let mut buf = Vec::new();
-        render_summary(&mut buf, &summary, &empty_sessions).expect("render should not fail");
-        let s = String::from_utf8(buf).unwrap();
-        assert!(s.contains("0.0%"), "zero raw_tokens should show 0.0%");
+        assert_eq!(weighted_savings_pct(&summary), 0.0);
     }
 
     // ========================================================================
@@ -3118,8 +2874,8 @@ mod tests {
             "should show 'Sessions tracked' label"
         );
         assert!(
-            output.contains("50,000") || output.contains("50K"),
-            "should show total tokens saved"
+            !output.contains("50,000"),
+            "the token total adds the sources, so only the JSON has it"
         );
     }
 
@@ -3205,44 +2961,15 @@ mod tests {
         );
     }
 
-    /// Avg/session appears in Summary section when session data exists.
+    /// The mean tokens of a session add the sources, so no text view shows them.
     #[test]
-    fn test_summary_shows_avg_per_session() {
+    fn text_views_hide_the_mean_tokens_of_a_session() {
         let store = MockStore::with_sessions();
-        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
-        assert!(
-            output.contains("Avg/session"),
-            "Summary should show Avg/session when session data is present"
-        );
-        assert!(
-            output.contains("10,000"),
-            "Summary Avg/session should show 10,000"
-        );
-    }
-
-    /// Avg/session is omitted from Summary when no sessions tracked.
-    #[test]
-    fn test_summary_hides_avg_per_session_when_no_sessions() {
-        let store = MockStore::with_data(); // session_stats all zeros
-        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
-        assert!(
-            !output.contains("Avg/session"),
-            "Summary should NOT show Avg/session when no sessions tracked"
-        );
-    }
-
-    /// Verbose Per Session section no longer shows "Avg per session" (promoted to Summary).
-    #[test]
-    fn test_verbose_per_session_excludes_avg() {
-        let store = MockStore::with_sessions();
-        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
-        // Find the Per Session section and check it doesn't contain "Avg per session"
-        let per_session_start = output.find("Per Session").expect("should have Per Session");
-        let after_per_session = &output[per_session_start..];
-        assert!(
-            !after_per_session.contains("Avg per session"),
-            "Per Session section should NOT contain 'Avg per session' (promoted to Summary)"
-        );
+        for view in [View::Dashboard, View::Both] {
+            let output = capture(|w| run_view(w, &store, None, view, None, None));
+            assert!(!output.contains("Avg"), "{output}");
+            assert!(!output.contains("10,000"), "{output}");
+        }
     }
 
     /// AD-AN-2: JSON output includes session_stats object with correct fields.

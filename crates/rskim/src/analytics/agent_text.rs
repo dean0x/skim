@@ -8,10 +8,10 @@ use super::Caller;
 
 /// Claude Code docs, Bash tool: an output above about 30,000 characters is
 /// saved to a file.
-const OUTPUT_LIMIT_CHARS: u64 = 30_000;
+pub(crate) const OUTPUT_LIMIT_CHARS: u64 = 30_000;
 
 /// Same source: the preview of a saved output has up to 2,000 characters.
-const PREVIEW_CHARS: u64 = 2_000;
+pub(crate) const PREVIEW_CHARS: u64 = 2_000;
 
 /// One of the two texts of a row.
 #[derive(Clone, Copy, Debug)]

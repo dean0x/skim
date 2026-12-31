@@ -33,18 +33,22 @@
 //!   directions fail silently.
 
 mod after_run;
-// Remove this `expect` when `skim stats` calls the module.
-#[cfg_attr(not(test), expect(dead_code, reason = "no reader yet"))]
 mod agent_text;
 mod command_rows;
 mod run_origin;
 mod schema;
+mod sources;
 mod unsaved;
 
 pub(crate) use after_run::{AfterRunView, record_after_run};
+pub(crate) use agent_text::{OUTPUT_LIMIT_CHARS, PREVIEW_CHARS};
 pub(crate) use command_rows::{
     CommandLabelRow, CommandRowFold, RawCommandGroup, TooManyCommandLabels,
 };
+
+#[cfg(test)]
+pub(crate) use sources::SourceTotals;
+pub(crate) use sources::{BySource, Source, SourceReport};
 
 use run_origin::{Caller, RunOrigin};
 
@@ -648,6 +652,9 @@ pub(crate) trait AnalyticsStore {
     fn query_daily(&self, _since: Option<i64>) -> anyhow::Result<Vec<DailyStats>> {
         Ok(vec![])
     }
+    fn query_sources(&self, _since: Option<i64>) -> anyhow::Result<SourceReport> {
+        Ok(SourceReport::default())
+    }
     fn query_by_command(&self, _since: Option<i64>) -> anyhow::Result<Vec<CommandStats>> {
         Ok(vec![])
     }
@@ -704,6 +711,15 @@ pub(crate) struct LedgerTotals {
     pub(crate) expansions: u64,
     pub(crate) passthrough_rows: u64,
     pub(crate) passthrough_eligible_rows: u64,
+    /// The same net apart for each source. Only the text views show it.
+    #[serde(skip)]
+    pub(crate) net_by_source: BySource<SourceNet>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SourceNet {
+    pub(crate) rows: u64,
+    pub(crate) net_tokens: i128,
 }
 
 impl LedgerTotals {
@@ -714,16 +730,21 @@ impl LedgerTotals {
 
     fn add(&mut self, row: &LedgerRow<'_>) {
         self.rows += 1;
+        let source = self.net_by_source.get_mut(Source::of(row.command_type));
+        source.rows += 1;
         let (Some(raw), Some(compressed)) = (row.raw, row.compressed) else {
             return;
         };
+        source.net_tokens += i128::from(raw) - i128::from(compressed);
         self.tokens_saved += u128::from(raw.saturating_sub(compressed));
         self.tokens_lost += u128::from(compressed.saturating_sub(raw));
         self.expansions += u64::from(compressed > raw);
     }
 
     fn add_passthrough(&mut self, row: &LedgerRow<'_>, program: Option<&str>) {
+        // A view after a run always differs from the raw text.
         if row.mode != "full"
+            && row.command_type != CommandType::AfterRun.as_str()
             && !program.is_some_and(|name| crate::cmd::RAW_BY_DESIGN_TOOLS.contains(&name))
         {
             self.passthrough_eligible_rows += 1;
@@ -735,6 +756,7 @@ impl LedgerTotals {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Ledger {
     pub(crate) headline: LedgerTotals,
+    pub(crate) by_source: BySource<LedgerTotals>,
     pub(crate) by_command: BTreeMap<String, LedgerTotals>,
     pub(crate) by_project: BTreeMap<String, LedgerTotals>,
     pub(crate) unknown_basis_full_rows: u64,
@@ -781,6 +803,9 @@ impl<'a> LedgerRow<'a> {
     fn command_key(&self, program: Option<&str>) -> String {
         if self.command_type == "file" {
             return file_command_key(self.mode);
+        }
+        if self.command_type == CommandType::AfterRun.as_str() {
+            return self.command_type.to_owned();
         }
         let safe = crate::cmd::session_sidecar::is_safe_marker_tool;
         let family = if safe(self.command_type) {
@@ -1705,6 +1730,9 @@ impl AnalyticsStore for AnalyticsDb {
     fn query_daily(&self, since: Option<i64>) -> anyhow::Result<Vec<DailyStats>> {
         self.query_daily(since)
     }
+    fn query_sources(&self, since: Option<i64>) -> anyhow::Result<SourceReport> {
+        SourceReport::query(&self.conn, since)
+    }
     fn query_by_command(&self, since: Option<i64>) -> anyhow::Result<Vec<CommandStats>> {
         self.query_by_command(since)
     }
@@ -1756,7 +1784,8 @@ impl AnalyticsStore for AnalyticsDb {
                 Some(totals) => totals,
                 None => projects.entry(row.project_path.to_owned()).or_default(),
             };
-            for totals in [&mut ledger.headline, command, project] {
+            let source = ledger.by_source.get_mut(Source::of(row.command_type));
+            for totals in [&mut ledger.headline, source, command, project] {
                 totals.add(&row);
                 totals.add_passthrough(&row, program);
             }

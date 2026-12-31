@@ -9,6 +9,10 @@ fn command_row_label(command_type: &str, original_cmd: &str, mode: &str) -> Stri
     if command_type == "file" {
         return file_command_key(mode);
     }
+    // The row holds no command text.
+    if command_type == CommandType::AfterRun.as_str() {
+        return "view after a run".to_owned();
+    }
 
     // A control character belongs to the word and makes that word unsafe.
     let mut words = original_cmd
