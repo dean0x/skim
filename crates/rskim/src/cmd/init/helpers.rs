@@ -27,6 +27,10 @@ pub(super) const SETTINGS_BACKUP: &str = "settings.json.bak";
 /// the same version string but `hook_is_current()` cannot detect they are
 /// different binaries.
 ///
+/// `skim init` can give the program of an npm install a second path. The path in
+/// the platform package is the one that stays the native program after an npm
+/// update (see [`super::npm_launcher::platform_binary`]).
+///
 /// Canonicalize failure (e.g., binary deleted while running) falls back to the
 /// raw path from `current_exe()` rather than failing.
 pub(crate) fn resolve_skim_binary() -> anyhow::Result<PathBuf> {
@@ -36,7 +40,8 @@ pub(crate) fn resolve_skim_binary() -> anyhow::Result<PathBuf> {
              hint: re-run `skim init` from the skim binary directly"
         )
     })?;
-    Ok(std::fs::canonicalize(&p).unwrap_or(p))
+    let p = std::fs::canonicalize(&p).unwrap_or(p);
+    Ok(super::npm_launcher::platform_binary(&p).unwrap_or(p))
 }
 
 /// Resolve a symlink to its absolute target path.

@@ -460,8 +460,22 @@ fn moved_guides(agent: AgentKind, env: &DetectionEnv) -> Vec<GuidanceTarget> {
         .collect()
 }
 
+/// The guide of an agent that is not installed. Only `~/.cursor` can hold a skim
+/// guide and not show its agent.
+fn guide_of_absent_agent(agent: AgentKind, env: &DetectionEnv) -> Option<GuidanceTarget> {
+    if agent != AgentKind::Cursor || env.is_installed(agent).unwrap_or(true) {
+        return None;
+    }
+    guidance_target(agent, &GuidanceScope::Global, env)
+        .ok()
+        .flatten()
+        .filter(holds_block)
+}
+
 /// The global guides that this command removes and that no agent reads now: the
-/// old Crush file, and at uninstall the guides in the folders that agents left.
+/// old Crush file, and at uninstall the guides in the folders that agents left
+/// and the guide of an agent that is not installed. An uninstall that names an
+/// agent removes the guide of that agent itself.
 pub(super) fn unused_guides(
     flags: &super::flags::InitFlags,
     env: &DetectionEnv,
@@ -482,6 +496,9 @@ pub(super) fn unused_guides(
                     .into_iter()
                     .map(|target| (agent, target)),
             );
+            if flags.agent.is_none() {
+                guides.extend(guide_of_absent_agent(agent, env).map(|target| (agent, target)));
+            }
         }
     }
     guides

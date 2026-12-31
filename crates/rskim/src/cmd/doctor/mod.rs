@@ -4,7 +4,8 @@
 //! wrapper dir, cache/analytics paths, and staleness vs. repository HEAD.
 //!
 //! Exit codes:
-//!   0 = healthy (a verified copy of the running binary on PATH is advisory)
+//!   0 = healthy (a verified copy of the running binary on PATH is advisory, and
+//!       the npm script that starts the running binary is healthy)
 //!   1 = drift (an unverified winner at another path, hook drift, or ≥1 commit behind HEAD)
 //!
 //! A hook that credibly declares dev mode (ADR-019 — `HOOK_DEV_MARKER` plus a
@@ -144,11 +145,13 @@ struct PathEntry {
     wins: bool,
     /// Byte proof for a winner at a different path.
     matches_running_bytes: bool,
+    /// A winner that is the npm script, and that script starts the running binary.
+    starts_running: bool,
 }
 
 /// Scan $PATH directories for `skim` executables and return ordered entries.
 ///
-/// Deduplicate by canonical path. Compare file bytes only for a winner at a
+/// Deduplicate by canonical path. Compare files only for a winner at a
 /// different path. The renderer can then report the verdict without file I/O.
 fn scan_path_for_skim(running_path: Option<&Path>) -> Vec<PathEntry> {
     let path_var = match std::env::var_os("PATH") {
@@ -174,7 +177,7 @@ fn scan_path_for_skim(running_path: Option<&Path>) -> Vec<PathEntry> {
             continue;
         }
 
-        let is_running = running_path.map(|rp| rp == canonical).unwrap_or(false);
+        let is_running = running_path.is_some_and(|running| is_same_file(&canonical, running));
 
         let wins = !winner_set;
         if wins {
@@ -184,6 +187,10 @@ fn scan_path_for_skim(running_path: Option<&Path>) -> Vec<PathEntry> {
         let info = query_binary_info(&canonical);
         let matches_running_bytes =
             wins && !is_running && path_matches_running_bytes(&canonical, running_path);
+        let starts_running = wins
+            && !is_running
+            && running_path
+                .is_some_and(|running| crate::cmd::init::script_starts(&canonical, running));
 
         entries.push(PathEntry {
             path: canonical,
@@ -192,10 +199,17 @@ fn scan_path_for_skim(running_path: Option<&Path>) -> Vec<PathEntry> {
             is_running,
             wins,
             matches_running_bytes,
+            starts_running,
         });
     }
 
     entries
+}
+
+/// The same path, or a hard link to the same file: `skim init` makes one in an npm folder.
+fn is_same_file(candidate: &Path, running: &Path) -> bool {
+    candidate == running
+        || crate::file_id_at(candidate).is_some_and(|id| crate::file_id_at(running) == Some(id))
 }
 
 /// Without a known running path or a successful comparison, there is no proof.
@@ -339,6 +353,8 @@ fn query_binary_commit_flag(path: &std::path::Path) -> Option<String> {
 ///
 /// A winner at a different path is advisory only with matching file bytes
 /// and known version and commit values that match the running binary exactly.
+/// The npm script that starts the running binary is healthy when its version
+/// and commit are those of the running binary.
 fn print_path_section(
     entries: &[PathEntry],
     compiled_version: &str,
@@ -369,6 +385,11 @@ fn print_path_section(
                 && entry.commit.as_deref() == Some(compiled_commit)
             {
                 tags.push("[⚠ same bytes as the running binary]");
+            } else if entry.starts_running
+                && entry.version.as_deref() == Some(compiled_version)
+                && entry.commit.as_deref().unwrap_or("unknown") == compiled_commit
+            {
+                tags.push("[starts the running binary through Node]");
             } else {
                 tags.push("[WINS — not the running binary]");
                 drift = true;
@@ -820,8 +841,9 @@ fn print_guidance_section() {
     }
 }
 
-/// Mark each project file whose first agent takes no project install here, so
-/// that the remedy is a command that works in this folder.
+/// Mark each project file whose first agent takes no project install here, and
+/// each global file whose only reader is an agent that is not installed. Then the
+/// remedy is a command that fits.
 fn mark_global_setups(
     facts: &mut [crate::cmd::init::GuidanceFact],
     env: &crate::cmd::session::DetectionEnv,
@@ -834,6 +856,11 @@ fn mark_global_setups(
             && project_install_is_global(agent, env)
         {
             fact.scope = FileScope::ProjectOfGlobalSetup;
+        }
+        if let (FileScope::Global, &[Reader::Agent(agent)]) = (fact.scope, &fact.readers[..])
+            && !env.is_installed(agent).unwrap_or(true)
+        {
+            fact.scope = FileScope::GlobalOfAbsentAgent;
         }
     }
 }
@@ -880,10 +907,14 @@ fn guidance_line(fact: &crate::cmd::init::GuidanceFact, version: &str) -> String
     let path = crate::cmd::display_path(&fact.shown);
     let remedy = guidance_remedy(fact);
     let verb = match fact.scope {
-        FileScope::ProjectOfGlobalSetup => "remove",
+        FileScope::ProjectOfGlobalSetup | FileScope::GlobalOfAbsentAgent => "remove",
         FileScope::Global | FileScope::Project => "replace",
     };
     let (glyph, detail) = match &fact.state {
+        GuidanceState::Current if fact.scope == FileScope::GlobalOfAbsentAgent => (
+            "⚠",
+            format!("current (v{version}), but the agent is not installed — {remedy} to remove it"),
+        ),
         GuidanceState::Current => ("✓", format!("current (v{version})")),
         GuidanceState::Stale {
             marker: Marker::Semver(found),
@@ -937,6 +968,9 @@ fn guidance_remedy(fact: &crate::cmd::init::GuidanceFact) -> String {
     match (agent, fact.scope) {
         (None, _) => "run `skim init`".to_string(),
         (Some(agent), FileScope::Global) => format!("run `skim init --agent {agent}`"),
+        (Some(agent), FileScope::GlobalOfAbsentAgent) => {
+            format!("run `skim init --uninstall --agent {agent}`")
+        }
         (Some(agent), FileScope::Project) => {
             format!("run `skim init --project --agent {agent}` in this folder")
         }
@@ -1530,6 +1564,7 @@ mod tests {
             is_running: true,
             wins: true,
             matches_running_bytes: false,
+            starts_running: false,
         }];
         let drift = print_path_section(&entries, "2.11.0", "abc1234");
         assert!(!drift, "running binary winning must not report drift");
@@ -1569,6 +1604,7 @@ mod tests {
                 commit: Some("abc1234".to_string()),
                 is_running: false,
                 wins: true,
+                starts_running: false,
             };
             assert_eq!(
                 print_path_section(&[entry], "2.11.0", "abc1234"),
@@ -1601,9 +1637,42 @@ mod tests {
                 is_running: false,
                 wins: true,
                 matches_running_bytes: true,
+                starts_running: false,
             };
             assert!(
                 print_path_section(&[entry], "2.11.0", compiled_commit),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_print_path_section_npm_script_needs_exact_version_and_commit() {
+        for (case, version, commit, compiled_commit, expected_drift) in [
+            ("same build", "2.11.0", Some("abc1234"), "abc1234", false),
+            ("build with no commit", "2.11.0", None, "unknown", false),
+            (
+                "another version",
+                "2.11.1",
+                Some("abc1234"),
+                "abc1234",
+                true,
+            ),
+            ("another commit", "2.11.0", Some("def5678"), "abc1234", true),
+            ("missing commit", "2.11.0", None, "abc1234", true),
+        ] {
+            let entry = PathEntry {
+                path: PathBuf::from("/npm/lib/node_modules/rskim/bin/skim"),
+                version: Some(version.to_owned()),
+                commit: commit.map(str::to_owned),
+                is_running: false,
+                wins: true,
+                matches_running_bytes: false,
+                starts_running: true,
+            };
+            assert_eq!(
+                print_path_section(&[entry], "2.11.0", compiled_commit),
+                expected_drift,
                 "{case}"
             );
         }

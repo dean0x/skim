@@ -49,6 +49,10 @@ impl Setup {
         let home = TempDir::new().expect("home");
         for (folder, _) in agents {
             fs::create_dir_all(home.path().join(folder)).expect("agent folder");
+            // An empty `~/.cursor` does not show Cursor.
+            if *folder == ".cursor" {
+                fs::write(home.path().join(".cursor/argv.json"), "{}").expect("agent file");
+            }
         }
         Self { home }
     }
