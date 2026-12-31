@@ -10,8 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 In a large project, a `skim search` for several words now finds the right files more often.
 The first page mixes the order of 3.19.0 with a second order that gives rare words more weight.
 A listed code file can point to one more definition.
+After a global npm install on macOS or Linux, `skim init` lets the `skim` command start without Node.
+It also names Devin CLI and Grok Build correctly.
 
-**After the upgrade, run `skim init` again.** It updates the search guidance for your agent.
+**After the upgrade, run `skim init` again.** It updates the search guidance for your agent, and after an npm install the start of the `skim` command.
 Use the same `--agent` and `--project` options as the first time.
 
 **Read this before you upgrade:**
@@ -33,9 +35,16 @@ Use the same `--agent` and `--project` options as the first time.
 - A word search can point to one more definition in a code file, the extra definition.
   Its name, comment and body hold at least two of the words that count. It needs no word in its name.
   A file has at most three `def` pointers. C and C++ functions get no extra definition. In JSON, it is `extra_definition`.
+- `skim init` finds Grok Build and adds a marked block to `~/.grok/AGENTS.md`.
+  It does not make this file if the folder holds a guide with another name, for example `CLAUDE.md`.
 
 ### Changed
 
+- After a global npm install on macOS or Linux, the `skim` command is a Node script that starts the native program.
+  `skim init` now puts the native program in the place of this script.
+  On one Mac with Node 22, a small read took 10 ms instead of 43 ms, and `skim --version` took 5 ms instead of 38 ms.
+  An npm update brings the script back, and all commands still work. Run `skim init` again after each update.
+  Installs with pnpm, Yarn or Bun, project installs, npx and Windows keep the script. It also stays if `skim init` sets up no agent.
 - The page of a list of words mixes two lists. It takes one file from each list in turn, ten places from each.
   A file shows one time. Then the rest of the first list follows.
   The first list has the order of 3.19.0. The second list uses only the words that count.
@@ -62,6 +71,13 @@ Use the same `--agent` and `--project` options as the first time.
   The block shows at most ten links. The links of files that the first list holds come before the links that only the second list brings.
 - The CPU time of a search for several words stays about the same as in 3.20.0.
   In six projects, with known questions, the average is from 1.1% less to 1.6% more.
+
+### Fixed
+
+- `skim init` calls Devin CLI by its name. Before, it said "Windsurf". The file is the same: `~/.devin/rules/skim.md`.
+- `skim init` does not take an empty `~/.cursor` folder, or one that holds only the rule of skim, for an install of Cursor.
+  `skim init --uninstall` still removes that rule.
+- `skim doctor` accepts the Node script of a global npm install if it starts the running program. Before, it reported drift with exit code 1.
 
 ### Known limits
 

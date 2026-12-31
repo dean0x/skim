@@ -88,7 +88,9 @@ fn verify_agent_installed(
         AgentKind::Crush => ("crush", "Install Crush: npm install -g @charmland/crush"),
         AgentKind::ClaudeCode => return Ok(()),
     };
-    if !(env.is_installed(agent)? || named && crate::runner::program_resolves(program)) {
+    let named_and_there =
+        || named && (state.config_dir.is_dir() || crate::runner::program_resolves(program));
+    if !(env.is_installed(agent)? || named_and_there()) {
         anyhow::bail!(
             "{} does not appear to be installed (config dir not found: {})\nhint: {}",
             agent.display_name(),
@@ -337,7 +339,8 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
     } else {
         run_install_auto_detect(flags, &det_env, &mut reports)
     };
-    let wrappers = if reports.iter().any(|report| !report.failed) {
+    let installed_one = reports.iter().any(|report| !report.failed);
+    let wrappers = if installed_one {
         maybe_install_wrappers(flags)
     } else {
         Ok(None)
@@ -346,6 +349,10 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
     if !flags.dry_run && !reports.is_empty() {
         let installed = wrappers.as_ref().ok().and_then(Option::as_ref);
         install_report::print(flags, &reports, installed);
+    }
+    // A project install changes nothing outside the project.
+    if installed_one && !flags.project {
+        super::npm_launcher::use_native_program(flags.dry_run);
     }
     match (outcome, wrappers) {
         (Err(error), Err(wrapper_error)) => {

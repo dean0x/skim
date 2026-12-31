@@ -2904,7 +2904,8 @@ fn test_project_hooks_refuse_dangling_agent_folders_inside_or_outside() {
 #[test]
 fn test_project_hooks_auto_detect_installs_other_agents_after_a_refusal() {
     let fixture = ProjectHooks::new();
-    fixture.sandbox.config_dir(".cursor");
+    let cursor = fixture.sandbox.config_dir(".cursor");
+    fs::write(cursor.join("argv.json"), "{}").unwrap();
     let link = fixture.link(".cursor", &fixture.outside);
 
     fixture.check_outside(|| {

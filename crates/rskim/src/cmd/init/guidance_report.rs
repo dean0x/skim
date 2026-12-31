@@ -32,6 +32,8 @@ use crate::cmd::session::{AgentKind, DetectionEnv};
 pub(crate) enum FileScope {
     /// In the home folder (or the folder a config variable names).
     Global,
+    /// In the home folder, for an agent that is not installed.
+    GlobalOfAbsentAgent,
     /// In the project folder, the current folder of the command.
     Project,
     /// In a project folder where the agent has only its global setup, such as the
@@ -192,7 +194,7 @@ impl Report {
     /// Add the file of every guidance-only target whose agent is installed.
     fn add_targets(&mut self, env: &DetectionEnv) {
         for agent in TARGETS {
-            let reader = Reader::Target(agent.name);
+            let reader = Reader::Target(agent.shown_name(env));
             match agent.resolve(env) {
                 // The agent is not installed.
                 None => {}
