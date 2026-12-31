@@ -187,7 +187,7 @@ JSON v1 prints one line and has no `by_original_cmd` field. `ledger.by_command` 
 After `skim rewrite --hook` sent a view for a `PostToolUse` input, `record_after_run` (`analytics/after_run.rs`) writes one `after-run` row. It holds no command text and no output text.
 
 - It has its own open. Do not use `AnalyticsDb::open`, `open_default` or `persist_record` there: they migrate, change the file and print a cause.
-- It writes only to a database that exists and has the columns. It waits at most 50 ms for a lock. A failure gives no row and no message.
+- It writes only to a database that exists and has each additive column with its type (`schema::has_additive_columns`). It waits at most 50 ms for a lock. A failure gives no row and no message.
 - Its close runs no checkpoint, so `analytics.db-wal` and `analytics.db-shm` stay until the next normal write.
 - Such a row is not in the passthrough rate of the ledger: a view always differs from the raw text.
 

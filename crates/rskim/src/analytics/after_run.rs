@@ -12,7 +12,7 @@ use rusqlite::{Connection, DatabaseName, OpenFlags};
 use super::{
     AnalyticsDb, Caller, CommandType, Delivery, RawBasis, RunOrigin, TextChars, TokenSavingsRecord,
     analytics_db_path, count_tokens_bounded, is_safe_session_id, now_unix_secs, savings_percentage,
-    sidecar_exists, sqlite_read_only_uri,
+    schema, sidecar_exists, sqlite_read_only_uri,
 };
 
 /// The limit of all waits for a lock in one write.
@@ -46,6 +46,7 @@ fn write_row(path: &Path, view: &AfterRunView<'_>) -> anyhow::Result<()> {
     db.conn.execute_batch("BEGIN IMMEDIATE")?;
     // The timeout is for each statement. Only the first one can use it.
     db.conn.busy_timeout(Duration::ZERO)?;
+    ensure_columns(&db.conn)?;
     db.record(&record)?;
     db.conn.execute_batch("COMMIT")?;
     Ok(())
@@ -128,6 +129,17 @@ fn check_columns(file: &Path) -> anyhow::Result<()> {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_URI,
     )?;
+    ensure_columns(&conn)?;
     conn.prepare(AnalyticsDb::INSERT_ROW)?;
+    Ok(())
+}
+
+/// The normal write refuses a column of another type in its migration. This write
+/// runs no migration, so it asks.
+fn ensure_columns(conn: &Connection) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        schema::has_additive_columns(conn)?,
+        "The analytics database does not have the columns of this row"
+    );
     Ok(())
 }

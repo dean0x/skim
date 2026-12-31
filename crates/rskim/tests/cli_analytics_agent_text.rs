@@ -254,7 +254,7 @@ fn a_command_row_counts_the_characters_of_both_texts() {
     }
 }
 
-/// `git status` counts its tokens on the worker, `--show-stats` before it.
+/// The worker counts the tokens. With `--show-stats`, the main thread does it.
 #[test]
 fn a_wrapped_tool_row_counts_characters_with_and_without_show_stats() {
     let case = Case::new();

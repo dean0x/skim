@@ -373,6 +373,26 @@ fn an_old_database_stays_as_it_is() {
     assert_eq!(case.total_rows(), 0);
 }
 
+/// The normal write refuses such a column, so the hook must not fill it.
+#[test]
+fn a_column_of_another_type_gets_no_row() {
+    let answer = answer();
+    let case = Case::with_database();
+    let other = Connection::open(case.db()).unwrap();
+    other
+        .execute_batch(
+            "ALTER TABLE token_savings DROP COLUMN raw_chars;
+             ALTER TABLE token_savings ADD COLUMN raw_chars TEXT;",
+        )
+        .unwrap();
+    assert!(case.sidecar("-wal").exists() && case.sidecar("-shm").exists());
+    case.assert_only_the_answer("open", &answer);
+    drop(other);
+    assert!(!case.sidecar("-wal").exists());
+    case.assert_only_the_answer("closed", &answer);
+    assert_eq!(case.total_rows(), 1);
+}
+
 #[test]
 fn a_read_only_database_gives_the_same_answer_and_no_file() {
     let answer = answer();
@@ -448,6 +468,39 @@ fn assert_quick_with_a_lock(journal_mode: &str, lock: &str) {
 fn a_locked_database_does_not_hold_the_hook() {
     assert_quick_with_a_lock("WAL", "BEGIN IMMEDIATE");
     assert_quick_with_a_lock("DELETE", "BEGIN EXCLUSIVE");
+}
+
+/// The shortest of some runs, so that a busy machine does not decide the result.
+#[test]
+fn a_lock_adds_less_than_100_ms_to_the_hook() {
+    let case = Case::with_database();
+    let shortest = || {
+        (0..7)
+            .map(|_| {
+                let start = Instant::now();
+                assert_quiet("timed", &case.run(&input()));
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    // An open reader keeps the WAL files, so both cases take the same path.
+    let holder = Connection::open(case.db()).unwrap();
+    holder
+        .execute_batch("PRAGMA user_version; SELECT * FROM token_savings;")
+        .unwrap();
+    let free = shortest();
+    assert_eq!(case.total_rows(), 8);
+
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let locked = shortest();
+    holder.execute_batch("ROLLBACK").unwrap();
+
+    assert_eq!(case.total_rows(), 8);
+    assert!(
+        locked < free + Duration::from_millis(100),
+        "locked {locked:?}, free {free:?}"
+    );
 }
 
 #[test]

@@ -440,9 +440,19 @@ pub(super) fn validate_raw_basis_columns(conn: &Connection) -> anyhow::Result<()
 /// True if the table has each column that tells what the agent would get for a
 /// run. A column of another type belongs to another lineage: do not read it.
 pub(super) fn has_run_facts(conn: &Connection) -> anyhow::Result<bool> {
+    has_sets(conn, &[&RAW_BASIS_SET, &AGENT_TEXT_SET])
+}
+
+/// True if a writer that runs no migration can store a row: each additive column
+/// is there with the type that [`reconcile_additive_columns`] requires.
+pub(super) fn has_additive_columns(conn: &Connection) -> anyhow::Result<bool> {
+    has_sets(conn, &ADDITIVE_SETS)
+}
+
+fn has_sets(conn: &Connection, sets: &[&ColumnSet]) -> anyhow::Result<bool> {
     let existing = declared_columns(conn)?;
-    let mut needed = [&RAW_BASIS_SET, &AGENT_TEXT_SET]
-        .into_iter()
+    let mut needed = sets
+        .iter()
         .flat_map(|set| set.columns.iter().map(|&column| (set.label, column)));
     Ok(needed.all(|(label, column)| {
         has_declared_column(conn, &existing, label, column).unwrap_or(false)
