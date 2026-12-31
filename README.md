@@ -115,7 +115,7 @@ In Hono, the first command goes from `decodeHeader` to `verifyWithJwks` to the J
 One command, no questions. `skim init` finds your agents and teaches them to read structure without the bodies and to search by definition: Claude Code, Codex, Gemini, Copilot, Crush, Cursor, Kiro, Roo Code, Cline, Augment, Windsurf, Devin CLI and Grok Build.
 Skim works in Codex through `AGENTS.md`. For the Cursor desktop app, run `skim init --agent cursor --project` in your project.
 
-**Private by design.** One Rust binary. No account, no telemetry. Run `skim stats` to see how many tokens you have saved.
+**Private by design.** One Rust binary. No account, no telemetry. Run `skim stats` to see how many tokens skim did not send to your agent.
 
 | Install with | Command |
 |---|---|
