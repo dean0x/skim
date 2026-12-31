@@ -172,13 +172,15 @@ JSON v1 prints one line and has no `by_original_cmd` field. `ledger.by_command` 
 
 `analytics/sources.rs` reads them (`SourceReport`), `cmd/stats/sources.rs` prints them. The sources are file reads (`file`), views after a run (`after-run`) and commands (each other type).
 
-- **No text view adds the sources, and none calls the numbers saved.** Write "not sent" and name the text of the comparison. The By tables of the dashboard keep their columns. The older JSON keys add the sources. `tests/cli_stats_sources.rs` checks this.
+- **No text view adds the sources, and none calls the numbers saved.** Write "not sent" and name the text of the comparison. The By tables of the dashboard keep their columns, below the line "Compared with the full text:". The older JSON keys add the sources. `tests/cli_stats_sources.rs` checks this.
 - **The rows are facts. The rule is in one pure function**, `agent_text` (`analytics/agent_text.rs`). It gets all rows of one `run_id`, because they are the parts of one output. A change of the rule also applies to stored rows.
 - The two numbers of a line cover the same runs. The full text uses `raw_tokens`. The agent text uses `window_raw_tokens` for a window row.
 - These rows go to the "Rows without the second number" lines: a NULL `run_id`, a Claude Code run with a missing character count, and a run with more than one source or caller. Nothing guesses.
 - If one column of the raw-basis or agent-text list is absent or has another type, each row counts as a row without the second number. An absent `caller` column must not read as "another caller".
 - `--since` never cuts a run: the query takes all rows of a run with one row in the period.
 - The query sorts by `run_id` in SQL and keeps one run in memory.
+- `record_file_ops` writes the rows of one run in one transaction (`record_run`). A part of a run gives a wrong number, because the rows share one limit.
+- The recorder reads a source again only if it is a regular file. A second open of a named pipe never ends. A second read that is empty, but was not at first, gives no character count.
 - Raw file-tool streams store bytes as tokens on both sides. Their difference is 0, but a size or a percentage over them is wrong. So the summary shows neither.
 - The start mark is the later of `agent_text_opened_at` and `agent_text_reset_at`. With no mark, the report names no date.
 

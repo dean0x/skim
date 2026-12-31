@@ -518,6 +518,9 @@ fn a_failed_write_prints_nothing_with_debug_on() {
 fn the_next_skim_run_sees_the_row_and_can_write() {
     let case = Case::with_database();
     case.run(&input());
+    for suffix in ["-wal", "-shm"] {
+        assert!(case.sidecar(suffix).exists(), "{suffix}: no checkpoint");
+    }
 
     let stats = common::skim_sandboxed(case.home.path())
         .args(["stats", "--format", "json"])

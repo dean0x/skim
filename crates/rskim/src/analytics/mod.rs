@@ -58,7 +58,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use rayon::prelude::*;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
 
 use crate::output::Served;
@@ -1297,6 +1297,17 @@ impl AnalyticsDb {
         Ok(())
     }
 
+    /// Record all rows of one run, or none of them: they share one output limit, so
+    /// a part of a run gives a wrong number.
+    fn record_run(&self, records: &[TokenSavingsRecord]) -> anyhow::Result<()> {
+        let run = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        for record in records {
+            self.record(record)?;
+        }
+        run.commit()?;
+        Ok(())
+    }
+
     /// Query aggregate summary — all three series in one pass.
     ///
     /// # Read by name, never by position
@@ -2311,7 +2322,9 @@ fn count_tokens_bounded(text: &str) -> usize {
 
 /// Source of the raw text for background tokenization.
 ///
-/// - `Reread(path)`: single file — re-read from disk on the background thread.
+/// - `Reread(path)`: single file — re-read from disk on the background thread, but
+///   only a regular file. A pipe gives its text once, and a second open waits for a
+///   writer that never comes.
 /// - `Inline(text)`: stdin — retain the buffer in-memory (stdin cannot be re-read).
 pub(crate) enum RawSource {
     Reread(PathBuf),
@@ -2321,7 +2334,8 @@ pub(crate) enum RawSource {
 impl RawSource {
     fn read(self) -> Option<String> {
         match self {
-            Self::Reread(path) => crate::process::read_source(&path).ok(),
+            Self::Reread(path) if path.is_file() => crate::process::read_source(&path).ok(),
+            Self::Reread(_) => None,
             Self::Inline(text) => Some(text),
         }
     }
@@ -2369,6 +2383,9 @@ impl FileCounts {
 
     /// Resolve counts on the worker. If the source cannot be read, a row with
     /// known tokens has no character counts, and any other row is skipped.
+    ///
+    /// The same holds if the source is empty now, but was not at the first read. On
+    /// macOS, `/dev/stdin` of a file stays at the end of that file.
     fn measure(self) -> Option<(usize, usize, RawBasis, Option<TextChars>)> {
         match self {
             Self::Known {
@@ -2376,8 +2393,10 @@ impl FileCounts {
                 compressed,
                 texts,
             } => {
-                let chars =
-                    texts.and_then(|(source, view)| Some(TextChars::of(&source.read()?, &view)));
+                let chars = texts.and_then(|(source, view)| {
+                    let text = source.read().filter(|text| raw == 0 || !text.is_empty())?;
+                    Some(TextChars::of(&text, &view))
+                });
                 Some((raw, compressed, RawBasis::Whole, chars))
             }
             Self::Tokenize {
@@ -2385,7 +2404,9 @@ impl FileCounts {
                 compressed,
                 window,
             } => {
-                let text = raw.read()?;
+                let text = raw
+                    .read()
+                    .filter(|text| compressed.is_empty() || !text.is_empty())?;
                 let asked = window.map_or(text.as_str(), |window| window.slice(&text));
                 let basis = window.map_or(RawBasis::Whole, |_| RawBasis::Window {
                     tokens: count_tokens_bounded(asked),
@@ -2524,7 +2545,7 @@ fn file_op_notice_cost(
 ///
 /// - Captures `project_path` from the main thread before the spawn.
 /// - Tokenizes in PARALLEL (rayon) when counts are not yet known.
-/// - Persists SERIALLY to avoid SQLite write contention.
+/// - Persists all rows in one transaction, so a run is stored whole or not at all.
 /// - Uses `register_thread` so `flush_pending()` joins before exit (fixes PF-001).
 ///
 /// Returns immediately (non-blocking).  When `enabled` is false or `rows` is
@@ -2582,30 +2603,17 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
         // `super::schema` unobservable on the only path most machines exercise.
         match AnalyticsDb::open_default() {
             Ok(db) => {
-                let total = records.len();
-                let mut failed = 0usize;
-                let mut first_err = None;
-                for rec in &records {
-                    if let Err(e) = db.record(rec) {
-                        failed += 1;
-                        if first_err.is_none() {
-                            first_err = Some(e);
-                        }
-                    }
+                if records.is_empty() {
+                    return;
                 }
-                // ONE line for the whole batch, not one per row: the failures
-                // this exists to surface are schema-level, so they fail every
-                // row of every batch, and N identical lines would bury whatever
-                // the reader was actually debugging.
-                if let Some(e) = first_err {
+                if let Err(e) = db.record_run(&records) {
                     crate::debug_log!(
-                        "[skim:debug] analytics: {failed} of {total} file-op records discarded; first error: {e}"
+                        "[skim:debug] analytics: {} file-op records discarded: {e}",
+                        records.len()
                     );
                     unsaved::note(&e);
                 }
-                if total > 0 {
-                    db.maybe_prune();
-                }
+                db.maybe_prune();
             }
             Err(e) => {
                 crate::debug_log!("[skim:debug] analytics: open_default failed: {e}");
@@ -3063,6 +3071,29 @@ mod tests {
         .unwrap();
 
         assert_eq!(counts.measure(), Some((123, 45, RawBasis::Whole, None)));
+    }
+
+    #[test]
+    fn a_second_read_with_no_text_gives_no_wrong_count() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let counts = |known, view: &str| {
+            FileCounts::for_read(known, None, view.into(), || {
+                Some(RawSource::Reread(file.path().to_path_buf()))
+            })
+            .unwrap()
+            .measure()
+        };
+
+        assert_eq!(
+            counts((Some(123), Some(45)), "served"),
+            Some((123, 45, RawBasis::Whole, None))
+        );
+        assert_eq!(counts((None, None), "served"), None);
+
+        // A file that was empty at the first read too.
+        let empty = Some((0, 0, RawBasis::Whole, Some(TextChars::of("", ""))));
+        assert_eq!(counts((Some(0), Some(0)), ""), empty);
+        assert_eq!(counts((None, None), ""), empty);
     }
 
     #[test]

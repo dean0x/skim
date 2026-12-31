@@ -260,21 +260,152 @@ fn a_wrapped_tool_row_counts_characters_with_and_without_show_stats() {
     let case = Case::new();
     let stubs = TempDir::new().unwrap();
     let body: String = (0..200)
-        .map(|n| format!("src/é{n}.rs:{n}: a warning of the tool\n"))
+        .map(|n| format!("gcc -c src/é{n}.c -o é{n}.o\n"))
         .collect();
     common::make_stub(stubs.path(), "make", &body, "", 0);
 
     for args in [&["make"][..], &["make", "--show-stats"]] {
-        stdout_of(
+        let view = stdout_of(
             case.skim()
                 .args(args)
                 .env("PATH", common::stub_path(stubs.path())),
         );
         let rows = case.rows();
         let row = rows.last().unwrap();
-        assert!(row.view_chars.is_some(), "{row:?}");
-        assert_eq!(row.raw_chars, Some(body.chars().count()), "{row:?}");
+        let raw = body.chars().count();
+        let printed = view.chars().count();
+        assert!(printed < raw, "the view is shorter: {view}");
+        assert_eq!(row.raw_chars, Some(raw), "{row:?}");
+        assert!(
+            printed.abs_diff(row.view_chars.unwrap()) <= 1,
+            "{printed} printed: {row:?}"
+        );
     }
+}
+
+/// Run `cmd` and stop it if it does not end.
+#[cfg(unix)]
+fn output_in_time(cmd: &mut std::process::Command) -> std::process::Output {
+    use std::time::{Duration, Instant};
+
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > end {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("skim did not end");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// A pipe gives its text one time. A second open waits for a writer that never comes.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_read_only_once() {
+    let case = Case::new();
+    let file = case.write("a.rs", SOURCE);
+    stdout_of(case.skim().arg(&file));
+
+    for (args, rows_after) in [(&["--show-stats"][..], 2), (&[], 2)] {
+        let pipe = case.src().join(format!("pipe{}.rs", args.len()));
+        let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: mkfifo takes a NUL-terminated path and a mode; both are valid.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // Not joined: it waits for a reader, also when skim fails before the read.
+        let writer = pipe.clone();
+        std::thread::spawn(move || std::fs::write(writer, SOURCE));
+
+        let mut cmd = std::process::Command::new(common::skim_bin());
+        cmd.arg(&pipe)
+            .args(args)
+            .env("SKIM_ANALYTICS_DB", case.db())
+            .env("SKIM_CACHE_DIR", case.dir.path().join("state/cache"))
+            .env_remove("SKIM_DISABLE_ANALYTICS")
+            .env_remove("SKIM_PASSTHROUGH")
+            .env_remove(CALLER_VAR);
+        let output = output_in_time(&mut cmd);
+
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("pub fn one"),
+            "{args:?}: {output:?}"
+        );
+        let rows = case.rows();
+        // With no count from the first read, there is nothing to store.
+        assert_eq!(rows.len(), rows_after, "{args:?}: {rows:?}");
+        assert_eq!((rows[1].raw_chars, rows[1].view_chars), (None, None));
+    }
+}
+
+/// On macOS, a second read of a redirected stdin starts at the end of the file.
+#[cfg(unix)]
+#[test]
+fn an_input_that_is_used_up_does_not_count_as_an_empty_text() {
+    let case = Case::new();
+    let file = case.write("a.rs", SOURCE);
+
+    let mut cmd = std::process::Command::new(common::skim_bin());
+    cmd.args(["/dev/stdin", "--language=rust", "--show-stats"])
+        .stdin(std::fs::File::open(&file).unwrap())
+        .env("SKIM_ANALYTICS_DB", case.db())
+        .env("SKIM_CACHE_DIR", case.dir.path().join("state/cache"))
+        .env_remove("SKIM_DISABLE_ANALYTICS")
+        .env_remove("SKIM_PASSTHROUGH")
+        .env_remove(CALLER_VAR);
+    let output = output_in_time(&mut cmd);
+
+    assert!(output.status.success(), "{output:?}");
+    let rows = case.rows();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    // Linux opens the file again from its start.
+    assert!(
+        matches!(rows[0].raw_chars, None | Some(1..)),
+        "a text with tokens has characters: {rows:?}"
+    );
+}
+
+/// The rows of one run share one limit, so a part of them gives a wrong number.
+#[test]
+fn a_failed_write_leaves_no_part_of_a_run() {
+    let case = Case::new();
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        case.write(name, SOURCE);
+    }
+    stdout_of(case.skim().arg(case.src().join("a.rs")));
+    Connection::open(case.db())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stop BEFORE INSERT ON token_savings
+             WHEN (SELECT COUNT(*) FROM token_savings) >= 2
+             BEGIN SELECT RAISE(ABORT, 'no more rows'); END;",
+        )
+        .unwrap();
+
+    let output = case
+        .skim()
+        .arg(case.src())
+        .env("SKIM_DEBUG", "1")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(case.rows().len(), 1, "{:?}", case.rows());
+    assert!(
+        stderr.contains("[skim:debug] analytics: 3 file-op records discarded: "),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("[skim] this run is not in skim stats: "),
+        "{stderr}"
+    );
 }
 
 #[test]
