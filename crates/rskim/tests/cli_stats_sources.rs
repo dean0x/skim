@@ -479,7 +479,14 @@ fn stats_reads_a_database_without_the_new_facts() {
         assert_eq!(json["sources"]["commands"]["runs"], 0, "{state}");
         assert_eq!(json["sources"].get("counted_from"), None, "{state}");
         case.stats(&["--verbose"]);
+        case.db
+            .execute_batch(
+                "UPDATE token_savings SET timestamp = timestamp - 8 * 24 * 60 * 60
+                 WHERE command_type = 'after-run'",
+            )
+            .unwrap();
         let recent = case.stats(&["--since=7d"]);
+        assert_eq!(other_rows(&recent, AFTER_RUN), None, "{state}: {recent}");
         assert_eq!(
             other_rows(&recent, FILE_READS).unwrap(),
             ["1", "300,600"],

@@ -254,32 +254,42 @@ fn a_command_row_counts_the_characters_of_both_texts() {
     }
 }
 
-/// The worker counts the tokens. With `--show-stats`, the main thread does it.
+/// The worker counts the tokens. With `--show-stats`, the main thread does it for a
+/// lint tool, but not for a build tool.
 #[test]
 fn a_wrapped_tool_row_counts_characters_with_and_without_show_stats() {
     let case = Case::new();
     let stubs = TempDir::new().unwrap();
-    let body: String = (0..200)
+    let make: String = (0..200)
         .map(|n| format!("gcc -c src/é{n}.c -o é{n}.o\n"))
         .collect();
-    common::make_stub(stubs.path(), "make", &body, "", 0);
+    let mypy: String = (0..100)
+        .map(|n| {
+            format!(
+                r#"{{"file": "src/é.py", "line": {n}, "column": 4, "message": "Name x is not defined", "hint": null, "code": "name-defined", "severity": "error"}}"#
+            ) + "\n"
+        })
+        .collect();
 
-    for args in [&["make"][..], &["make", "--show-stats"]] {
-        let view = stdout_of(
-            case.skim()
-                .args(args)
-                .env("PATH", common::stub_path(stubs.path())),
-        );
-        let rows = case.rows();
-        let row = rows.last().unwrap();
-        let raw = body.chars().count();
-        let printed = view.chars().count();
-        assert!(printed < raw, "the view is shorter: {view}");
-        assert_eq!(row.raw_chars, Some(raw), "{row:?}");
-        assert!(
-            printed.abs_diff(row.view_chars.unwrap()) <= 1,
-            "{printed} printed: {row:?}"
-        );
+    for (tool, body) in [("make", make), ("mypy", mypy)] {
+        common::make_stub(stubs.path(), tool, &body, "", 0);
+        for args in [&[tool][..], &[tool, "--show-stats"]] {
+            let view = stdout_of(
+                case.skim()
+                    .args(args)
+                    .env("PATH", common::stub_path(stubs.path())),
+            );
+            let rows = case.rows();
+            let row = rows.last().unwrap();
+            let raw = body.chars().count();
+            let printed = view.chars().count();
+            assert!(printed < raw, "{args:?}: the view is shorter: {view}");
+            assert_eq!(row.raw_chars, Some(raw), "{args:?}: {row:?}");
+            assert!(
+                printed.abs_diff(row.view_chars.unwrap()) <= 1,
+                "{args:?}: {printed} printed: {row:?}"
+            );
+        }
     }
 }
 
