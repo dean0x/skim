@@ -3,7 +3,7 @@
 //! The command is built from the arguments of the user, and only for the
 //! mistakes in this list:
 //! - a path after the pattern (the `rg PATTERN PATH` form);
-//! - `-l` or `-c` with a list of words;
+//! - `-c` with a list of words, or `-l` with a list of words and `--def`;
 //! - `-l` or `-c` with `--all`, `--full`, `-C` or `--tokens`;
 //! - `--def` with a list of words and no `--tokens`;
 //! - a flag of `skim FILE`, for example `--max-lines`.
@@ -273,9 +273,10 @@ impl CommandLine {
         }
     }
 
-    /// Make `-l` or `-c` fit the query. For a list of words, drop the list flag:
-    /// the word view ranks the files that hold the words. For one pattern,
-    /// drop the flags that only change how lines print. The outer `None`
+    /// Make `-l` or `-c` fit the query. For a list of words, drop `-c`, and
+    /// drop `-l` with `--def`: the word view ranks the files that hold the
+    /// words. In all other cases, drop the flags that only change how lines
+    /// print. The outer `None`
     /// means the list flag is not the only problem with a budget query, or
     /// skim cannot choose between `-l` and `-c`.
     fn fix_list_flags(&mut self) -> Option<Option<&'static str>> {
@@ -284,7 +285,8 @@ impl CommandLine {
             (false, false) => return Some(None),
             _ => {}
         }
-        if matches!(self.shape()?, QueryShape::Words(_)) {
+        let words = matches!(self.shape()?, QueryShape::Words(_));
+        if words && (self.has(COUNT) || self.has(Kind::Switch(SwitchFlag::Def))) {
             self.drop_kinds(&[FILES, COUNT]);
             return Some(Some(
                 "without -l and -c, the word view ranks the files that hold the words",

@@ -39,7 +39,7 @@ updated: 2026-12-24
 
 ## Overview
 
-A glob, directory or explicit file list uses one budget for the whole run. `--tokens N` counts stdout in tokens. A default run counts stdout and its view notice in Unicode scalar values. The total must be below `MAX_STDOUT_CHARS`. A one-match glob or directory, or a list that dedups to one path, still uses the run path.
+A glob, directory or explicit file list uses one budget for the whole run. `--tokens N` counts stdout in tokens. A default run counts stdout and its view notice in Unicode scalar values. The total must be below `MAX_STDOUT_CHARS`. A one-match glob or directory, or a list that dedups to one path, still uses the run path. It prints the `// path` header, which counts in the budget, except if an argument names that file or a hook rewrote the command (`headers_apply` in `multi.rs`).
 
 Pass 1 runs the per-file code and counts each piece. If the set fits, the run writes it. If not, the run tries smaller views. If no mode fits, the planner cuts whole lines or omits trailing files. One stderr notice states what changed.
 

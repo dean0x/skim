@@ -655,9 +655,11 @@ impl Draft {
                 _ => return Err(UsageError::new("--def requires a bare identifier")),
             }
         }
-        if list != ListMode::Lines && matches!(shape, QueryShape::Words(_)) {
+        // `-l` lists the files that hold all the words. A line count has no such
+        // clear meaning: a line can hold one word or more.
+        if list == ListMode::Counts && matches!(shape, QueryShape::Words(_)) {
             return Err(UsageError::new(
-                "-l and -c take one pattern, not a list of words; \
+                "-c takes one pattern, not a list of words; \
                  use -F for exact words or -E for a regex",
             ));
         }
@@ -942,7 +944,10 @@ Which files:
 
 Output:
   -l, --files-with-matches  Print the paths, in path order
+                          For a list of words: the files that hold all the words
+                          that count. If no file holds all, the exit code is 1.
   -c, --count             Print path:count, in path order
+                          It takes one pattern, not a list of words.
                           -l and -c list every file: --limit and --offset do
                           not apply. They cannot be used with -C, --all, --full
                           or --json.
