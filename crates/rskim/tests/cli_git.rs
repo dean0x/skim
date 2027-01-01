@@ -906,8 +906,8 @@ fn test_git_log_says_that_commit_bodies_are_hidden() {
     let (stdout, stderr) = skim_log(&repo, &[]);
     assert_eq!(
         stderr,
-        "[skim] git log: commit bodies are hidden (2 of 3 commits have one) \
-         — SKIM_PASSTHROUGH=1 for full output\n"
+        "[skim] git log: full hashes, exact dates and email addresses are hidden, \
+         commit bodies are hidden (2 of 3 commits have one) — SKIM_PASSTHROUGH=1 for full output\n"
     );
     for subject in ["first subject", "second subject", "third subject"] {
         assert!(stdout.contains(subject), "{stdout}");
@@ -918,9 +918,10 @@ fn test_git_log_says_that_commit_bodies_are_hidden() {
     );
     assert!(!stdout.contains("reason"), "{stdout}");
 
-    // The notice covers the listed commits only.
-    let (_, stderr) = skim_log(&repo, &["-n", "1", "--skip", "2"]);
+    // For one short commit, the notice costs more than the view saves.
+    let (stdout, stderr) = skim_log(&repo, &["-n", "1", "--skip", "2"]);
     assert_eq!(stderr, "");
+    assert!(stdout.starts_with("commit "), "{stdout}");
     // `--oneline` asks for subjects only.
     let (_, stderr) = skim_log(&repo, &["--oneline"]);
     assert_eq!(stderr, "");
@@ -936,10 +937,24 @@ fn test_git_log_says_that_commit_bodies_are_hidden() {
 }
 
 #[test]
-fn test_git_log_without_bodies_has_no_notice() {
-    let repo = repo_with_messages(&["first subject", "second subject"]);
-    let (stdout, stderr) = skim_log(&repo, &[]);
-    assert_eq!(stderr, "");
+fn test_git_log_without_bodies_discloses_hidden_metadata() {
+    let repo = repo_with_messages(&[
+        "first subject",
+        "second subject",
+        "third subject",
+        "fourth subject",
+    ]);
+    for (args, hidden) in [
+        (&[][..], "full hashes, exact dates and email addresses"),
+        (&["--abbrev-commit"][..], "exact dates and email addresses"),
+    ] {
+        let (_, stderr) = skim_log(&repo, args);
+        assert_eq!(
+            stderr,
+            format!("[skim] git log: {hidden} are hidden — SKIM_PASSTHROUGH=1 for full output\n")
+        );
+    }
+    let (stdout, _) = skim_log(&repo, &[]);
     assert!(stdout.contains("first subject") && stdout.contains("second subject"));
     assert!(!stdout.contains('\0'), "{stdout:?}");
 }
@@ -979,7 +994,8 @@ fn test_git_log_counts_the_text_of_the_typed_command() {
     git(&["checkout", "-b", "side"]);
     std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
     git(&["add", "a.txt"]);
-    git(&["commit", "-m", "add a file\n\nWith a body."]);
+    let file_commit = format!("add a file\n\n{}", "A line of the commit body.\n".repeat(12));
+    git(&["commit", "-m", &file_commit]);
     git(&["checkout", "main"]);
     git(&["merge", "--no-ff", "-m", "merge the side", "side"]);
 

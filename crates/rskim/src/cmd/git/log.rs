@@ -8,7 +8,7 @@ use super::log_text::{HiddenText, LogReader, config_changes_default_text, with_h
 use crate::cmd::execution as exec;
 use crate::cmd::{OutputFormat, extract_output_format};
 use crate::output::canonical::GitResult;
-use crate::output::fidelity::Completeness;
+use crate::output::fidelity::{Completeness, FidelityDecision, decide_with_notice};
 use crate::runner::CommandRunner;
 
 /// Run `git log` with compression.
@@ -33,8 +33,7 @@ use crate::runner::CommandRunner;
 /// Without `--json`, an option outside [`COMMIT_SELECTION_FLAGS`] serves git's
 /// own output: see [`only_selects_commits`].
 ///
-/// The short view has no commit bodies, no notes and no parent ids of merges.
-/// If a listed commit has one, a class-1 marker on stderr counts them (#761).
+/// The short view names each part it hides and counts bodies, notes and merges.
 /// `--oneline` gets no marker, because the caller asked for subjects only.
 /// `--json` has its own marker.
 ///
@@ -66,6 +65,12 @@ pub(super) fn run_log(
         .collect();
 
     let (filtered_args, output_format) = extract_output_format(&stripped_args);
+    if output_format == OutputFormat::Text
+        && stripped_args.len() == args.len()
+        && config_changes_default_text(global_flags)
+    {
+        return super::run_passthrough(global_flags, "log", args, show_stats, rec);
+    }
 
     let mut full_args: Vec<String> = global_flags.to_vec();
     let decorate = shows_decorations(global_flags, args);
@@ -118,13 +123,30 @@ pub(super) fn run_log(
         return Ok(ExitCode::from(exec::exit_code_from_status(exit_code)));
     }
 
-    // The warnings of git show next to the view, and before it.
+    let raw = output.stdout;
+    let duration = output.duration;
+    let marker = (output_format == OutputFormat::Text && hidden.commits > 0).then(|| {
+        crate::output::hidden_log_parts_marker(
+            !super::user_has_flag(args, &["--abbrev-commit"]),
+            hidden.bodies,
+            hidden.notes,
+            hidden.merges,
+            hidden.commits,
+        )
+    });
+    let typed = hidden.typed_text(&raw);
+    if let (Some(marker), Some(typed)) = (&marker, &typed)
+        && !stdout_truncated
+        && decide_with_notice(typed, &raw, Some(marker)) == FidelityDecision::Passthrough
+    {
+        // The hidden fields are a budget, not a byte-exact copy of git's text.
+        return super::run_passthrough(global_flags, "log", args, show_stats, rec);
+    }
+
+    // Git's warnings and the notice come before the view.
     if super::forward_stderr(&output.stderr)? == exec::StdoutStatus::PipeClosed {
         return Ok(exec::pipe_closed_exit());
     }
-
-    let raw = output.stdout;
-    let duration = output.duration;
 
     // The text view keeps each line that is not a commit, such as the check of a
     // signature. `--json` counts them in its marker.
@@ -210,13 +232,8 @@ pub(super) fn run_log(
         OutputFormat::Text => {
             // Before stdout: a harness can hide the end of a large output.
             // A closed stderr must not stop the log, so its status is not used.
-            if let Some(marker) = crate::output::hidden_log_parts_marker(
-                hidden.bodies,
-                hidden.notes,
-                hidden.merges,
-                hidden.commits,
-            ) {
-                let _ = exec::write_line_to_stderr(&marker);
+            if let Some(marker) = marker.as_deref() {
+                let _ = exec::write_line_to_stderr(marker);
             }
             let s = result.to_string();
             if parse_tier.is_some_and(|t| t == "passthrough") {
@@ -256,10 +273,6 @@ pub(super) fn run_log(
 
     // The view is a short form of the text that the user asked for, also when it
     // is the text of the injected format as git printed it.
-    let typed = (show_stats || rec.enabled)
-        .then(|| hidden.typed_text(&raw))
-        .flatten()
-        .filter(|_| !config_changes_default_text(global_flags));
     // Scrub credentials before analytics recording (PF-024).
     let (analytics_raw, tier) = match &typed {
         Some(text) => (
