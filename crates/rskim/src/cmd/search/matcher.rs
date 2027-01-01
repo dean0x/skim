@@ -180,18 +180,21 @@ impl Matcher {
     /// the start of a word part. It stops at the first such hit.
     ///
     /// A refused hit can hold the start of the next one, so the search goes on
-    /// one whole character after its start. Each step starts later than the one
-    /// before it, so the steps and the checks are at most the hits of the line,
-    /// and those are at most its characters. A check reads at most one
-    /// character before the hit and two from its start.
+    /// one whole character after its start. If a refused hit does start inside
+    /// the one before it, the word overlaps itself. The search then goes on at
+    /// the next start of a word part: a hit before that place would be refused
+    /// too. Each step starts later than the one before it, so a line has at most
+    /// two checks for each character.
     ///
     /// Each step can read the whole word again, so the refused hits may hold
     /// at most [`REFUSED_HIT_READS`] times the bytes of the line. After that,
-    /// the line counts as [`WordHit::Inside`]. The limit needs a word that
-    /// overlaps itself more often than that, along most of the line.
+    /// the line counts as [`WordHit::Inside`]. The limit needs refused hits
+    /// that hold the start of a word part, and a word that overlaps itself more
+    /// often than that, along most of the line.
     pub(super) fn word_hit(&self, line: &str) -> WordHit {
         let mut found = WordHit::None;
         let mut from = 0;
+        let mut refused_end = 0;
         let mut left = line.len().saturating_mul(REFUSED_HIT_READS);
         while let Some(hit) = self.regex.find_at(line, from) {
             if starts_word_part(line, hit.start()) {
@@ -202,10 +205,16 @@ impl Matcher {
                 break;
             }
             left -= hit.len();
-            let Some(first) = line[hit.start()..].chars().next() else {
+            let next = if hit.start() < refused_end {
+                next_word_part(line, hit.start())
+            } else {
+                next_character(line, hit.start())
+            };
+            let Some(next) = next else {
                 break;
             };
-            from = hit.start() + first.len_utf8();
+            refused_end = hit.end();
+            from = next;
         }
         found
     }
@@ -256,6 +265,20 @@ fn starts_word_part(line: &str, at: usize) -> bool {
         }
         _ => true,
     }
+}
+
+/// The end of the character at byte `at` of `line`, or `None` at its end.
+fn next_character(line: &str, at: usize) -> Option<usize> {
+    line[at..].chars().next().map(|c| at + c.len_utf8())
+}
+
+/// The first start of a word part after byte `at` of `line`.
+fn next_word_part(line: &str, at: usize) -> Option<usize> {
+    line[at..]
+        .char_indices()
+        .skip(1)
+        .map(|(offset, _)| at + offset)
+        .find(|&next| starts_word_part(line, next))
 }
 
 /// The matches of one line; see [`Matcher::matches`].

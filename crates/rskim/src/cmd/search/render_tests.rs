@@ -3752,19 +3752,19 @@ fn files_past_the_budget_and_the_reserve_give_one_parse_budget_in_the_note() {
 // The mixed list of the counted word rule
 // ============================================================================
 
-/// `full` files hold both words only inside other words, so only the list of
-/// today holds them. `partial` files hold one word at its start, so only the new
+/// `full` files hold all the words only inside other words, so only the list of
+/// today holds them. `partial` files hold two at their start, so only the new
 /// order brings them: the two lists take turns.
 fn mixed_scan(full: usize, partial: usize) -> (QueryInfo, ScanOutput) {
     let files: Vec<(String, &str)> = (0..full)
-        .map(|i| (format!("full{i}.rs"), "// xfetch xdata\n"))
-        .chain((0..partial).map(|i| (format!("part{i}.rs"), "// fetch\n")))
+        .map(|i| (format!("full{i}.rs"), "// xfetch xdata xlock\n"))
+        .chain((0..partial).map(|i| (format!("part{i}.rs"), "// fetch data\n")))
         .collect();
     let files: Vec<(&str, &str)> = files
         .iter()
         .map(|(path, source)| (path.as_str(), *source))
         .collect();
-    word_scan(&files, &["fetch data"])
+    word_scan(&files, &["fetch data lock"])
 }
 
 fn paths_and_scores(value: &Value) -> Vec<(String, f64)> {
@@ -3833,27 +3833,31 @@ fn a_partial_file_before_a_full_one_keeps_the_heading_count_and_limit_true() {
     assert_eq!(
         page(2, 0),
         [
-            "note: 4 files hold all 2 words; files with fewer words follow (most words first)",
-            "files: 4 hold all 2 words; 2 listed",
-            "not listed: 3 more files hold all 2 words (--limit 5 lists them)",
+            "note: 4 files hold all 3 words; files with fewer words follow (most words first)",
+            "files: 4 hold all 3 words; 2 listed",
+            "not listed: 3 more files hold all 3 words (--limit 5 lists them)",
         ]
     );
     assert_eq!(
         page(3, 0)[0],
-        "note: 4 files hold all 2 words; files with fewer words are listed too"
+        "note: 4 files hold all 3 words; files with fewer words are listed too"
     );
     assert_eq!(
         page(1, 1),
         [
-            "note: 4 files hold all 2 words; files with fewer words follow (most words first)",
-            "files: 4 hold all 2 words; 1 listed",
-            "not listed: 3 more files hold all 2 words (--limit 4 lists them)",
+            "note: 4 files hold all 3 words; files with fewer words follow (most words first)",
+            "files: 4 hold all 3 words; 1 listed",
+            "not listed: 3 more files hold all 3 words (--limit 4 lists them)",
         ]
     );
     // The limit of the line lists each of them.
     let output = render_with(&query, &scan, limited(5, 0), Format::Text).stdout;
     assert!(!output.contains("not listed:"), "{output}");
-    assert_eq!(output.matches("  fetch=1 data=1\n").count(), 4, "{output}");
+    assert_eq!(
+        output.matches("  fetch=1 data=1 lock=1\n").count(),
+        4,
+        "{output}"
+    );
 }
 
 /// A source file: `head`, then one function that calls `calls`.
@@ -3916,7 +3920,7 @@ fn assert_links(
     assert!(output.contains(&format!("{note}\n")), "{output}");
 }
 
-// `near.rs` holds one word on many lines: the new order brings it to the second
+// `near.rs` holds two words on many lines: the new order brings it to the second
 // place of the page, before files that stand before it in the list of today.
 
 #[test]
@@ -3926,14 +3930,17 @@ fn a_mixed_page_keeps_the_links_of_today_first_and_in_their_order() {
     let all = [&a, &b, &c, &added, &near].map(Vec::as_slice).concat();
     // The list is e0, near, e1, e2, f, then the definitions.
     let files = [
-        ("e0.rs", calling_file("// fetch data\n", &a)),
-        ("e1.rs", calling_file("// fetch data\n", &b)),
-        ("e2.rs", calling_file("// fetch data\n", &c)),
-        ("f.rs", calling_file("// Fetch Data\n", &added)),
-        ("near.rs", calling_file(&"// fetch\n".repeat(20), &near)),
+        ("e0.rs", calling_file("// fetch data lock\n", &a)),
+        ("e1.rs", calling_file("// fetch data lock\n", &b)),
+        ("e2.rs", calling_file("// fetch data lock\n", &c)),
+        ("f.rs", calling_file("// Fetch Data Lock\n", &added)),
+        (
+            "near.rs",
+            calling_file(&"// fetch data\n".repeat(20), &near),
+        ),
         ("z.min.js", defining_file(&all)),
     ];
-    assert_links(&files, "fetch data", limited(5, 0), &all[..10], 4);
+    assert_links(&files, "fetch data lock", limited(5, 0), &all[..10], 4);
 }
 
 #[test]
@@ -3943,20 +3950,23 @@ fn a_mixed_page_with_two_exact_files_keeps_the_links_of_today_first() {
     let all = [&a, &b, &added, &near].map(Vec::as_slice).concat();
     // The list is e0, near, e1, d, then the definitions and f.
     let files = [
-        ("e0.rs", calling_file("// fetch data\n", &a)),
-        ("e1.rs", calling_file("// fetch data\n", &b)),
+        ("e0.rs", calling_file("// fetch data lock\n", &a)),
+        ("e1.rs", calling_file("// fetch data lock\n", &b)),
         (
             "d.rs",
             calling_file(
-                &format!("// Fetch Data\n{}", "// Fetch\n".repeat(8)),
+                &format!("// Fetch Data Lock\n{}", "// Fetch\n".repeat(8)),
                 &added,
             ),
         ),
-        ("f.rs", "// Fetch Data\n".to_owned()),
-        ("near.rs", calling_file(&"// Fetch\n".repeat(40), &near)),
+        ("f.rs", "// Fetch Data Lock\n".to_owned()),
+        (
+            "near.rs",
+            calling_file(&"// Fetch Data\n".repeat(40), &near),
+        ),
         ("z.min.js", defining_file(&all)),
     ];
-    assert_links(&files, "fetch data", limited(4, 0), &all[..10], 2);
+    assert_links(&files, "fetch data lock", limited(4, 0), &all[..10], 2);
 }
 
 #[test]
@@ -3973,7 +3983,7 @@ fn a_mixed_page_of_a_query_of_17_words_keeps_the_links_of_today_first() {
         ("e0.rs", calling_file(&head, &a)),
         ("e1.rs", calling_file(&head, &b)),
         ("e2.rs", calling_file(&head, &c)),
-        ("near.rs", calling_file(&"// fetch\n".repeat(8), &near)),
+        ("near.rs", calling_file(&"// fetch data\n".repeat(8), &near)),
         ("z.min.js", defining_file(&all)),
     ];
     assert_links(&files, &phrase, limited(4, 0), &all[..10], 4);

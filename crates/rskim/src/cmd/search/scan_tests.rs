@@ -3289,14 +3289,16 @@ fn reserve_tree() -> Tree {
         "a.rs",
         "fn CacheBuffer() { helper_cache(); deep_cache(); deep_buffer(); }\nstruct CacheBufferKey;\n",
     );
-    tree.write("late.rs", "fn lateCacheBuffer() { only_late(); }\n");
+    tree.write("late.rs", "fn lateCacheBuffer() { late_cache(); }\n");
     // Added files: hits inside words, more of them. The first also holds two
-    // definitions that today's page calls.
+    // definitions that today's page calls, and one that only `late.rs` calls.
     let inside =
         "fn xcache_of() { xbuffer(); }\nfn xbuffer() {}\n// xcache xbuffer\n// xcache xbuffer\n";
     tree.write(
         "in00.rs",
-        format!("{inside}\nfn deep_cache() {{}}\n\nfn deep_buffer() {{}}\n"),
+        format!(
+            "{inside}\nfn deep_cache() {{}}\n\nfn deep_buffer() {{}}\n\nfn late_cache() {{}}\n"
+        ),
     );
     for index in 1..10 {
         tree.write(&format!("in{index:02}.rs"), inside);
@@ -3393,7 +3395,7 @@ fn each_file_of_the_new_ten_gets_a_parse_and_lines_that_take_nothing_from_today(
 }
 
 #[test]
-fn a_file_labelled_from_the_reserve_keeps_its_place_and_gives_no_link_of_today() {
+fn a_file_labelled_from_the_reserve_keeps_its_place_and_its_link_comes_last() {
     let tree = reserve_tree();
     let limits = Limits {
         max_word_defs: MAX_WORD_DEFS,
@@ -3440,12 +3442,23 @@ fn a_file_labelled_from_the_reserve_keeps_its_place_and_gives_no_link_of_today()
         word_page(scan, "Cache Buffer", limits)
             .lines()
             .skip_while(|line| !line.starts_with("called:"))
-            .take_while(|line| line.starts_with("called:") || line.starts_with("def "))
+            .skip(1)
+            .take_while(|line| line.starts_with("def "))
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
-    assert!(!called(&today).is_empty());
-    assert_eq!(called(&out), called(&today));
+    let (old, new) = (called(&today), called(&out));
+    assert!(!old.is_empty());
+    let (of_today, brought) = new.split_at(old.len());
+    assert_eq!(of_today, old);
+    // Only the reserve parses `helpers.rs` and `late.rs`.
+    assert_eq!(
+        brought,
+        [
+            "def helpers.rs:1-1: helper_cache, called from a.rs:1",
+            "def in00.rs:10-10: late_cache, called from late.rs:1",
+        ]
+    );
 }
 
 #[test]
@@ -3461,37 +3474,6 @@ fn a_reserve_that_parses_the_only_file_left_out_leaves_no_budget_hit() {
     assert_eq!(out.cost.files_parsed, 2);
     assert_eq!(out.parse.unlabelled_files, 0);
     assert!(!out.parse.budget_hit);
-}
-
-#[test]
-fn the_context_of_a_file_with_reserved_lines_comes_after_that_of_today() {
-    let tree = Tree::new();
-    for name in ["a.rs", "b.rs"] {
-        tree.write(name, "one\nxcache xbuffer\nxcache xbuffer\ntwo\n");
-    }
-    tree.write("z.rs", "one\n// cache buffer\ntwo\n");
-    let limits = Limits {
-        max_stored_lines: 4,
-        max_context_lines: 4,
-        ..Limits::default()
-    };
-    let today = scan(
-        &tree,
-        &default_query("Cache Buffer"),
-        without_new_order(limits),
-        1,
-    );
-    let out = scan(&tree, &default_query("Cache Buffer"), limits, 1);
-    for name in ["a.rs", "b.rs"] {
-        assert_eq!(
-            file(&out, name).context,
-            file(&today, name).context,
-            "{name}"
-        );
-    }
-    assert!(shown_lines(file(&today, "z.rs")).is_empty());
-    assert_eq!(shown_lines(file(&out, "z.rs")), [2]);
-    assert_eq!(out.context_hidden, today.context_hidden + 2);
 }
 
 #[test]

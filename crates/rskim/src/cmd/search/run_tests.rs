@@ -474,7 +474,7 @@ fn a_list_with_the_flag_i_keeps_its_order_and_gets_no_extra_place_and_no_new_ord
         ),
         ("b.rs", "// xfetch xdata xlock\n"),
         ("c.rs", "// xfetch xdata xlock\n"),
-        ("z.rs", "// fetch\n// fetch\n// fetch\n"),
+        ("z.rs", "// fetch data\n// fetch data\n// fetch data\n"),
     ];
     let counted = json_answer(&files, &["fetch data lock"]);
     assert_eq!(listed(&counted), ["a.rs", "b.rs", "z.rs", "c.rs"]);

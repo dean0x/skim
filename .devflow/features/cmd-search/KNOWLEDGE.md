@@ -522,17 +522,23 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   border. Case is ignored. Key: `new_order_kind` ascending, then the sum over the words of
   `ln(1 + N/df) * ln(1 + count)` descending (rounded with `WORD_TAIL_KEY_SCALE`), then path. `N` = searched files,
   `count` = lines of the file with such a hit, `df` = files with such a line. A file with no such line is not in the
-  order. It has no all-words or three-file condition. `Matcher::word_hit` limits the work on one line: the refused hits
-  cover the line at most `REFUSED_HIT_READS` (4) times, then the line counts as a hit inside a word. Only a word that
-  overlaps itself more often than that gets there.
+  order. It has no all-words or three-file condition. After a refused hit, `Matcher::word_hit` goes on one character
+  later. If the next refused hit starts inside the one before it, the word overlaps itself: the search then goes on at the
+  next start of a word part, because a hit before it is refused too. So a word of one repeated letter costs about one
+  search of the line.
+  The refused hits cover the line at most `REFUSED_HIT_READS` (4) times, then the line counts as a hit inside a word.
+  Only a word that overlaps itself gets there, on a line where the refused hits hold the start of a word part.
 - `new_order_kind` is `file_prior`, but a file below a `VENDORED_FOLDERS` folder, `.min.js`, `.min.css`, `.po` and `.pot`
   count as generated (case exact). Only the new order uses it: today's list and the labelled view keep their answers.
 - **Mixed list** (`merge_word_lists`): place `i` of today, then place `i` of the new order, for `i` up to
-  `NEW_ORDER_PLACES` = 10. Later copies go away, then the rest of today follows. So the first five of today stay in the
+  `NEW_ORDER_PLACES` = 10. A file outside the first ten of today takes its turn only if `WordInput::may_be_added` accepts
+  it: `ADDED_FILE_WORDS` = 2 counted words (`words_matched`), or all words of a shorter query. A refused turn stays empty,
+  no later file moves up, and the file keeps its place of today. It keeps its reserve too, because the scan runs before
+  the list of today is known. Later copies go away, then the rest of today follows. So the first five of today stay in the
   first ten, and the list gets at most ten more files. `score` is the list length minus the position, because the two
   orders have no common key.
-- `RankedList.today_places` gives no place to a file that stands after place ten of today and is in the new order: the new
-  order put it on the page. The `called:` block reads these places.
+- `RankedList.today_places` gives no place to a file that stands after place ten of today and is in the new order with an
+  accepted turn: the new order put it on the page. The `called:` block reads these places.
 
 ## Output (`render.rs`)
 

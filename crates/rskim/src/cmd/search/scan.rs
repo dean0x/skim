@@ -1074,9 +1074,6 @@ struct Job {
     extra_records: usize,
     /// The reserve of the new order pays for the parse.
     reserved_parse: bool,
-    /// Today's quotas give the file no line, so its context lines take what
-    /// the other files leave.
-    context_last: bool,
 }
 
 /// The matched files in parse order, with the plan and the record quota of
@@ -1202,7 +1199,6 @@ fn reserve_new_order(jobs: &mut [Job], matched: &[Matched]) {
         }
         let today = job.record_quota + job.extra_records;
         let missing = word_record_count(m.lines).saturating_sub(today);
-        job.context_last = today == 0;
         // The first pass of an exact file keeps the lines of today's view, so
         // its new lines go to the counted pass.
         if m.exact.is_some() {
@@ -1252,7 +1248,6 @@ fn make_job(
         record_quota,
         extra_records: 0,
         reserved_parse: false,
-        context_last: false,
     }
 }
 
@@ -1410,26 +1405,16 @@ impl Counted<'_> {
         };
         let mut context_left = self.config.limits.max_context_lines;
         let mut results = Vec::with_capacity(jobs.len());
-        // At most one for each place of the new order, so at most ten texts
-        // are held past their wave.
-        let mut last = Vec::new();
         for jobs in jobs.chunks(wave) {
             let labelled: Vec<Labelled> = self.pool.install(|| {
                 jobs.par_iter()
                     .map(|job| phase_b_file(job, self, read))
                     .collect()
             });
-            for (job, mut result) in jobs.iter().zip(labelled) {
-                if job.context_last {
-                    last.push(results.len());
-                } else {
-                    result.keep_context(context, &mut context_left);
-                }
+            for mut result in labelled {
+                result.keep_context(context, &mut context_left);
                 results.push(result);
             }
-        }
-        for index in last {
-            results[index].keep_context(context, &mut context_left);
         }
         results
     }

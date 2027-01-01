@@ -782,8 +782,9 @@ fn weights_are_finite_for_the_smallest_and_largest_inputs() {
 fn equal_sums_sort_by_path_and_the_order_has_ten_places() {
     // The same three terms, added in another order.
     let files: [(&str, &[u32]); 3] = [
-        ("c.rs", &[1, 2, 6]),
-        ("a.rs", &[6, 2, 1]),
+        // The least sum without the rounding.
+        ("a.rs", &[1, 2, 6]),
+        ("c.rs", &[6, 2, 1]),
         ("b.rs", &[2, 6, 1]),
     ];
     assert_eq!(start_order(&files, 3), ["a.rs", "b.rs", "c.rs"]);
@@ -810,7 +811,7 @@ fn today_list(files: &[usize]) -> Vec<Ranked> {
 fn the_lists_take_turns_and_a_duplicate_uses_its_turn() {
     // Today A B C and the new order A D E give A B D C E.
     let (a, b, c, d, e) = (0, 1, 2, 3, 4);
-    let mixed = merge_word_lists(&today_list(&[a, b, c]), &[a, d, e]);
+    let mixed = merge_word_lists(&today_list(&[a, b, c]), &[a, d, e], |_| true);
     assert_eq!(order(&mixed.files), [a, b, d, c, e]);
     assert_eq!(
         mixed.files.iter().map(|f| f.score).collect::<Vec<_>>(),
@@ -822,7 +823,7 @@ fn the_lists_take_turns_and_a_duplicate_uses_its_turn() {
 fn the_mixed_list_holds_each_file_of_today_once_and_at_most_ten_more() {
     let today: Vec<usize> = (0..25).collect();
     let new_order: Vec<usize> = (100..105).chain([0, 3, 12, 20, 24]).collect();
-    let files = order(&merge_word_lists(&today_list(&today), &new_order).files);
+    let files = order(&merge_word_lists(&today_list(&today), &new_order, |_| true).files);
     assert_eq!(files.len(), 30);
     for file in &today {
         assert_eq!(files.iter().filter(|&f| f == file).count(), 1, "{file}");
@@ -834,11 +835,14 @@ fn the_mixed_list_holds_each_file_of_today_once_and_at_most_ten_more() {
     assert_eq!(files[files.len() - 5..], [18, 19, 21, 22, 23]);
 
     let new_order: Vec<usize> = (100..110).collect();
-    let files = order(&merge_word_lists(&today_list(&today), &new_order).files);
+    let files = order(&merge_word_lists(&today_list(&today), &new_order, |_| true).files);
     assert_eq!(files.len(), today.len() + NEW_ORDER_PLACES);
-    assert_eq!(order(&merge_word_lists(&[], &[7, 9]).files), [7, 9]);
     assert_eq!(
-        order(&merge_word_lists(&today_list(&[4, 2]), &[]).files),
+        order(&merge_word_lists(&[], &[7, 9], |_| true).files),
+        [7, 9]
+    );
+    assert_eq!(
+        order(&merge_word_lists(&today_list(&[4, 2]), &[], |_| true).files),
         [4, 2]
     );
 }
@@ -846,11 +850,41 @@ fn the_mixed_list_holds_each_file_of_today_once_and_at_most_ten_more() {
 #[test]
 fn a_file_keeps_its_place_of_today_unless_only_the_new_order_brings_it_forward() {
     let today: Vec<usize> = (10..22).collect();
-    // 12 is in the first ten of today, 21 stands twelfth, 40 is not in it.
-    let mixed = merge_word_lists(&today_list(&today), &[21, 12, 40]);
+    // 12 is in the first ten of today, 20 stands eleventh, 40 is not in it.
+    let mixed = merge_word_lists(&today_list(&today), &[20, 12, 40], |_| true);
     assert_eq!(mixed.today_places.get(&12), Some(&2));
-    assert_eq!(mixed.today_places.get(&20), Some(&10));
-    assert_eq!(mixed.today_places.get(&21), None);
+    assert_eq!(mixed.today_places.get(&19), Some(&9));
+    assert_eq!(mixed.today_places.get(&20), None);
+    assert_eq!(mixed.today_places.get(&21), Some(&11));
     assert_eq!(mixed.today_places.get(&40), None);
     assert_eq!(mixed.today_places.len(), 11);
+}
+
+#[test]
+fn a_refused_file_leaves_its_turn_empty_and_keeps_its_place_of_today() {
+    let today: Vec<usize> = (0..12).collect();
+    // 10 stands eleventh today, and 40 is not in the list of today.
+    let new_order = [40, 9, 10, 41];
+    let mixed = merge_word_lists(&today_list(&today), &new_order, |i| i == 41);
+    // 41 stays in the fourth turn: it does not move up to the first one.
+    assert_eq!(
+        order(&mixed.files),
+        [0, 1, 9, 2, 3, 41, 4, 5, 6, 7, 8, 10, 11]
+    );
+    assert_eq!(mixed.today_places.get(&10), Some(&10));
+    assert_eq!(mixed.today_places.get(&41), None);
+    // A file in the first ten of today needs no second word.
+    assert_eq!(mixed.today_places.get(&9), Some(&9));
+}
+
+#[test]
+fn an_added_file_needs_two_words_or_all_of_a_shorter_query() {
+    let path = Path::new("a.rs");
+    let may = |counts: &[u32]| word_input(path, FilePrior::Source, counts).may_be_added();
+    assert!(!may(&[3, 0, 0]));
+    assert!(may(&[1, 0, 1]));
+    assert!(!may(&[0, 9]));
+    assert!(may(&[1, 1]));
+    assert!(may(&[1]));
+    assert!(!may(&[0]));
 }
