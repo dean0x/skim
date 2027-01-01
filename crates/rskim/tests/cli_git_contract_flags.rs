@@ -791,20 +791,34 @@ fn log_options_with_the_short_view_add_only_commit_lines() {
 #[test]
 fn log_selection_options_keep_the_short_view() {
     let (_dir, repo) = contract_repo();
-    for args in [
-        &["log"][..],
-        &["log", "-3"],
-        &["log", "-n", "3", "--no-merges", "--since=2001-01-01"],
-        &["log", "-G.", "--author", "."],
-        &["log", "--", "-p"],
+    for (args, expected) in [
+        (&["log"][..], &SUBJECTS[..]),
+        (&["log", "-3"][..], &SUBJECTS[..]),
+        (
+            &["log", "-n", "3", "--no-merges", "--since=2001-01-01"][..],
+            &SUBJECTS[..],
+        ),
+        (&["log", "-G.", "--author", "."][..], &SUBJECTS[..]),
+        (
+            &["log", "-S", "commit 1 ", "--author", "."][..],
+            &SUBJECTS[1..],
+        ),
+        (&["log", "--", "-p"][..], &SUBJECTS[..0]),
     ] {
         let skim = served(&repo, args);
         assert!(skim.status.success(), "{args:?}: {}", show(&skim.stderr));
+        let stdout = String::from_utf8_lossy(&skim.stdout);
         assert!(
-            !String::from_utf8_lossy(&skim.stdout).contains("Author:"),
-            "{args:?} must keep the short view: {}",
-            show(&skim.stdout)
+            !stdout.contains("Author:"),
+            "{args:?} must keep the short view: {stdout}"
         );
+        for subject in SUBJECTS {
+            assert_eq!(
+                stdout.contains(subject),
+                expected.contains(&subject),
+                "{args:?}: {subject}"
+            );
+        }
     }
 }
 

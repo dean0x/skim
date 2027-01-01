@@ -2797,6 +2797,32 @@ mod tests {
     }
 
     #[test]
+    fn log_result_names_full_output_once_only_when_debug_lines_are_hidden() {
+        let entries = vec![
+            LogEntry {
+                level: Some("INFO".into()),
+                message: "started".into(),
+                count: 1,
+                ..Default::default()
+            },
+            LogEntry {
+                level: Some("INFO".into()),
+                message: "stopped".into(),
+                count: 1,
+                ..Default::default()
+            },
+        ];
+        for (debug_hidden, hints) in [(0, 0), (3, 1)] {
+            let mut log =
+                LogResult::new(2 + debug_hidden, 2, debug_hidden, 0, entries.clone(), false);
+            log.name_left_out_log_lines();
+            let view = log.as_ref();
+            assert!(view.contains("INFO: started") && view.contains("INFO: stopped"));
+            assert_eq!(view.matches(crate::output::ELISION_HINT).count(), hints);
+        }
+    }
+
+    #[test]
     fn test_log_result_display_debug_only() {
         let entries = vec![LogEntry {
             level: Some("DEBUG".to_string()),

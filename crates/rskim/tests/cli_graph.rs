@@ -1017,6 +1017,8 @@ fn callers_name_the_way_to_read_cut_lines_in_text_only() {
     assert!(run.stdout.contains("…[+"), "{run:?}");
     assert_eq!(run.stderr.lines().filter(|line| *line == notice).count(), 1);
     let json = repo.graph(&["callers", "target", "--json"]);
+    let value = json.json(0);
+    assert_eq!(value["edges"][0]["holder"]["name"], "run");
     assert!(!json.stderr.contains(notice));
     assert!(!json.stdout.contains(notice));
 }

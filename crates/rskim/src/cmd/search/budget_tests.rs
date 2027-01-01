@@ -149,6 +149,28 @@ fn usual_groups_keep_a_prefix_with_exact_counts() {
 }
 
 #[test]
+fn cut_line_notice_counts_only_cut_rows_in_the_served_prefix() {
+    let q = query(false);
+    let long = format!("north_lamp {}", "x".repeat(240));
+    let mut scan = scan(&["first north_lamp", &long, &long]);
+    for record in &mut scan.files[0].records[1..] {
+        record.truncated_bytes = 20;
+    }
+    let report = report(&q, &scan, false);
+    let notice = "skim search: cut lines: skim FILE --mode full";
+
+    let prefix = Fake::default().run(&report, 275, true);
+    assert!(prefix.stdout.contains("src.rs:1:"));
+    assert!(!prefix.stdout.contains("src.rs:2:") && !prefix.stdout.contains("src.rs:3:"));
+    assert!(!prefix.stderr.iter().any(|line| line == notice));
+
+    let full = Fake::default().run(&report, 2000, true);
+    assert!(full.stdout.contains("src.rs:2:") && full.stdout.contains("src.rs:3:"));
+    assert_eq!(full.stdout.matches("…[+").count(), 2);
+    assert_eq!(full.stderr.iter().filter(|line| *line == notice).count(), 1);
+}
+
+#[test]
 fn a_cut_word_view_keeps_each_file_block_whole() {
     const PATHS: [&str; 3] = ["a.rs", "b.rs", "c.rs"];
     let q = query(true);

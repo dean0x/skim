@@ -1023,13 +1023,31 @@ fn test_git_log_counts_the_text_of_the_typed_command() {
     );
 }
 
-/// With another default format in the git config, skim does not know the typed
-/// text and claims no saving.
+/// A config format streams Git's bytes without a token savings record.
 #[test]
 fn test_git_log_claims_no_saving_for_a_format_of_the_config() {
     let repo = repo_with_messages(&["a subject\n\nA long body that the format does not show."]);
-    let (raw, served) = recorded_tokens(&repo, &["git", "-c", "format.pretty=oneline", "log"]);
-    assert_eq!(raw, served);
+    let cache = tempfile::tempdir().unwrap();
+    let db = cache.path().join("analytics.db");
+    let args = ["-c", "format.pretty=oneline", "log"];
+    let raw = hermetic_git()
+        .current_dir(repo.path())
+        .args(args)
+        .output()
+        .unwrap();
+    let skim = hermetic_skim()
+        .current_dir(repo.path())
+        .args(["--show-stats", "git"])
+        .args(args)
+        .env_remove("SKIM_DISABLE_ANALYTICS")
+        .env("SKIM_CACHE_DIR", cache.path())
+        .env("SKIM_ANALYTICS_DB", &db)
+        .output()
+        .unwrap();
+    assert!(raw.status.success() && skim.status.success());
+    assert_eq!(skim.stdout, raw.stdout);
+    assert_eq!(skim.stderr, raw.stderr);
+    assert!(!db.exists(), "the streamed log must not record savings");
 }
 
 /// Fix 4 regression: `skim git log --oneline` on a repo with 25 commits shows

@@ -2956,7 +2956,10 @@ mod tests {
     #[test]
     fn read_capped_accepts_text_of_exactly_the_limit_and_refuses_one_byte_more() {
         assert_eq!(read_capped(&b"abcd"[..], 4, "").unwrap(), "abcd");
-        assert!(read_capped(&b"abcde"[..], 4, "").is_err());
+        let hint = "; read the file directly for full text";
+        let error = read_capped(&b"abcde"[..], 4, hint).unwrap_err().to_string();
+        assert!(error.starts_with("File too large: 5 bytes exceeds maximum of 4 bytes"));
+        assert!(error.ends_with(hint));
     }
 
     #[test]

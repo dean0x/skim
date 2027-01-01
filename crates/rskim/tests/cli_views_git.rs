@@ -497,6 +497,40 @@ fn a_normal_diff_stays_short() {
 }
 
 #[test]
+fn plain_diff_serves_raw_when_only_the_notice_exceeds_the_budget() {
+    let repo = source_fixture();
+    assert_notice_cost_selects_raw(&repo, "diff");
+}
+
+#[test]
+fn plain_show_serves_raw_when_only_the_notice_exceeds_the_budget() {
+    let repo = source_fixture();
+    repo.commit_all("change x");
+    assert_notice_cost_selects_raw(&repo, "show");
+}
+
+fn assert_notice_cost_selects_raw(repo: &Repo, tool: &str) {
+    let raw = repo.raw(&[tool]);
+    // A full index changes the raw patch, not the short view.
+    let wide = repo.skim(&[tool, "--full-index"]);
+    assert!(raw.status.success() && wide.status.success());
+    let raw_text = text(&raw.stdout);
+    let view = text(&wide.stdout);
+    let notice = text(&wide.stderr);
+    assert_has(&view, "a.rs (modified)");
+    assert_has(&notice, "index lines");
+    let raw_text = raw_text.trim();
+    let view = view.trim();
+    let counter = rskim_tokens::counter_for_model("gpt-4").unwrap();
+    assert!(view.len() < raw_text.len() && counter.count(view) < counter.count(raw_text));
+    assert!(view.len() + notice.trim_end().len() >= raw_text.len());
+    let skim = repo.skim(&[tool]);
+    assert_eq!(skim.stdout, raw.stdout, "{tool} stdout");
+    assert_eq!(skim.stderr, raw.stderr, "{tool} stderr");
+    assert_eq!(skim.status, raw.status, "{tool} status");
+}
+
+#[test]
 fn diff_notice_does_not_claim_kept_text_hunk_headers() {
     let repo = Repo::new();
     let path = format!("{}.txt", "long-file-name-".repeat(8));

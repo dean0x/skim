@@ -2618,16 +2618,54 @@ fn a_word_query_points_to_a_declaration_if_its_name_is_clipped() {
     );
     let notice = "skim search: cut lines: skim FILE --mode full";
     assert_eq!(run.stderr.lines().filter(|line| *line == notice).count(), 1);
-    let counted = repo.search(&["fetch data", "-c"]);
+    let counted = repo.search(&["-F", "-c", "fetch_data"]);
+    assert_eq!(counted.code, 0, "{counted:?}");
+    assert_eq!(counted.stdout, "src/a.rs:1\n", "{counted:?}");
     assert!(!counted.stderr.contains(notice));
     let json = repo.search(&["fetch data", "--json"]);
     assert!(!json.stderr.contains(notice));
-    let value = json_of(&json);
+    let value = json.json(0);
     let file = &value["files"][0];
     assert_eq!(file["line_count"], 1);
     assert_eq!(file["occurrences_elided"], 0);
     let occurrence = &file["occurrences"].as_array().unwrap()[0];
     assert!(occurrence["text_truncated_bytes"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn a_cut_context_line_gets_one_cut_notice() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/a.rs",
+        format!(
+            "// context {}\nfn run() {{ launch_worker(); }}\n",
+            "x".repeat(350)
+        ),
+    );
+    repo.track_all();
+    let notice = "skim search: cut lines: skim FILE --mode full";
+    let hit = repo.search(&["-F", "launch_worker"]);
+    assert_eq!(hit.code, 0, "{hit:?}");
+    assert!(hit.stdout.contains("src/a.rs:2:"), "{hit:?}");
+    assert!(!hit.stdout.contains("…[+") && !hit.stderr.contains(notice));
+
+    let context = repo.search(&["-F", "-C", "1", "launch_worker"]);
+    assert_eq!(context.code, 0, "{context:?}");
+    assert!(
+        context
+            .stdout
+            .lines()
+            .any(|line| line.starts_with("src/a.rs-1-") && line.contains("…[+")),
+        "{context:?}"
+    );
+    assert_eq!(
+        context
+            .stderr
+            .lines()
+            .filter(|line| *line == notice)
+            .count(),
+        1
+    );
 }
 
 #[test]

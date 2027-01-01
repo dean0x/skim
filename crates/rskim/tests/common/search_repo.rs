@@ -8,6 +8,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Keep the host's Git config and repository overrides out of the fixture.
+pub fn isolate_git(cmd: &mut Command) -> &mut Command {
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_EXTERNAL_DIFF")
+}
+
 /// One finished `skim search` run.
 #[derive(Debug)]
 pub struct Run {
@@ -92,13 +104,9 @@ impl SearchRepo {
 
     fn git_command(&self) -> Command {
         let mut cmd = Command::new("git");
-        cmd.current_dir(&self.root)
-            .env("HOME", &self.home)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE");
+        isolate_git(&mut cmd)
+            .current_dir(&self.root)
+            .env("HOME", &self.home);
         cmd
     }
 
