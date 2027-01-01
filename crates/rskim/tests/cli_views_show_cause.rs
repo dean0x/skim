@@ -449,6 +449,10 @@ fn skim_log_names_the_flag_that_keeps_the_times() {
     let summary = shown.lines().next().unwrap_or_default();
     assert!(summary.contains("times left out"), "{shown}");
     assert!(summary.contains("--keep-timestamps"), "{shown}");
+    assert!(
+        summary.ends_with("; SKIM_PASSTHROUGH=1 for full output"),
+        "{shown}"
+    );
     for (input, flags) in [
         (repeated("INFO: tick", 30), &[][..]),
         (timed_text_log(), &["--keep-timestamps"][..]),

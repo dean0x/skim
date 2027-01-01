@@ -1577,10 +1577,27 @@ impl LogResult {
     /// way to keep the times.
     pub(crate) fn name_left_out_times(&mut self, remedy: &str) {
         if self.times_left_out {
-            let end = self.rendered.find('\n').unwrap_or(self.rendered.len());
-            self.rendered
-                .insert_str(end, &format!("; times left out ({remedy})"));
+            self.append_log_summary(&format!("; times left out ({remedy})"));
         }
+    }
+
+    /// Put the full-output hint before the entries if the view leaves out lines.
+    pub(crate) fn name_left_out_log_lines(&mut self) {
+        if self.deduplicated_count > 0 || self.debug_hidden > 0 || self.stack_frames_elided > 0 {
+            if self.stack_frames_elided > 0 {
+                let suffix = format!(" — {})", super::ELISION_HINT);
+                if let Some(frames) = self.rendered.strip_suffix(&suffix) {
+                    self.rendered.truncate(frames.len());
+                    self.rendered.push(')');
+                }
+            }
+            self.append_log_summary(&format!("; {}", super::ELISION_HINT));
+        }
+    }
+
+    fn append_log_summary(&mut self, text: &str) {
+        let end = self.rendered.find('\n').unwrap_or(self.rendered.len());
+        self.rendered.insert_str(end, text);
     }
 
     /// Recompute rendered field if empty (e.g., after deserialization).
@@ -1651,7 +1668,8 @@ impl LogResult {
         if stack_frames_elided > 0 {
             let _ = write!(
                 output,
-                "\n(+{stack_frames_elided} frames elided \u{2014} SKIM_PASSTHROUGH=1 for full output)"
+                "\n(+{stack_frames_elided} frames elided — {})",
+                super::ELISION_HINT
             );
         }
 
