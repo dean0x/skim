@@ -76,12 +76,13 @@ fn two_commit_repo(before: &str, after: &str) -> (tempfile::TempDir, std::path::
     (dir, repo)
 }
 
-/// Raw `git diff --no-color HEAD~1..HEAD -U<ctx> -- src/lib.rs` for the repo.
+/// Raw `git diff --no-color --full-index HEAD~1..HEAD -U<ctx> -- src/lib.rs` for the repo.
 fn raw_diff(repo: &std::path::Path, ctx: &str) -> String {
     let out = std::process::Command::new("git")
         .args([
             "diff",
             "--no-color",
+            "--full-index",
             "HEAD~1..HEAD",
             ctx,
             "--",
@@ -94,11 +95,13 @@ fn raw_diff(repo: &std::path::Path, ctx: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// `skim git diff HEAD~1..HEAD -U<ctx> [--mode <mode>] -- src/lib.rs`.
+/// `skim git diff --full-index HEAD~1..HEAD -U<ctx> [--mode <mode>] -- src/lib.rs`.
+///
+/// The full index pays for the notice, so skim serves its view of a small patch.
 fn skim_diff(repo: &std::path::Path, ctx: &str, mode: Option<&str>) -> String {
     let mut cmd = common::skim();
     cmd.current_dir(repo)
-        .args(["git", "diff", "HEAD~1..HEAD", ctx]);
+        .args(["git", "diff", "--full-index", "HEAD~1..HEAD", ctx]);
     if let Some(m) = mode {
         cmd.args(["--mode", m]);
     }
@@ -1143,7 +1146,15 @@ fn raw_hunk_view_keeps_the_section_git_names() {
         ("big.rs", vec!["fn f10() {", "fn f650() {"]),
     ] {
         let raw = std::process::Command::new("git")
-            .args(["diff", "--no-color", "-U0", "HEAD~1..HEAD", "--", file])
+            .args([
+                "diff",
+                "--no-color",
+                "--full-index",
+                "-U0",
+                "HEAD~1..HEAD",
+                "--",
+                file,
+            ])
             .current_dir(&repo)
             .output()
             .expect("git diff");
@@ -1152,7 +1163,15 @@ fn raw_hunk_view_keeps_the_section_git_names() {
 
         let out = common::skim()
             .current_dir(&repo)
-            .args(["git", "diff", "-U0", "HEAD~1..HEAD", "--", file])
+            .args([
+                "git",
+                "diff",
+                "--full-index",
+                "-U0",
+                "HEAD~1..HEAD",
+                "--",
+                file,
+            ])
             .output()
             .expect("skim git diff");
         assert!(out.status.success(), "{file}");
