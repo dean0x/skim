@@ -5,7 +5,7 @@ description: "Use when you change skim heatmap noise rules, coupling confidence,
 category: domain-knowledge
 directories: [crates/rskim/src/cmd/heatmap/, crates/rskim/tests/cli_heatmap.rs]
 created: 2026-12-11
-updated: 2026-12-11
+updated: 2027-01-01
 ---
 
 # Git-history heatmap and file cards
@@ -26,6 +26,7 @@ updated: 2026-12-11
 - **KB-INV-12** An error can end with `; run: COMMAND` (`suggest.rs`). Skim prints the command only after `parse_args` accepts it and the paths pass a check. The text comes from `output::shell_command`. The `card_errors` messages in JSON hold no command.
 - **KB-INV-12** Heatmap writes to stderr through `note` only. A closed stderr must not change the exit code. `test_heatmap_stderr_source_contract` bans `eprintln!` in the production code of every module.
 - **KB-INV-13** `--diff` does not keep default-excluded files, unlike a card. `warn_missing_targets` in `mod.rs` gives each absent `--diff` file one reason, in this order: "not found in git history", "left out by the default excludes (--no-exclude turns them off)", "left out by --exclude". It asks `Excludes::excluded_by` first, so "not found in git history" means a true miss only (#713). The hint does not promise a row: with `--no-exclude`, a file with no commit in the window is then "not found". Each reason is its own warning kind (`WARNING_KINDS` = 10). Tests: `test_warn_missing_targets_gives_one_warning_per_reason` in `mod.rs`; `test_heatmap_diff_names_a_default_excluded_changelog_and_no_exclude_counts_it` and `test_heatmap_diff_calls_a_file_outside_the_window_not_found` in `cli_heatmap.rs`.
+- **KB-INV-14** `compute_encapsulation` counts a commit as cross-boundary only if it changes the code of two or more modules. Code is a file that is neither `is_test_path` nor `is_non_code_path`. A module that the commit touches only with tests or docs keeps the commit in its total, and the commit is not cross-boundary for it. `--include-docs` does not change this count. Tests: `test_encapsulation_does_not_count_a_test_or_doc_file_as_another_module` and `test_encapsulation_keeps_two_code_modules_next_to_a_test_and_a_doc` in `metrics.rs`; `test_heatmap_insights_do_not_blame_a_folder_for_its_tests_and_docs` in `cli_heatmap.rs`.
 - **KB-AP-1** Do not add a filter, a threshold or a minimum outside `noise.rs` (the card-only `MIN_OWNERS` is the one existing exception). A copy in a view drifts from the insight engine and the card.
 - **KB-AP-2** Do not make the denominator of a confidence count commits that the numerator skips. A large commit must leave both sums, or the confidence falls without a cause.
 - **KB-AP-3** Do not write that the default coupling view and a card show the same number. The graph edge keeps the higher confidence of the two directions. The card keeps the direction from its own file.
@@ -52,7 +53,7 @@ The pipeline has four layers. `git_source.rs` does the Git calls and parses the 
 - Constants: `MIN_FILE_SUPPORT` (fix risk and bus factor), `MIN_PAIR_SUPPORT` (coupling), `MODULE_MIN_COMMITS`, `MIN_WINDOW_AUTHORS`, `BUS_FACTOR_TOP_SHARE_PCT`, `COUPLING_MAX_FILES`. The insight thresholds are there too.
 - `passes_lift` needs support at the minimum, a base rate that is not 0% or 100%, and a Wilson lower bound (z = 1.96) of the file fix rate above the base rate. A degenerate base rate gives one reason line and no rows.
 - `passes_bus_gate` needs enough authors in the window, enough commits of the file and a top share above the limit.
-- Path classes: `is_test_path`, `is_doc_path`, `is_non_code_path`. `--include-docs` turns the non-code filter off. The coupling view keeps code-to-code pairs only.
+- Path classes: `is_test_path`, `is_doc_path`, `is_non_code_path`. The partner order of a card and the encapsulation use `is_test_path`. `--include-docs` turns the non-code filter off. The coupling view keeps code-to-code pairs only.
 - `COUPLING_MAX_FILES` is pinned by `test_coupling_large_commit_excluded_from_pairs` and `test_coupling_commit_at_cap_is_paired` in `metrics.rs`.
 - Fix-commit detection (`FIX_KEYWORDS` in `metrics.rs`) is a classifier, not a gate. The gates that use it are in `noise.rs`.
 

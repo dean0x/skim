@@ -3596,6 +3596,53 @@ fn test_heatmap_insights_show_twenty_findings_and_one_more_line() {
     assert_eq!(top_files, expected);
 }
 
+/// The `file` of each encapsulation finding of `--insights`, sorted.
+fn encapsulation_findings(dir: &Path) -> Vec<String> {
+    let json = heatmap_json_with(dir, &["--insights", "--top", "500"]);
+    let mut files: Vec<String> = json["insights"]
+        .as_array()
+        .expect("insights array")
+        .iter()
+        .filter(|i| i["category"] == "encapsulation")
+        .map(|i| i["file"].as_str().unwrap().to_string())
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn test_heatmap_insights_do_not_blame_a_folder_for_its_tests_and_docs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git_init(dir.path());
+    // `app` changes with its tests and docs only. `api` and `store` change together.
+    for i in 0..6u64 {
+        let text = format!("// {i}\n");
+        let at = recent_ts() + i * 1000;
+        git_commit_files(
+            dir.path(),
+            &[
+                ("app/page.ts", &text),
+                ("tests/page.ts", &text),
+                ("docs/page.html", &text),
+            ],
+            &format!("feat: page {i}"),
+            at,
+        );
+        git_commit_files(
+            dir.path(),
+            &[
+                ("api/user.go", &text),
+                ("store/user.go", &text),
+                ("store/user_test.go", &text),
+            ],
+            &format!("feat: user {i}"),
+            at + 10,
+        );
+    }
+
+    assert_eq!(encapsulation_findings(dir.path()), ["api", "store"]);
+}
+
 /// Commit `filename` as author `name` at `timestamp`.
 fn git_commit_as(dir: &Path, filename: &str, message: &str, timestamp: u64, name: &str) {
     std::fs::write(dir.join(filename), format!("// {message}\n")).expect("write file");
