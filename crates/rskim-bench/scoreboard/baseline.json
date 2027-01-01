@@ -3057,7 +3057,7 @@
         "ident.mrr.baseline_count": 0.735,
         "refs.call_precision": 1.0,
         "roles.precision.typescript": 1.0,
-        "tokens.def_budget_median": 615.0,
+        "tokens.def_budget_median": 628.0,
         "tokens.def_two_call_median": 1778.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
@@ -3150,7 +3150,7 @@
     "roles.precision.rust": 0.87,
     "roles.precision.typescript": 1.0,
     "tokens.def_budget_median": 630.0,
-    "tokens.def_two_call_median": 1586.0,
+    "tokens.def_two_call_median": 1599.0,
     "universe.delta": 0.0,
     "universe.skipped_by_reason_mismatch": 0.0
   },
@@ -4053,6 +4053,13 @@
       "reason": "bytes.text_p90 of flask: an added file now needs two of the words, so the answer to flask-C03 shows other files and has 344 bytes more. No right answer is lost.",
       "regressions": [
         "flask/bytes.text_p90: 3646 -> 3990"
+      ]
+    },
+    {
+      "reason": "An answer with a cut code line now has one more notice line, 13 tokens, that names the command for the full line. This is the one cause of both rows: tokens.def_budget_median of zod 615 to 628, and the aggregate of tokens.def_two_call_median 1586 to 1599. No answer changed.",
+      "regressions": [
+        "zod/tokens.def_budget_median: 615 -> 628",
+        "aggregate/tokens.def_two_call_median: 1586 -> 1599"
       ]
     }
   ]
