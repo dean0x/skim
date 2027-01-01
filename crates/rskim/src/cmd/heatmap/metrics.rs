@@ -553,9 +553,12 @@ pub(crate) fn module_of(path: &str, roots: &ModuleRoots) -> Option<String> {
 /// module vs. commits that also touch other modules (cross-boundary).
 /// A test file ([`is_test_path`]) or a non-code file ([`is_non_code_path`])
 /// never makes a commit cross-boundary: source changes together with its
-/// tests and docs in each layout. A package file ([`is_package_file`]) does
-/// not either: a release changes the version of each package. The commit still
-/// counts in the total of the module that holds the file.
+/// tests and docs in each layout. The commit still counts in the total of the
+/// module that holds the file.
+///
+/// A package file ([`is_package_file`]) is no sign at all, because a release
+/// changes the version of each package. A commit that changes only the package
+/// file of a module does not count for that module.
 ///
 /// Filters modules with fewer than `min_commits` total commits.
 /// Returns results sorted by encapsulation_pct ascending (worst first).
@@ -579,19 +582,18 @@ pub(crate) fn compute_encapsulation(
             .collect();
 
         // The modules of this commit, and those where it changes product code.
-        let dirs: HashSet<&str> = file_dirs.iter().filter_map(|d| d.as_deref()).collect();
-        let code_dirs: HashSet<&str> = commit
-            .changed_files
-            .iter()
-            .zip(&file_dirs)
-            .filter(|(file, _)| {
-                let path = file.path_str();
-                !is_test_path(without_quotes(&path).0)
-                    && !is_non_code_path(&path)
-                    && !is_package_file(&path)
-            })
-            .filter_map(|(_, dir)| dir.as_deref())
-            .collect();
+        let mut dirs: HashSet<&str> = HashSet::new();
+        let mut code_dirs: HashSet<&str> = HashSet::new();
+        for (file, dir) in commit.changed_files.iter().zip(&file_dirs) {
+            let path = file.path_str();
+            let Some(dir) = dir.as_deref().filter(|_| !is_package_file(&path)) else {
+                continue;
+            };
+            dirs.insert(dir);
+            if !is_test_path(without_quotes(&path).0) && !is_non_code_path(&path) {
+                code_dirs.insert(dir);
+            }
+        }
 
         // Track files per module
         for (file, dir) in commit.changed_files.iter().zip(file_dirs.iter()) {
@@ -1317,24 +1319,51 @@ mod tests {
     }
 
     #[test]
-    fn test_encapsulation_does_not_count_a_package_file_as_code() {
-        for (a, b) in [
-            ("crates/a/Cargo.toml", "crates/b/Cargo.toml"),
-            ("crates/a/package.json", "crates/b/package.json"),
-            ("crates/a/src/lib.rs", "crates/b/Cargo.toml"),
-            (
-                "crates/a/src/lib.rs",
-                "\"crates/na\\303\\257ve/Cargo.toml\"",
-            ),
-        ] {
-            let roots = roots_from(&["crates/a/Cargo.toml", "crates/b/Cargo.toml", b]);
-            let commits = [make_commit("h1", "Alice", 1, "chore: release", &[a, b])];
+    fn test_encapsulation_does_not_count_a_commit_for_a_module_with_only_its_package_file() {
+        let quoted = r#""crates/na\303\257ve/Cargo.toml""#;
+        let roots = roots_from(&["crates/a/Cargo.toml", "crates/b/Cargo.toml", quoted]);
+        for package_file in ["crates/b/Cargo.toml", "crates/b/package.json", quoted] {
+            let commits = [
+                make_commit(
+                    "h1",
+                    "Alice",
+                    1,
+                    "m",
+                    &["crates/a/src/lib.rs", package_file],
+                ),
+                make_commit(
+                    "h2",
+                    "Alice",
+                    2,
+                    "release",
+                    &["crates/a/Cargo.toml", package_file],
+                ),
+            ];
             let result = compute_encapsulation(&commits, 1, &roots);
-            assert_eq!(result.len(), 2, "{a} {b}: {result:?}");
-            for m in &result {
-                assert_eq!(m.total_commits, 1, "{a} {b}: {m:?}");
-                assert_eq!(m.cross_boundary_commits, 0, "{a} {b}: {m:?}");
-            }
+            let counts: Vec<(&str, usize, usize)> = result
+                .iter()
+                .map(|m| (m.path.as_str(), m.total_commits, m.cross_boundary_commits))
+                .collect();
+            assert_eq!(counts, [("crates/a", 1, 0)], "{package_file}");
+        }
+    }
+
+    #[test]
+    fn test_encapsulation_releases_do_not_lift_a_module_over_the_minimum() {
+        let roots = roots_from(&["crates/a/Cargo.toml", "crates/b/Cargo.toml"]);
+        let release = ["crates/a/Cargo.toml", "crates/b/Cargo.toml"];
+        let code = ["crates/a/src/lib.rs", "crates/b/src/lib.rs"];
+        let mut commits: Vec<CommitInfo> = (0..9)
+            .map(|i| make_commit(&format!("r{i}"), "Alice", i, "release", &release))
+            .collect();
+        commits.extend((0..4).map(|i| make_commit(&format!("c{i}"), "Alice", 20 + i, "m", &code)));
+        assert!(compute_encapsulation(&commits, 5, &roots).is_empty());
+
+        commits.push(make_commit("c4", "Alice", 30, "m", &code));
+        let result = compute_encapsulation(&commits, 5, &roots);
+        assert_eq!(result.len(), 2, "{result:?}");
+        for m in &result {
+            assert_eq!((m.total_commits, m.cross_boundary_commits), (5, 5), "{m:?}");
         }
     }
 
