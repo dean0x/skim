@@ -3009,15 +3009,15 @@ fn test_heatmap_modules_follow_package_manifests() {
     let dir = tempfile::tempdir().expect("tempdir");
     create_package_repo(dir.path());
 
-    // The manifest commit touches all three packages; the root manifest has
-    // no module, and `src` keeps the top-folder rule.
+    // The manifest commit changes only package files, so it counts for none of
+    // the three packages. `src` keeps the top-folder rule.
     let json = heatmap_json_with(dir.path(), &["--detail", "modules"]);
     assert_eq!(
         module_commits(&json),
         vec![
-            ("crates/a".to_string(), 6),
-            ("crates/b".to_string(), 6),
-            ("packages/x".to_string(), 6),
+            ("crates/a".to_string(), 5),
+            ("crates/b".to_string(), 5),
+            ("packages/x".to_string(), 5),
             ("src".to_string(), 5),
         ]
     );
@@ -3028,7 +3028,7 @@ fn test_heatmap_file_scope_keeps_the_package_module() {
     let dir = tempfile::tempdir().expect("tempdir");
     create_package_repo(dir.path());
     // `--detail` refuses file arguments, so the scope comes from `--diff`:
-    // one changed file on a branch, the seventh commit of `crates/a`.
+    // one changed file on a branch, the sixth code commit of `crates/a`.
     StdCommand::new("git")
         .args(["checkout", "-b", "feature-scope"])
         .current_dir(dir.path())
@@ -3047,7 +3047,7 @@ fn test_heatmap_file_scope_keeps_the_package_module() {
         json["file_targets"],
         serde_json::json!(["crates/a/src/lib.rs"])
     );
-    assert_eq!(module_commits(&json), vec![("crates/a".to_string(), 7)]);
+    assert_eq!(module_commits(&json), vec![("crates/a".to_string(), 6)]);
 }
 
 // ============================================================================
@@ -3431,9 +3431,9 @@ fn test_heatmap_detail_modules_text_lists_package_modules() {
     assert_eq!(
         rows,
         vec![
-            ("crates/a".to_string(), 6),
-            ("crates/b".to_string(), 6),
-            ("packages/x".to_string(), 6),
+            ("crates/a".to_string(), 5),
+            ("crates/b".to_string(), 5),
+            ("packages/x".to_string(), 5),
             ("src".to_string(), 5),
         ]
     );
