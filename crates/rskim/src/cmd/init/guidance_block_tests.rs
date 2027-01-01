@@ -78,10 +78,7 @@ fn a_block_with_the_same_version_and_the_same_text_is_current() {
 
 #[test]
 fn a_block_with_the_same_version_and_other_text_is_changed() {
-    let edited = block("3.0.1").replace(
-        "structural overview, kept under about 29,000 characters",
-        "structural overview (default mode)",
-    );
+    let edited = block("3.0.1").replace("**Search**", "**Find definitions and callers**");
     let text = format!("# Mine\n\n{edited}\n");
 
     assert_eq!(

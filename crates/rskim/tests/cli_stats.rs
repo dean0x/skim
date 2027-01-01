@@ -669,7 +669,7 @@ fn stats_uses_built_in_guidance_sizes() {
     let guidance = &json["guidance"];
     let hook = guidance["hook_tokens"].as_u64().unwrap();
     let no_hook = guidance["no_hook_tokens"].as_u64().unwrap();
-    assert!(hook > no_hook && no_hook > 0);
+    assert!(no_hook > hook && hook > 0);
     assert_eq!(guidance["estimated_hook_tokens"], hook * 2);
     assert_eq!(guidance["estimated_no_hook_tokens"], no_hook * 2);
     sandbox_stats(&home)

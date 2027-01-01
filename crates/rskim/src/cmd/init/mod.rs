@@ -335,7 +335,7 @@ mod tests {
         let version = env!("CARGO_PKG_VERSION");
         let hook = count_tokens(&guidance_content(version, GuidanceHooks::Hook)).unwrap();
         let no_hook = count_tokens(&guidance_content(version, GuidanceHooks::NoHook)).unwrap();
-        assert!(hook > no_hook && no_hook > 0);
+        assert!(no_hook > hook && hook > 0);
         assert_eq!(guidance_token_sizes().unwrap(), (hook, no_hook));
     }
 }

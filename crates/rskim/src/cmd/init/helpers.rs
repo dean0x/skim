@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 
-use super::guidance_block::{GuidanceFormat, GuidanceHooks};
+use super::guidance_block::{GUIDANCE_END, GUIDANCE_START, GuidanceFormat, GuidanceHooks};
 use crate::cmd::hooks::protocol_for_agent;
 use crate::cmd::safe_fs::{self, OpenFailure};
 use crate::cmd::session::AgentKind;
@@ -191,69 +191,87 @@ pub(super) const SEARCH_WHEN: &str = "\
   file lists, use `rg`.
 - Unlike `rg`'s default, it also searches tracked hidden files such as `.env`.";
 
-/// The lines that say when to use `skim graph` and not `skim search`. Every
-/// render carries them, as the last bullet of the "Search and read" section,
-/// so that the search bullets (views, flags, exit codes) do not read as graph
-/// facts.
-///
-/// `skim search NAME` lists the direct callers of a name, so this text names
-/// only what one search does not give: callers more than one hop away, the uses
-/// of a name or of the declarations of a file, and a call chain between two
-/// names. Flags and limits stay in `skim graph --help`.
-///
-/// No agent trial measured `skim graph`, so the text says what each operation
-/// lists and makes no claim of a win over `rg` or `skim search`. The claims
-/// that [`SEARCH_WHEN`] forbids apply here too.
-pub(super) const GRAPH_WHEN: &str = "\
-- For callers 2 or 3 hops away, use `skim graph callers NAME --depth 2|3`. For the uses of a name or of a file's
-  declarations, use `skim graph impact NAME|PATH`. For a call chain, use `skim graph path A B`.";
+const GUIDANCE_TITLE: &str = "## Skim — Context-Optimized Code Reading";
+const READ_PRINCIPLE: &str = "\
+**General principle:** Use skim when structure is sufficient for your task.
+If your next step requires the actual content (editing, understanding logic,
+debugging), go straight to Read — don't skim first.";
+const ONE_TOOL_PER_FILE: &str = "Use one tool per file: skim for structure, Read for content.";
+const MODE_ORDER: &str = "# full → minimal → pseudo → structure (default) → signatures → types";
+const HEATMAP_WHEN: &str = "\
+- Before an edit, use `skim heatmap <file>` for co-change partners, tests, recent fixes and owners.
+- Before a refactor or review, check high-churn files.
+- For bugs, check fix-after-touch risk.";
 
-/// The opening lines of a render for an agent with a skim hook.
-const HOOK_INTRO: &str = "\
-`skim` is installed and a rewrite hook is active that automatically optimizes
-shell commands. For explicit use, call `skim` via Bash.";
+/// Render the marked guidance for the readers of the instruction file.
+pub(super) fn guidance_content(version: &str, hooks: GuidanceHooks) -> String {
+    match hooks {
+        GuidanceHooks::Hook => hook_guidance(version),
+        GuidanceHooks::NoHook => no_hook_guidance(version),
+    }
+}
 
-/// The opening line of a render for an agent with no skim hook.
-const NO_HOOK_INTRO: &str = "Call `skim` via Bash.";
+/// Explain rewritten commands and direct readers to the notice when a view differs.
+fn hook_guidance(version: &str) -> String {
+    format!(
+        r#"{GUIDANCE_START} v{version} -->
+{GUIDANCE_TITLE}
 
-/// What a hook render says about the rewrite hook, the after-run view and the
-/// allowlist. It ends with a blank line.
-const HOOK_NOTES: &str = "\
-### Command wrapping
+`skim` shows code and prose **structure**: signatures, types, headings and definitions. Call it via Bash. Use `-n` / `--line-numbers` for source line numbers.
 
-The rewrite hook may wrap supported shell commands (`ls`, `wc`, `gh`,
-test runners, ...) as `skim <tool>`. The same command runs with the same
-arguments and exit code. Skim compresses its output. It is not an error
-when `skim ls` runs in place of `ls`.
-The hook leaves installs, commits, pushes and in-place edits as typed.
-`cat` of a code file is not rewritten: the output is the exact file.
-`cat` of a declaration file (`.d.ts`, `.pyi`) becomes a structure view.
-`head` and `tail` on code files become skim reads with the same line limit.
-Seeing `skim` run in place of the original command is expected.
-Hook file rewrites select modes or line limits, so the default character bound does not apply.
-
-Compression changes how results are presented. For a rewritten file read,
-skim first prints a one-line stderr notice when the view it served differs
-from the raw file. If compressed output looks incomplete,
+A hook may run a shell command as `skim <tool>`: same command, same exit code, shorter output. This is not an error.
+`cat` of a code file is not rewritten: the output is the exact file. `head` and `tail` of a code file, and `cat` of a declaration file, become skim reads.
+If a file view, or a view made after the run, differs from the raw text, a `[skim]` line on stderr says so and tells you how to get more.
+If compressed output looks incomplete,
 garbled, or inconsistent with what you expected, flag it to the user
 rather than silently working around it.
-
-At install time the user may have approved a small allowlist of
-these skim-wrapped commands, so some run without asking again while
-others still prompt for approval — both are intended.
 Do not change permission or allowlist settings yourself to avoid a
 prompt. If a wrapped command is denied when you did not expect it,
 surface the denial to the user rather than working around it.
 
-In Claude Code auto mode, skim can also compress the output of some Bash
-commands after they run. A `[skim]` line on stderr names such a view and
-tells you how to get the raw output.
+{READ_PRINCIPLE}
+{ONE_TOOL_PER_FILE}
 
-";
+```
+skim <file>               # or a folder, or 'src/**/*.ts'
+skim -n <file>            # structural overview with source line numbers
+# --mode, most to least content:
+{MODE_ORDER}
+```
 
-/// What a no-hook render says in place of [`HOOK_NOTES`]: no claim about a
-/// hook, but the two rules that hold for any agent. It ends with a blank line.
-const NO_HOOK_NOTES: &str = "\
+**Search**
+{SEARCH_WHEN}
+- One name: its definition with the line range, the calls with the function that holds each, and counts of the rest (`--all` lists them). No file read is necessary.
+- Quoted words: the best files first, with their definitions. `doc: WORD`: only a comment has it. Check the code.
+- As in `rg`: `-E`, `-i`, `-S`, `-w`, `-g GLOB`, `-t TYPE`, `-C N`, `-l`, `-c`, and the exit codes. `--root DIR` searches another folder.
+- `skim FILE --symbol NAME`: raw declaration text. Without the file: `skim search NAME --def`.
+
+**Graph**
+- Who calls the callers? `skim graph callers NAME --depth 2` (at most 3)
+- What can break if I change this? `skim graph impact NAME|PATH`: calls, references, imports
+- How does A reach B? `skim graph path A B`
+- Import cycles in TypeScript, JavaScript, Python? `skim graph cycles`
+- `complete: false`: skim did not read all the code. Check with `rg`.
+
+{HEATMAP_WHEN}
+
+`--help` after `skim`, `skim search` or `skim graph` lists the rest.
+{GUIDANCE_END}"#
+    )
+}
+
+/// Show agents without a rewrite hook how to call skim for supported tools.
+fn no_hook_guidance(version: &str) -> String {
+    format!(
+        r#"{GUIDANCE_START} v{version} -->
+{GUIDANCE_TITLE}
+
+Call `skim` via Bash.
+
+### What skim does
+
+Skim shows code and prose **structure**: signatures, types, headings and definitions. Use `-n` / `--line-numbers` for source line numbers.
+
 If output looks wrong, flag it to the user.
 Do not change permission or allowlist settings.
 
@@ -271,40 +289,16 @@ Run tests, builds, and linters as `skim <tool>`.
 For a command with an ask or deny rule, run the plain command.
 Never use `skim <tool>` for a command the user refused.
 
-";
+### When to use skim
 
-/// Generate the skim guidance section content with version markers.
-///
-/// Principle-based guidance that helps agents decide when skim adds value
-/// vs when to Read directly. `hooks` says whether the text may speak of the
-/// skim rewrite hook.
-pub(super) fn guidance_content(version: &str, hooks: GuidanceHooks) -> String {
-    let (intro, notes) = match hooks {
-        GuidanceHooks::Hook => (HOOK_INTRO, HOOK_NOTES),
-        GuidanceHooks::NoHook => (NO_HOOK_INTRO, NO_HOOK_NOTES),
-    };
-    format!(
-        r#"<!-- skim-start v{version} -->
-## Skim — Context-Optimized Code Reading
-
-{intro}
-
-### What skim does
-
-Skim shows code and prose **structure**: signatures, types, headings and definitions. Use `-n` / `--line-numbers` for source line numbers.
-
-{notes}### When to use skim
-
-**General principle:** Use skim when structure is sufficient for your task.
-If your next step requires the actual content (editing, understanding logic,
-debugging), go straight to Read — don't skim first.
+{READ_PRINCIPLE}
 
 Use skim for definitions, folders or spec sections.
 
 ### Anti-pattern: skim then Read the same file
 
 If you skim then Read most of the same file, you pay twice.
-Use one tool per file: skim for structure, Read for content.
+{ONE_TOOL_PER_FILE}
 
 The valid skim→Read sequence is across **different files**: skim several files
 to orient, then Read the one you actually need in detail.
@@ -320,7 +314,7 @@ skim <file> --max-lines 50       # cap output with AST-aware truncation
 skim <file> --tokens 500         # one budget covers the whole output of a run
 
 # Modes (most to least content; also the --tokens escalation order):
-# full → minimal → pseudo → structure (default) → signatures → types
+{MODE_ORDER}
 skim <file> --mode=types         # type definitions only
 skim <file> --mode=signatures    # function/method signatures only
 skim <file> --mode=pseudo        # logic without syntactic noise
@@ -338,7 +332,7 @@ Use `--symbol NAME` (file only) or `--max-lines N` for more. Use `SKIM_PASSTHROU
 
 ### Search and read
 
-{search_when}
+{SEARCH_WHEN}
 - One name: definition range, calls with holders, then role counts (`--all` lists them).
 - Quoted words: any case, exact and rare-word files in turn; no `-C`/`--all`/`--full`. `doc: WORD`: only a comment has it. Check the code.
 - `--tokens N` limits text. `--def --tokens N` shows the best bodies whole.
@@ -347,14 +341,13 @@ Use `--symbol NAME` (file only) or `--max-lines N` for more. Use `SKIM_PASSTHROU
 - `skim FILE --symbol NAME`: raw declaration text.
 - Exit codes: 0 match, 1 no match, 2 error.
 - `-g '!NAME'` omits files.
-{graph_when}
+- For callers 2 or 3 hops away, use `skim graph callers NAME --depth 2|3`. For the uses of a name or of a file's
+  declarations, use `skim graph impact NAME|PATH`. For a call chain, use `skim graph path A B`.
 
 ### Heatmap — Git History Risk Analysis
 
 **When to use heatmap:**
-- Before an edit, use `skim heatmap <file>` for co-change partners, tests, recent fixes and owners.
-- Before a refactor or review, check high-churn files.
-- For bugs, check fix-after-touch risk.
+{HEATMAP_WHEN}
 
 ```
 skim heatmap                     # short ranked view of the default window
@@ -366,9 +359,7 @@ skim heatmap --insights          # top 20 ranked findings
 skim heatmap --map               # HEAD symbol map: --tokens; no --top
 skim heatmap --json              # JSON version 2: compact and capped
 ```
-<!-- skim-end -->"#,
-        search_when = SEARCH_WHEN,
-        graph_when = GRAPH_WHEN,
+{GUIDANCE_END}"#
     )
 }
 
@@ -382,36 +373,36 @@ pub(super) fn render_file(format: &GuidanceFormat, version: &str) -> String {
     )
 }
 
-/// The lines of the "Search and read" section of a render: from its heading up
-/// to, and not including, the next `### ` heading.
+/// The search section from its heading up to the next section.
 #[cfg(test)]
-pub(super) fn search_section(content: &str) -> Vec<&str> {
+pub(super) fn search_section(content: &str, hooks: GuidanceHooks) -> Vec<&str> {
+    let (heading, next) = match hooks {
+        GuidanceHooks::Hook => ("**Search**", "**Graph**"),
+        GuidanceHooks::NoHook => (
+            "### Search and read",
+            "### Heatmap — Git History Risk Analysis",
+        ),
+    };
     content
         .lines()
-        .skip_while(|l| *l != "### Search and read")
-        .enumerate()
-        .take_while(|(i, l)| *i == 0 || !l.starts_with("### "))
-        .map(|(_, l)| l)
+        .skip_while(|line| *line != heading)
+        .take_while(|line| *line != next)
         .collect()
 }
 
-/// The section stays short, because the whole guidance is loaded into every
-/// session.
+/// The section stays short, because every session loads the whole guide.
 #[cfg(test)]
 pub(super) const MAX_SEARCH_SECTION_LINES: usize = 25;
 
-/// What the "Search and read" section of every render must mention.
+/// Terms that each search section explains.
 #[cfg(test)]
-pub(super) const SEARCH_SECTION_NEEDLES: [&str; 9] = [
+pub(super) const SEARCH_SECTION_NEEDLES: [&str; 6] = [
     "skim search",
     "definition",
     "calls",
     "-E",
     "--symbol",
-    "Exit codes: 0",
     "tracked hidden files such as `.env`",
-    "-g '!NAME'",
-    "`--tokens N` limits text. `--def --tokens N` shows the best bodies whole.",
 ];
 
 // ============================================================================
@@ -685,141 +676,150 @@ mod tests {
         renders
     }
 
+    #[test]
+    fn hook_guidance_leaves_raw_output_and_token_options_to_the_cli() {
+        let content = guidance_content("3.21.0", GuidanceHooks::Hook);
+        for option in ["SKIM_PASSTHROUGH", "--tokens"] {
+            assert!(!content.contains(option), "the hook guide names {option}");
+        }
+    }
+
+    #[test]
+    fn hook_guidance_matches_the_tested_text() {
+        let expected = include_str!("../../../tests/fixtures/cmd/init/hook-guide.md");
+        let content = guidance_content("3.21.0", GuidanceHooks::Hook);
+        assert_eq!(format!("{content}\n"), expected);
+    }
+
+    #[test]
+    fn no_hook_guidance_matches_v3_21_0() {
+        let expected = include_str!("../../../tests/fixtures/cmd/init/no-hook-guide-v3.21.0.md");
+        let content = guidance_content("3.21.0", GuidanceHooks::NoHook);
+        assert_eq!(format!("{content}\n"), expected);
+    }
+
+    #[test]
+    fn no_hook_guidance_keeps_ask_and_deny_rules() {
+        let content = guidance_content("3.21.0", GuidanceHooks::NoHook);
+        for rule in [
+            "For a command with an ask or deny rule, run the plain command.",
+            "Never use `skim <tool>` for a command the user refused.",
+        ] {
+            assert!(content.contains(rule), "missing safety rule: {rule}");
+        }
+    }
+
+    #[test]
+    fn hook_guidance_keeps_the_approved_unchanged_words() {
+        let content = guidance_content("3.21.0", GuidanceHooks::Hook);
+        for (row, words) in [
+            (
+                1,
+                "<!-- skim-start v3.21.0 -->\n## Skim — Context-Optimized Code Reading",
+            ),
+            (
+                6,
+                "`cat` of a code file is not rewritten: the output is the exact file.",
+            ),
+            (
+                11,
+                "If compressed output looks incomplete,\ngarbled, or inconsistent with what you expected, flag it to the user\nrather than silently working around it.",
+            ),
+            (
+                13,
+                "Do not change permission or allowlist settings yourself to avoid a\nprompt. If a wrapped command is denied when you did not expect it,\nsurface the denial to the user rather than working around it.",
+            ),
+            (
+                15,
+                "**General principle:** Use skim when structure is sufficient for your task.\nIf your next step requires the actual content (editing, understanding logic,\ndebugging), go straight to Read — don't skim first.",
+            ),
+            (
+                18,
+                "Use one tool per file: skim for structure, Read for content.",
+            ),
+            (
+                27,
+                "- Use skim, not `rg`, for a name's definition or callers (`skim search NAME`) or a concept's file\n  (a quoted multi-word query). If the file may lack the words, add an `-E` search. For exact line or\n  file lists, use `rg`.",
+            ),
+            (
+                28,
+                "- Unlike `rg`'s default, it also searches tracked hidden files such as `.env`.",
+            ),
+            (31, "`doc: WORD`: only a comment has it. Check the code."),
+            (
+                38,
+                "- Before an edit, use `skim heatmap <file>` for co-change partners, tests, recent fixes and owners.",
+            ),
+        ] {
+            assert!(content.contains(words), "missing words of plan row {row}");
+        }
+    }
+
     /// The hook render: the only one that may speak of the rewrite hook.
     #[test]
     fn test_guidance_content_has_version_markers() {
         let content = guidance_content("2.1.0", GuidanceHooks::Hook);
         assert!(content.starts_with("<!-- skim-start v2.1.0 -->"));
         assert!(content.ends_with("<!-- skim-end -->"));
-        // Version appears in the skim-start marker
-        assert!(content.contains("v2.1.0"));
-        // Principle-based guidance
-        assert!(content.contains("When to use skim"));
-        assert!(content.contains("General principle"));
-        assert!(content.contains("Anti-pattern: skim then Read"));
-        // Quick reference covers new features
-        assert!(content.contains("--tokens"));
-        assert!(content.contains("--max-lines"));
-        assert!(content.contains("--mode=types"));
-        // No prescriptive decision table
-        assert!(!content.contains("Choose ONE tool per file"));
-        // The default view limit needs an explicit raw-output remedy.
-        assert!(content.contains("`SKIM_PASSTHROUGH=1` for raw output"));
-        // The after-run view of auto mode points at its stderr line for raw output.
-        assert!(
-            content.contains("In Claude Code auto mode")
-                && content.contains("tells you how to get the raw output"),
-            "Guidance must say that auto mode can compress output after the run"
-        );
-        // Command wrapping section explains that the rewrite hook may wrap
-        // supported tools and that agents should flag garbled output to the user.
-        assert!(
-            content.contains("### Command wrapping"),
-            "Guidance must contain '### Command wrapping' section"
-        );
-        assert!(
-            content.contains("wrap supported shell commands"),
-            "Guidance must explain which commands the hook may wrap"
-        );
-        assert!(
-            content.contains("flag it to the user"),
-            "Guidance must instruct agents to flag garbled compressed output"
-        );
-        // Permissions-awareness: agents must not change permission/allowlist settings
-        assert!(
-            content.contains("Do not change permission or allowlist settings"),
-            "Guidance must instruct agents not to change permission or allowlist settings"
-        );
-        // No rskim mention in guidance body
         assert!(!content.contains("rskim"));
-        // #757: `cat` of a code file is raw; the other file reads are rewritten
+        assert!(!content.contains("Choose ONE tool per file"));
+    }
+
+    #[test]
+    fn test_hook_guidance_explains_reads_and_the_view_notice() {
+        let content = guidance_content("2.1.0", GuidanceHooks::Hook);
         for fact in [
-            "`cat` of a code file is not rewritten: the output is the exact file.",
-            "`cat` of a declaration file (`.d.ts`, `.pyi`) becomes a structure view.",
-            "`head` and `tail` on code files become skim reads with the same line limit.",
+            "A hook may run a shell command as `skim <tool>`: same command, same exit code, shorter output.",
+            "`head` and `tail` of a code file, and `cat` of a declaration file, become skim reads.",
+            "If a file view, or a view made after the run, differs from the raw text, a `[skim]` line on stderr says so and tells you how to get more.",
         ] {
             assert!(content.contains(fact), "Guidance must say {fact:?}");
         }
-        // stderr notice described
-        assert!(
-            content.contains("stderr notice"),
-            "Guidance must mention the stderr notice emitted when view differs"
-        );
-        // Old incorrect wording must be gone
-        assert!(
-            !content.contains("does not change what the command did"),
-            "Old incorrect claim must be replaced with corrected wording"
-        );
-        // Heatmap section present with key content
-        assert!(content.contains("Heatmap"));
-        assert!(content.contains("skim heatmap"));
-        assert!(content.contains("risk"));
-        // The heatmap reference names the short view's flags and does not
-        // call the insights JSON "agent-friendly".
-        assert!(content.contains("skim heatmap --detail"));
+    }
+
+    #[test]
+    fn test_no_hook_guidance_explains_heatmap_options() {
+        let content = guidance_content("3.0.0", GuidanceHooks::NoHook);
+        for example in [
+            "skim heatmap --detail coupling   # 25 rows of one section",
+            "skim heatmap --top 3             # --top sets the rows of every view",
+            "skim heatmap --map               # HEAD symbol map: --tokens; no --top",
+            "skim heatmap --json              # JSON version 2: compact and capped",
+        ] {
+            assert_eq!(content.lines().filter(|line| *line == example).count(), 1);
+        }
         assert!(!content.contains("agent-friendly"));
-        // Keep the established row-cap and JSON examples. The map line names its exception.
-        assert!(
-            content
-                .contains("skim heatmap --top 3             # --top sets the rows of every view\n")
-        );
-        assert!(
-            content.contains(
-                "skim heatmap --json              # JSON version 2: compact and capped\n"
-            )
-        );
         assert!(!content.contains("uncapped"));
     }
 
     #[test]
-    fn test_every_render_names_the_token_bounded_heatmap_map() {
-        let map_line = "skim heatmap --map               # HEAD symbol map: --tokens; no --top";
-        for (name, content) in all_renders() {
-            assert_eq!(
-                content.lines().filter(|line| *line == map_line).count(),
-                1,
-                "the {name} render must have one map line"
-            );
-        }
+    fn test_no_hook_guidance_explains_the_whole_run_token_budget() {
+        let content = guidance_content("3.0.0", GuidanceHooks::NoHook);
+        assert!(content.contains("one budget covers the whole output of a run"));
     }
 
     #[test]
-    fn test_guidance_explains_the_whole_run_token_budget_in_every_render() {
-        for (name, content) in all_renders() {
+    fn test_no_hook_guidance_explains_the_default_character_bound() {
+        let content = guidance_content("3.0.0", GuidanceHooks::NoHook);
+        for fact in [
+            "structural overview, kept under about 29,000 characters",
+            "`skim FILE` and `skim -` keep stdout plus its view notice below 29,000 characters.",
+            "Source line numbers count",
+            "If no view fits, skim cuts whole lines with a hidden-line count",
+            "notice names the served view and any cut",
+            "`--symbol NAME`",
+            "`--max-lines N`",
+            "Typed `--mode`",
+            "`SKIM_PASSTHROUGH=1` for raw output",
+            "`--max-lines`, `--last-lines`, `--tokens` or `--symbol` replace the default bound",
+            "Default directory, glob and file list reads have one character limit for the whole run.",
+            "Line limits apply per file.",
+        ] {
             assert!(
-                content.contains("one budget covers the whole output of a run"),
-                "the {name} render must say that one budget covers the whole run"
+                content.contains(fact),
+                "the no-hook render must say {fact:?}"
             );
         }
-    }
-
-    #[test]
-    fn test_guidance_explains_the_default_character_bound_in_every_render() {
-        for (name, content) in all_renders() {
-            for fact in [
-                "structural overview, kept under about 29,000 characters",
-                "`skim FILE` and `skim -` keep stdout plus its view notice below 29,000 characters.",
-                "Source line numbers count",
-                "If no view fits, skim cuts whole lines with a hidden-line count",
-                "notice names the served view and any cut",
-                "`--symbol NAME`",
-                "`--max-lines N`",
-                "Typed `--mode`",
-                "`SKIM_PASSTHROUGH=1` for raw output",
-                "`--max-lines`, `--last-lines`, `--tokens` or `--symbol` replace the default bound",
-                "Default directory, glob and file list reads have one character limit for the whole run.",
-                "Line limits apply per file.",
-            ] {
-                assert!(
-                    content.contains(fact),
-                    "the {name} render must say {fact:?}"
-                );
-            }
-        }
-        assert!(
-            guidance_content("3.0.0", GuidanceHooks::Hook)
-                .contains("Hook file rewrites select modes or line limits")
-        );
     }
 
     /// documentation-14: the guidance's mode ordering is the one output claim in
@@ -836,9 +836,8 @@ mod tests {
         for (name, content) in all_renders() {
             let line = content
                 .lines()
-                .skip_while(|l| !l.starts_with("# Modes ("))
-                .nth(1)
-                .expect("the guidance must carry a mode-ordering line under its header");
+                .find(|line| line.starts_with("# full →"))
+                .expect("the guidance must carry a mode-ordering line");
 
             let listed: Vec<&str> = line
                 .trim_start_matches("# ")
@@ -865,11 +864,13 @@ mod tests {
     /// stays short, because the whole guidance is loaded into every session.
     #[test]
     fn test_guidance_search_and_read_section_is_present_and_bounded() {
-        for (name, content) in all_renders() {
-            let section = search_section(&content);
+        for hooks in [GuidanceHooks::Hook, GuidanceHooks::NoHook] {
+            let name = format!("{hooks:?}");
+            let content = guidance_content("3.0.0", hooks);
+            let section = search_section(&content, hooks);
             assert!(
                 !section.is_empty(),
-                "the {name} render needs a Search and read section"
+                "the {name} render needs a search section"
             );
             assert!(
                 section.len() <= MAX_SEARCH_SECTION_LINES,
@@ -887,56 +888,62 @@ mod tests {
                 text.contains(SEARCH_WHEN),
                 "the section of the {name} render must hold the lines on when to search"
             );
-            assert!(
-                text.trim_end().ends_with(GRAPH_WHEN),
-                "the section of the {name} render must end with the lines on when to use graph"
-            );
         }
     }
 
-    /// The graph lines stay short (D-543: one or two lines), name the three
-    /// operations, and make no claim that the trial of [`SEARCH_WHEN`] forbids.
     #[test]
-    fn test_graph_when_is_short_and_names_the_three_operations() {
-        let lines = GRAPH_WHEN.lines().count();
-        assert!(
-            (1..=2).contains(&lines),
-            "the graph lines must be 1 or 2 lines, not {lines}"
-        );
-        let chars = GRAPH_WHEN.chars().count();
-        assert!(
-            chars <= 250,
-            "the graph lines have {chars} characters; the bound is 250"
-        );
-        for operation in [
-            "`skim graph callers NAME --depth 2|3`",
+    fn test_hook_graph_section_names_the_four_operations_and_the_coverage_limit() {
+        let content = guidance_content("3.0.0", GuidanceHooks::Hook);
+        let section = content
+            .split_once("\n**Graph**\n")
+            .unwrap()
+            .1
+            .split_once("\n\n")
+            .unwrap()
+            .0;
+        assert_eq!(section.lines().count(), 5);
+        for fact in [
+            "`skim graph callers NAME --depth 2` (at most 3)",
             "`skim graph impact NAME|PATH`",
             "`skim graph path A B`",
+            "`skim graph cycles`",
+            "`complete: false`: skim did not read all the code. Check with `rg`.",
         ] {
-            assert!(GRAPH_WHEN.contains(operation), "no {operation}");
-        }
-        for claim in ["instead of", "refactor"] {
-            assert!(!GRAPH_WHEN.contains(claim), "the graph lines say {claim:?}");
+            assert!(section.contains(fact), "no {fact}");
         }
     }
 
     #[test]
     fn test_guidance_search_explains_doc_words_and_call_assignments() {
-        for (name, content) in all_renders() {
-            let text = search_section(&content).join("\n");
-            let missing: Vec<_> = [
-                "`doc: WORD`: only a comment has it. Check the code.",
-                "(def N)",
-                "Quoted words: any case, exact and rare-word files in turn; no `-C`/`--all`/`--full`.",
-                "A name is case-sensitive.",
-            ]
-            .into_iter()
-            .filter(|needle| !text.contains(needle))
-            .collect();
-            assert!(
-                missing.is_empty(),
-                "the search section of the {name} render must mention {missing:?}"
-            );
+        let doc_words = "`doc: WORD`: only a comment has it. Check the code.";
+        for (hooks, facts) in [
+            (
+                GuidanceHooks::Hook,
+                &[
+                    doc_words,
+                    "the calls with the function that holds each",
+                    "Quoted words: the best files first, with their definitions.",
+                    "and the exit codes. `--root DIR` searches another folder.",
+                ][..],
+            ),
+            (
+                GuidanceHooks::NoHook,
+                &[
+                    doc_words,
+                    "(def N)",
+                    "Quoted words: any case, exact and rare-word files in turn; no `-C`/`--all`/`--full`.",
+                    "A name is case-sensitive.",
+                    "Exit codes: 0 match, 1 no match, 2 error.",
+                    "`-g '!NAME'` omits files.",
+                    "`--tokens N` limits text. `--def --tokens N` shows the best bodies whole.",
+                ][..],
+            ),
+        ] {
+            let content = guidance_content("3.0.0", hooks);
+            let search = search_section(&content, hooks).join("\n");
+            for fact in facts {
+                assert!(search.contains(fact), "missing {fact:?} in {hooks:?}");
+            }
         }
     }
 
@@ -986,18 +993,15 @@ mod tests {
         );
     }
 
-    /// An agent with no skim hook gets no claim about a hook. The hook render
-    /// keeps every one of them.
+    /// Only the hook guide describes how a hook changes commands.
     #[test]
     fn test_no_hook_render_has_no_hook_claim_and_the_hook_render_keeps_them() {
         let hook = guidance_content("3.0.0", GuidanceHooks::Hook);
         let no_hook = guidance_content("3.0.0", GuidanceHooks::NoHook);
         for claim in [
-            "### Command wrapping",
-            "rewrite hook",
-            "wrap supported shell commands",
-            "In Claude Code auto mode",
-            "stderr notice",
+            "A hook may run a shell command as `skim <tool>`",
+            "a view made after the run",
+            "a `[skim]` line on stderr",
         ] {
             assert!(hook.contains(claim), "the hook render must say {claim:?}");
             assert!(
@@ -1062,16 +1066,9 @@ mod tests {
         }
     }
 
-    /// Bounds on each render, in bytes and lines, with rule-file frontmatter.
-    /// Keep the guidance within these bounds for version "3.0.0". Cut text
-    /// rather than raise a bound.
-    ///
-    /// The founder cut 15 lines that an agent does not act on at run time
-    /// (D-547, 2026-12-12), after the graph lines ([`GRAPH_WHEN`], D-543) were
-    /// added. Each byte bound is the exact size of its render after the cuts.
-    /// No byte is free.
-    const MAX_HOOK_BYTES: usize = 6_158;
-    const MAX_HOOK_LINES: usize = 150;
+    /// Size limits for version "3.0.0", including rule-file frontmatter.
+    const MAX_HOOK_BYTES: usize = 3_073;
+    const MAX_HOOK_LINES: usize = 55;
     const MAX_NO_HOOK_BYTES: usize = 4_956;
     const MAX_NO_HOOK_LINES: usize = 120;
 
