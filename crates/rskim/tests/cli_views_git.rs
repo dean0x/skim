@@ -496,6 +496,57 @@ fn a_normal_diff_stays_short() {
     assert_has(&out, "let x = 100;");
 }
 
+#[test]
+fn diff_notice_does_not_claim_kept_text_hunk_headers() {
+    let repo = Repo::new();
+    let path = format!("{}.txt", "long-file-name-".repeat(8));
+    let old: String = (1..=25).map(|n| format!("line {n}\n")).collect();
+    repo.write(&path, &old);
+    repo.commit_all("base");
+    repo.write(
+        &path,
+        &old.replace("line 3\n", "@@ content\n")
+            .replace("line 23\n", "index content\n"),
+    );
+
+    let raw = repo.raw(&["diff"]);
+    let skim = repo.skim(&["diff"]);
+    assert!(raw.status.success() && skim.status.success());
+    let raw_text = text(&raw.stdout);
+    let hunks: Vec<_> = raw_text
+        .lines()
+        .filter(|line| line.starts_with("@@ "))
+        .collect();
+    assert_eq!(hunks.len(), 2);
+    let view = text(&skim.stdout);
+    for hunk in hunks {
+        assert!(view.lines().any(|line| line == hunk), "missing {hunk:?}");
+    }
+    let notice = text(&skim.stderr);
+    assert_has(&notice, "index lines");
+    assert!(!notice.contains("original hunk headers"), "{notice}");
+}
+
+#[test]
+fn diff_pure_rename_discloses_similarity_or_serves_raw() {
+    let repo = Repo::new();
+    repo.write("old.txt", "same content\n");
+    repo.commit_all("base");
+    repo.git(&["mv", "old.txt", "new.txt"]);
+
+    let args = ["diff", "--cached", "-M"];
+    let raw = repo.raw(&args);
+    let skim = repo.skim(&args);
+    assert!(raw.status.success() && skim.status.success());
+    assert_has(&text(&raw.stdout), "similarity index 100%");
+    if skim.stdout == raw.stdout {
+        assert_raw(&skim, &raw);
+    } else {
+        assert_has(&text(&skim.stderr), "similarity lines");
+        assert!(skim.stdout.len() + skim.stderr.len() <= raw.stdout.len());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn diff_keeps_a_mode_change() {

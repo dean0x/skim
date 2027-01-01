@@ -851,7 +851,7 @@ fn emit_show_commit(
                 .and_then(|line| line.strip_prefix("commit "))
                 .is_some_and(|hash| hash.len() > 7);
             let (_, patch) = split_at_diff(&raw);
-            let notice = super::diff::patch_view_notice("show", patch, short_hash);
+            let notice = super::diff::patch_view_notice("show", patch, &result_str, short_hash);
             let guardrail = crate::output::guardrail::apply_to_stderr_with_notice(
                 raw,
                 result_str,

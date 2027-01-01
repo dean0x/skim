@@ -16,6 +16,7 @@ pub(super) mod types;
 pub(in crate::cmd::git) use parse::{Coverage, diff_coverage, parse_unified_diff};
 pub(in crate::cmd::git) use render::render_diff_file;
 
+use std::collections::HashMap;
 use std::process::ExitCode;
 
 use rayon::prelude::*;
@@ -317,17 +318,48 @@ fn render_and_format<'a>(
 }
 
 /// Name the parts that the short patch view does not carry verbatim.
-pub(super) fn patch_view_notice(tool: &str, raw: &str, short_commit_hash: bool) -> Option<String> {
+pub(super) fn patch_view_notice(
+    tool: &str,
+    raw: &str,
+    view: &str,
+    short_commit_hash: bool,
+) -> Option<String> {
+    const HEADERS: [(&str, &str); 3] = [
+        ("index ", "index lines"),
+        ("@@ ", "original hunk headers"),
+        ("similarity index ", "similarity lines"),
+    ];
+    let header_kind = |line: &str| {
+        HEADERS
+            .iter()
+            .position(|(prefix, _)| line.starts_with(prefix))
+    };
+    // Count copies: an identical header in another file does not replace it.
+    let mut kept = HashMap::<&str, usize>::new();
+    for line in view.lines().filter(|line| header_kind(line).is_some()) {
+        *kept.entry(line).or_default() += 1;
+    }
+    let mut missing = [false; HEADERS.len()];
+    for line in raw.lines() {
+        if let Some(kind) = header_kind(line)
+            && !missing[kind]
+        {
+            match kept.get_mut(line) {
+                Some(count) if *count > 0 => *count -= 1,
+                _ => missing[kind] = true,
+            }
+        }
+    }
     let mut parts = Vec::new();
     if short_commit_hash {
         parts.push("full commit hash");
     }
-    if raw.lines().any(|line| line.starts_with("index ")) {
-        parts.push("index lines");
-    }
-    if raw.lines().any(|line| line.starts_with("@@ ")) {
-        parts.push("original hunk headers");
-    }
+    parts.extend(
+        HEADERS
+            .into_iter()
+            .zip(missing)
+            .filter_map(|((_, name), missing)| missing.then_some(name)),
+    );
     let fields = match parts.as_slice() {
         ["full commit hash"] => "full commit hash is hidden".to_string(),
         [one] => format!("{one} are hidden"),
@@ -541,7 +573,7 @@ pub(super) fn run_diff(
 
     let (final_str, tier) = match output_format {
         OutputFormat::Text => {
-            let notice = patch_view_notice("diff", &raw_diff, false);
+            let notice = patch_view_notice("diff", &raw_diff, &result_str, false);
             let outcome = crate::output::guardrail::apply_to_stderr_with_notice(
                 raw_diff,
                 result_str,
