@@ -3622,7 +3622,7 @@ fn test_heatmap_insights_do_not_blame_a_folder_for_its_tests_and_docs() {
             dir.path(),
             &[
                 ("app/page.ts", &text),
-                ("tests/page.ts", &text),
+                ("checks/page.test.ts", &text),
                 ("docs/page.html", &text),
             ],
             &format!("feat: page {i}"),

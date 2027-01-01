@@ -168,15 +168,14 @@ pub(crate) fn passes_bus_gate(
 
 /// True when `path` is a test file: a `tests/`, `test/`, `__tests__/` or
 /// `spec/` directory at any depth, or a file name of the form `*_test.*`,
-/// `*_spec.*`, `*.test.*`, `*.spec.*` or `test_*.py`. Paths are repo-relative
-/// with `/` separators.
+/// `*.test.*`, `*.spec.*` or `test_*.py`. Paths are repo-relative with `/`
+/// separators.
 #[must_use]
 pub(crate) fn is_test_path(path: &str) -> bool {
     let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
     dirs.split('/')
         .any(|d| matches!(d, "tests" | "test" | "__tests__" | "spec"))
         || name.contains("_test.")
-        || name.contains("_spec.")
         || name.contains(".test.")
         || name.contains(".spec.")
         || (name.starts_with("test_") && name.ends_with(".py"))
@@ -330,7 +329,6 @@ mod tests {
             "src/__tests__/a.ts",
             "pkg/foo_test.go",
             "spec/models/user.rb",
-            "lib/user_spec.rb",
             "web/a.test.ts",
             "web/a.spec.js",
             "py/test_util.py",
@@ -350,6 +348,7 @@ mod tests {
             "src/latest/a.rs",
             "src/inspect.rs",
             "src/spec.rs",
+            "src/openapi_spec.go",
             "src/specs_list.rs",
             "tests",
             "test_util.rs",

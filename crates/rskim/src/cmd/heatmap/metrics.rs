@@ -1278,13 +1278,12 @@ mod tests {
             ("src/a.ts", "__tests__/a.ts", "src"),
             ("server/a.go", "checks/a_test.go", "server"),
             ("lib/a.rb", "spec/a_spec.rb", "lib"),
-            ("lib/a.rb", "checks/a_spec.rb", "lib"),
             ("packages/a/index.js", "packages/tests/a.js", "packages/a"),
             ("src/a.ts", "docs/a.html", "src"),
             ("src/a.ts", ".devflow/state.json", "src"),
             ("src/a.ts", ".github/workflows/ci.yml", "src"),
             ("src/a.ts", "examples/README.md", "src"),
-            ("src/a.ts", "\"tests/caf\\303\\251.ts\"", "src"),
+            ("lib/a.rb", "\"spec/caf\\303\\251.rb\"", "lib"),
         ] {
             let commits = [make_commit("h1", "Alice", 1, "m", &[source, other])];
             let result = compute_encapsulation(&commits, 1, &roots);

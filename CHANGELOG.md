@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skim heatmap --insights` and `--detail modules` no longer blame a folder for its tests and docs.
   A commit that changes the code of one module, and tests, docs, `.github` or `.devflow` in another folder, now counts as a commit of that one module.
   Two modules whose code changes together still show as before.
-- `skim heatmap` now sees a `spec/` folder and a `*_spec.*` file as tests. A file card lists them first, like other tests.
+- `skim heatmap` now sees the files in a `spec/` folder as tests. A file card lists them first, like other tests.
 
 ## [3.21.0] - 2027-01-01
 

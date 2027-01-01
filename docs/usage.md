@@ -477,7 +477,7 @@ The map has no JSON form in v1. Do not combine `--map` with `--json`, `--format 
 | `hotspots` | Files with the highest scores (see [Hotspot Rank](#hotspot-rank)). |
 | `coupling` | Code-to-code file pairs that change together, with confidence and shared commits. |
 | `fix-risk` | Files whose fix rate is above the repository base rate, with fix commits/commits, lift and base rate. |
-| `modules` | Encapsulation of each module: the share of its commits that touch no other module. Test files and [non-code files](#non-code-paths) in another module do not count. A module is the folder of a tracked `Cargo.toml` or `package.json`, else the top folder. |
+| `modules` | Encapsulation of each module: the share of its commits that touch no other module. A change to a test file or a [non-code file](#non-code-paths) of another module does not count as a touch. A module is the folder of a tracked `Cargo.toml` or `package.json`, else the top folder. |
 | `bus-factor` | Files where one author has more than 80% of the commits. |
 
 #### Noise Rules
