@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
+# Wait until npm shows one version of the seven platform packages. With the
+# argument `rskim`, wait for the main package in place of them.
 set -euo pipefail
 
 version=${1:-}
 checks=${2:-}
 interval=${3:-}
 version_pattern='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
-if [[ $# -ne 3 || ! $version =~ $version_pattern ||
-      ! $checks =~ ^([1-9]|[1-3][0-9]|40)$ || ! $interval =~ ^([0-9]|[12][0-9]|30)$ ]]; then
-  echo 'Usage: wait-npm-platform-packages.sh VERSION CHECKS(1-40) INTERVAL(0-30)' >&2
+if [[ $# -lt 3 || $# -gt 4 || ${4-rskim} != rskim || ! $version =~ $version_pattern ||
+      ! $checks =~ ^([1-9]|[1-9][0-9]|1[01][0-9]|120)$ || ! $interval =~ ^([0-9]|[12][0-9]|30)$ ]]; then
+  echo 'Usage: wait-npm-platform-packages.sh VERSION CHECKS(1-120) INTERVAL(0-30) [rskim]' >&2
   exit 1
 fi
 
@@ -26,6 +28,10 @@ for package in "${packages[@]}"; do
   fi
   seen+="$package "
 done
+packages=("${packages[@]/#/@rskim/}")
+if [[ $# -eq 4 ]]; then
+  packages=(rskim)
+fi
 
 for ((check = 1; check <= checks; check++)); do
   start=$SECONDS
@@ -33,20 +39,20 @@ for ((check = 1; check <= checks; check++)); do
   for package in "${packages[@]}"; do
     # Allow at most 28 seconds for the seven requests in each check.
     if code=$(curl --disable --silent --show-error --max-time 4 --output /dev/null \
-        --write-out '%{http_code}' "https://registry.npmjs.org/@rskim%2f${package}/${version}") &&
+        --write-out '%{http_code}' "https://registry.npmjs.org/${package/\//%2f}/${version}") &&
         [[ $code == 200 ]]; then
       continue
     fi
-    missing+=("@rskim/${package}@${version}")
+    missing+=("${package}@${version}")
   done
 
   if [[ ${#missing[@]} -eq 0 ]]; then
-    printf 'All %s npm platform packages at %s are available.\n' "${#packages[@]}" "$version"
+    printf 'npm shows all packages at %s: %s.\n' "$version" "${packages[*]}"
     exit 0
   fi
 
   if ((check < checks)); then
-    printf 'Check %s/%s: %s npm platform packages are not yet available.\n' "$check" "$checks" "${#missing[@]}"
+    printf 'Check %s/%s: npm does not show yet: %s.\n' "$check" "$checks" "${missing[*]}"
     # Measure the interval from the start of the check.
     wait_seconds=$((interval - (SECONDS - start)))
     if ((wait_seconds > 0)); then
@@ -56,4 +62,9 @@ for ((check = 1; check <= checks; check++)); do
 done
 
 printf 'npm registry did not return HTTP 200 for %s.\n' "${missing[@]}" >&2
+cat >&2 <<'HELP'
+npm can hold back a version that it accepted. Do one of these:
+- Run the failed job again later. It goes on from the packages that npm shows.
+- If npm still does not show the version, release a new version.
+HELP
 exit 1

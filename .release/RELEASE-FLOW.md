@@ -49,6 +49,7 @@ Top part: the text between the release section heading and its first `###` headi
 - Pipeline: `.github/workflows/release.yml`
 - Sequence: test -> build (7 targets) -> GitHub Release -> crates.io (rskim-core, rskim-contract, rskim-llm, rskim-tokens, rskim-compress, rskim-proxy, rskim) -> npm (7 platform pkgs + main) -> Homebrew tap dispatch
 - npm auth: trusted publishing (OIDC) from `release.yml`, with no npm token secret. Each of the 8 npm packages needs a trusted publisher for `dean0x/skim` and `release.yml` with `npm publish` allowed. The `check-npm-publishing` job does the OIDC token exchange for each package before any publish (`scripts/ci/check-release-credentials.sh`).
+- npm can accept a version and hold it back: npm then shows HTTP 404 for it, and a second publish gives `E409 … previously staged version`. The `publish-npm` job counts such a package as sent and waits up to 60 minutes until npm shows it. The main package is sent only after npm shows all 7 platform packages. If the wait ends without success, run the failed job again later (`gh run rerun <run-id> --failed`): it goes on from the packages that npm shows. If npm still does not show the version, release a new version.
 - One-time cleanup after the first release that publishes with trusted publishing (owner login with 2FA):
   1. On each of the 8 packages, set Settings → Publishing access to "Require two-factor authentication and disallow tokens". Trusted publishing still works.
   2. Revoke the old granular npm token on npmjs.com.
