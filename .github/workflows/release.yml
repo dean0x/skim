@@ -535,35 +535,32 @@ jobs:
       - name: Generate npm packages
         run: node scripts/generate-npm-packages.mjs ${{ steps.version.outputs.VERSION }} artifacts
 
+      # npm can hold back a version that it accepted. A publish that says so
+      # goes on to the wait step. The main package needs all seven packages.
       - name: Publish platform packages
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
           for pkg in $NPM_PLATFORM_PACKAGES; do
-            echo "Publishing @rskim/$pkg@${VERSION}..."
-            PUBLISHED=$(npm view "@rskim/${pkg}@${VERSION}" version 2>/dev/null || true)
-            if [ "$PUBLISHED" = "$VERSION" ]; then
-              echo "@rskim/${pkg}@${VERSION} already published — skipping"
-            else
-              npm publish "./npm/$pkg" --access public
-            fi
+            bash scripts/ci/publish-npm-package.sh "@rskim/$pkg" "$VERSION" "./npm/$pkg"
           done
 
       - name: Wait for platform packages
-        timeout-minutes: 25
+        timeout-minutes: 65
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
-        run: bash scripts/ci/wait-npm-platform-packages.sh "$VERSION" 40 30
+        run: bash scripts/ci/wait-npm-platform-packages.sh "$VERSION" 120 30
 
       - name: Publish main package
-        run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
-          echo "Publishing rskim@${VERSION}..."
-          PUBLISHED=$(npm view "rskim@${VERSION}" version 2>/dev/null || true)
-          if [ "$PUBLISHED" = "$VERSION" ]; then
-            echo "rskim@${VERSION} already published — skipping"
-          else
-            npm publish ./npm/rskim --access public
-          fi
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: bash scripts/ci/publish-npm-package.sh rskim "$VERSION" ./npm/rskim
+
+      - name: Wait for main package
+        timeout-minutes: 65
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: bash scripts/ci/wait-npm-platform-packages.sh "$VERSION" 120 30 rskim
 
   trigger-homebrew:
     name: Trigger Homebrew update
