@@ -16,6 +16,8 @@ package=$1
 version=$2
 directory=$3
 
+# This lookup only prevents a needless publish. If it fails, go on: npm refuses a
+# second publish of a version, and the wait step checks that npm shows it.
 visible=$(npm view "${package}@${version}" version 2>/dev/null || true)
 if [[ $visible == "$version" ]]; then
   printf '%s@%s is already published: skip.\n' "$package" "$version"

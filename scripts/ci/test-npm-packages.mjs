@@ -526,7 +526,7 @@ if (process.platform !== 'win32') {
   const npmSteps = release.slice(release.indexOf('- name: Publish platform packages'), release.indexOf('\n  trigger-homebrew:'))
     .split(/^ {6}- name: /m)
     .map(step => /^ {8}run: (?:\|\n((?: {10}.*\n?)+)|(.+))/m.exec(step))
-    .map(run => (run[1] ?? run[2]).replaceAll(' 120 30', ' 2 0'));
+    .map(run => run[1] ?? run[2]);
 
   function runRelease(dir, states, error = '') {
     // MOCK: The registry is a folder with one file per package. The file holds
@@ -540,13 +540,18 @@ if (process.platform !== 'win32') {
     fs.mkdirSync(stubs, { recursive: true });
     for (const name of [...platform, 'rskim']) fs.mkdirSync(path.join(dir, 'npm', name), { recursive: true });
     for (const [name, state] of Object.entries(states)) fs.writeFileSync(path.join(registry, name), state);
-    fs.writeFileSync(path.join(dir, 'sent'), '');
+    for (const log of ['attempts', 'sent', 'sleeps']) fs.writeFileSync(path.join(dir, log), '');
+    const ci = path.join(dir, 'scripts', 'ci');
+    if (!fs.existsSync(ci)) fs.symlinkSync(__dirname, ci);
+    writeStub(path.join(stubs, 'sleep'), 'echo "$1" >> sleeps');
     writeStub(path.join(stubs, 'npm'), [
       'if [ "$1" = view ]; then name=${2%@*}; else name=${2##*/}; fi',
       'name=${name##*/}',
-      'state=$(cat "registry/$name" 2>/dev/null)',
+      '[ -f "registry/$name" ] && read -r state < "registry/$name"',
       'if [ "$1" = view ]; then [ "$state" = visible ] && echo "$VERSION"; exit; fi',
+      'echo "$name" >> attempts',
       'if [ -n "$ERROR" ]; then printf "%s\\n" "$ERROR" >&2; exit 1; fi',
+      'if [ "$state" = visible ]; then echo "npm error code E403" >&2; exit 1; fi',
       'if [ -n "$state" ]; then',
       '  echo "npm error code E409" >&2',
       '  echo "npm error 409 Conflict - PUT https://registry.npmjs.org/$name - Cannot publish over previously staged version \\"$VERSION\\"." >&2',
@@ -558,20 +563,21 @@ if (process.platform !== 'win32') {
     writeStub(path.join(stubs, 'curl'), [
       'for url do :; done',
       'name=${url%/*}; name=${name##*/}; name=${name#@rskim%2f}',
-      'state=$(cat "registry/$name" 2>/dev/null)',
+      '[ -f "registry/$name" ] && read -r state < "registry/$name"',
       '[ "$state" = staged ] && echo visible > "registry/$name"',
       'if [ "$state" = visible ]; then printf 200; else printf 404; fi',
     ].join('\n'));
     let result;
     for (const step of npmSteps) {
-      result = spawnSync('bash', ['-e', '-c', step.replaceAll('scripts/ci/', `${__dirname}/`)], {
-        cwd: dir, encoding: 'utf8', timeout: TIMEOUT,
+      result = spawnSync('bash', ['-e', '-c', step], {
+        cwd: dir, encoding: 'utf8', timeout: 60_000,
         env: { ...process.env, PATH: `${stubs}:${process.env.PATH}`, NPM_PLATFORM_PACKAGES: configuredPackages, VERSION: FIXTURE_VERSION, ERROR: error },
       });
       assert.ifError(result.error);
       if (result.status !== 0) break;
     }
-    return { ...result, sent: fs.readFileSync(path.join(dir, 'sent'), 'utf8').split('\n').filter(Boolean) };
+    const lines = log => fs.readFileSync(path.join(dir, log), 'utf8').split('\n').filter(Boolean);
+    return { ...result, attempts: lines('attempts'), sent: lines('sent'), sleeps: lines('sleeps') };
   }
 
   const all = state => Object.fromEntries(platform.map(name => [name, state]));
@@ -587,16 +593,25 @@ if (process.platform !== 'win32') {
       const result = runRelease(dir, states);
       assert.strictEqual(result.status, 0, result.stdout + result.stderr);
       assert.deepStrictEqual(result.sent, sent);
+      assert.ok(!result.attempts.some(name => states[name] === 'visible'), 'A visible package must not be sent again');
     }
   }));
+
+  test('Each wait of the npm release job has a limit of 60 minutes', () => {
+    const waits = npmSteps.filter(step => step.includes('wait-npm-platform-packages.sh'));
+    assert.strictEqual(waits.length, 2);
+    for (const wait of waits) assert.match(wait, /"\$VERSION" 120 30( rskim)?$/);
+  });
 
   test('The npm release job stops when npm holds a package back', () => withPackageFixture(({ dir }) => {
     const held = runRelease(dir, { ...all('visible'), [platform[0]]: 'held' });
     assert.strictEqual(held.status, 1);
     assert.deepStrictEqual(held.sent, [], 'The main package must not be sent');
+    assert.strictEqual(held.sleeps.length, 119, 'The job must wait between the 120 checks');
     assert.ok(held.stderr.includes(`@rskim/${platform[0]}@${FIXTURE_VERSION}`), held.stderr);
     const heldMain = runRelease(dir, { ...all('visible'), rskim: 'held' });
     assert.strictEqual(heldMain.status, 1);
+    assert.strictEqual(heldMain.sleeps.length, 119);
     assert.ok(heldMain.stderr.includes(`rskim@${FIXTURE_VERSION}`), heldMain.stderr);
   }));
 
