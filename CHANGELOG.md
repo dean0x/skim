@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   File read errors tell you how to read the raw file when a file exceeds the limit or is not valid UTF-8.
   The hook also keeps `cat` options that squeeze blank lines.
 
+### Fixed
+
+- `skim heatmap --insights` and `--detail modules` no longer blame a folder for its tests and docs.
+  A commit that changes the code of one module, and tests, docs, `.github` or `.devflow` in another folder, now counts as a commit of that one module.
+  Two modules whose code changes together still show as before.
+- They also no longer blame packages for a release. A commit that changes only the `Cargo.toml` or the `package.json` of a package does not count for that package.
+  A package with fewer than 5 other commits gets no percent and no finding.
+  Thus two packages that change together only in these files get no encapsulation finding.
+- They no longer show a module that has no file at HEAD, for example a deleted package.
+- `skim heatmap` now sees the files in a `spec/` folder as tests. A file card lists them first, like other tests.
+
 ## [3.21.0] - 2027-01-01
 
 In a large project, a `skim search` for several words now finds the right files more often.

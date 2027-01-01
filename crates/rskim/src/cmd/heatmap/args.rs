@@ -408,6 +408,9 @@ SECTIONS (--detail names):
     coupling     Code-to-code file pairs that change together (no doc files)
     fix-risk     Fix commits/commits, lift and base rate, for files above the base rate
     modules      Encapsulation of each crate, package (Cargo.toml, package.json) or top folder
+                 (the share of its commits that change no other one; tests and
+                 non-code files of another one do not count, and a commit does
+                 not count for a package if it changes only its package file)
     bus-factor   Files with one dominant author (more than 80% of commits)
 
 CONFIDENCE:
