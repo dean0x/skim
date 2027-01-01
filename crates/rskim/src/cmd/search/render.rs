@@ -2120,7 +2120,7 @@ fn full_files_total(full: usize, matched: usize, words: usize) -> String {
     if some > 0 {
         let verb = if some == 1 { "holds" } else { "hold" };
         total.push_str(&format!(
-            "; not listed: {} {verb} only some (without -l, skim ranks them too)",
+            "; not listed: {} {verb} only some (without -l, skim can list them too)",
             plural(some as u64, "file")
         ));
     }

@@ -3167,7 +3167,7 @@ fn a_path_list_of_words_names_only_the_full_files_and_counts_the_others() {
             output.stderr,
             [
                 "skim search: total: 2 files hold all 2 words; not listed: 1 file holds only some \
-                 (without -l, skim ranks them too); 4 files searched, 0 left out"
+                 (without -l, skim can list them too); 4 files searched, 0 left out"
             ],
             "{flags:?}"
         );

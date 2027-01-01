@@ -22,7 +22,7 @@ use crate::cascade::{RungWalk, prefers_types, serde_rungs, walk_rungs};
 use crate::cmd::{FileCopyError, copy_file_raw, display_path};
 use crate::output::{
     ELISION_HINT, EmittedNotice, MAX_STDOUT_CHARS, RunBudget, RunNoticeFacts, emitted_notice_cost,
-    emitted_views_notice, run_trailer_line, run_view_marker, within_output_limit,
+    emitted_views_notice, escape_text, run_trailer_line, run_view_marker, within_output_limit,
 };
 use crate::process::{
     ProcessOptions, ProcessResult, process_file, raw_line_cut_of, report_token_stats,
@@ -368,26 +368,23 @@ fn headers_apply(paths: &[PathBuf], typed: &[String], rewritten: bool) -> bool {
 
 /// The index is in all results, not just successes. A failed first file still
 /// leaves the separator before the next header, as in the streaming path.
-/// Escape control characters so a path cannot add another header line.
+/// Escape control characters, so a path cannot add another header line or hide
+/// a part of its name.
 fn piece_prefix(idx: usize, path: &Path, show_headers: bool) -> String {
     if !show_headers {
         return String::new();
     }
     let path = path.to_string_lossy();
-    let mut prefix = String::with_capacity(path.len() + 5);
-    if idx > 0 {
-        prefix.push('\n');
-    }
-    prefix.push_str("// ");
+    let mut name = String::with_capacity(path.len());
     for ch in path.chars() {
         if ch.is_ascii_control() {
-            prefix.extend(ch.escape_default());
+            name.extend(ch.escape_default());
         } else {
-            prefix.push(ch);
+            name.push(ch);
         }
     }
-    prefix.push('\n');
-    prefix
+    let separator = if idx > 0 { "\n" } else { "" };
+    format!("{separator}// {}\n", escape_text(&name))
 }
 
 /// Write the exact string whose joined count passed. Do not assemble it again.

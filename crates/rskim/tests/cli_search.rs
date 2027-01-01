@@ -1070,7 +1070,7 @@ fn dash_l_with_a_list_of_words_lists_the_files_that_hold_all_of_them() {
     assert_eq!(
         run.stderr,
         "skim search: total: 2 files hold all 2 words; not listed: 1 file holds only some \
-         (without -l, skim ranks them too); 3 files searched, 0 left out\n"
+         (without -l, skim can list them too); 3 files searched, 0 left out\n"
     );
 
     let filtered = repo.search(&["fence shadowed", "-l", "-g", "*gate*"]);
@@ -1090,7 +1090,7 @@ fn dash_l_with_a_list_of_words_exits_1_if_no_file_holds_all_of_them() {
     assert_eq!(
         partial.stderr,
         "skim search: total: 0 files hold all 2 words; not listed: 2 files hold only some \
-         (without -l, skim ranks them too); 2 files searched, 0 left out\n"
+         (without -l, skim can list them too); 2 files searched, 0 left out\n"
     );
 
     let none = repo.search(&["zebra giraffe", "-l"]);
