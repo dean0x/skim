@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The guide for agents with a hook, such as Claude Code, is about half as long. Run `skim init` again to get it.
+  Each view that leaves text out now tells you how to get the full text.
+  This covers hidden `git log` metadata, short `git diff` and `git show` patches, compact logs, and cut search and graph lines.
+  File read errors tell you how to read the raw file when a file exceeds the limit or is not valid UTF-8.
+  The hook also keeps `cat` options that squeeze blank lines.
+
 ## [3.21.0] - 2027-01-01
 
 In a large project, a `skim search` for several words now finds the right files more often.

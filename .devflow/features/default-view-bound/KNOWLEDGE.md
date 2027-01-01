@@ -75,7 +75,7 @@ Skim reuses the first rung when its mode matches the requested mode and the guar
 
 ## Gotchas
 
-**KB-INV-1.** The two docs (`docs/modes.md`, `docs/usage.md`) state the limit in prose. Change them when `MAX_STDOUT_CHARS` changes. The init guidance text also names the limit and a test edits that text.
+**KB-INV-1.** The two docs (`docs/modes.md`, `docs/usage.md`) state the limit in prose. Change them when `MAX_STDOUT_CHARS` changes. The init guide for agents without a hook also names the limit.
 
 **KB-INV-5.** The pull-back loop does at most `open` checks. Each failed check removes at least one line, so it ends with a fitting prefix or the marker-only fallback. A marker-only fallback uses the compact form without the hint.
 
