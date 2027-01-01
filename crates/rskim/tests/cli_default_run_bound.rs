@@ -307,7 +307,11 @@ fn one_match_and_deduped_inputs_use_the_run_bound() {
     assert!(stdout(&list).contains("pub fn value_000_000"));
     assert!(!bounded_notice(&list).contains("fewer files"));
     for input in [".", "*.rs"] {
-        assert_same_streams(&run(fixture.command().arg(input)), &list);
+        // A folder or a glob does not name the file, so the body has its path.
+        let output = run(fixture.command().arg(input));
+        let body = stdout(&output).strip_prefix("// ./file_000.rs\n");
+        assert_eq!(body, Some(stdout(&list)), "{input}");
+        assert_eq!(bounded_notice(&output), bounded_notice(&list), "{input}");
     }
 }
 

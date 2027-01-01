@@ -548,7 +548,7 @@ fn filters_are_bounded() {
 
 #[test]
 fn conflicting_flag_pairs_exit_2() {
-    let cases: [(&[&str], &str); 11] = [
+    let cases: [(&[&str], &str); 12] = [
         (&["-l", "-c", "x"], "-l and -c cannot be combined"),
         (&["-lc", "x"], "-l and -c cannot be combined"),
         (&["-l", "-C", "1", "x"], "-l cannot be combined with -C"),
@@ -560,10 +560,11 @@ fn conflicting_flag_pairs_exit_2() {
         (&["-F", "-E", "x"], "-F and -E cannot be combined"),
         (&["-FE", "x"], "-F and -E cannot be combined"),
         (
-            &["-l", "two words"],
-            "-l and -c take one pattern, not a list of words; \
+            &["-c", "two words"],
+            "-c takes one pattern, not a list of words; \
              use -F for exact words or -E for a regex",
         ),
+        (&["-l", "two words", "-C1"], "-l cannot be combined with -C"),
     ];
     for (parts, expected) in cases {
         assert_eq!(error(parts), expected, "{parts:?}");

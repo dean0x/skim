@@ -355,6 +355,17 @@ fn pass_one_set<'a>(files: &[RunFile<'a>], budget: RunBudget, count: &Counter<'_
     }
 }
 
+/// Whether each body needs its `// path` header. Two or more files always need
+/// it. One file needs it if the user typed a folder or a glob, because the
+/// command then does not name the file. A `rewritten` command names its own
+/// files: `cat a` prints no header, and its notice does not name one.
+fn headers_apply(paths: &[PathBuf], typed: &[String], rewritten: bool) -> bool {
+    match paths {
+        [only] => !rewritten && !typed.iter().any(|arg| Path::new(arg) == only),
+        _ => true,
+    }
+}
+
 /// The index is in all results, not just successes. A failed first file still
 /// leaves the separator before the next header, as in the streaming path.
 /// Escape control characters so a path cannot add another header line.
@@ -1224,10 +1235,17 @@ fn prepare_results<'a>(
 /// Used by glob, directory, and explicit multi-file inputs. Handles parallel
 /// execution, error aggregation, and accumulated token statistics.
 ///
+/// `typed` holds the arguments that can name a file. It is empty for one folder
+/// or one glob ([`headers_apply`] reads it).
+///
 /// Precondition: `paths` must be non-empty. Callers should validate and
 /// produce a descriptive error (with `--no-ignore` hint) before calling.
 #[allow(clippy::disallowed_methods)] // Multi-file streaming output; may span thousands of files, streaming handle required
-fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Result<()> {
+fn process_files(
+    paths: Vec<PathBuf>,
+    typed: &[String],
+    options: MultiFileOptions,
+) -> anyhow::Result<()> {
     debug_assert!(
         !paths.is_empty(),
         "BUG: process_files called with empty paths"
@@ -1243,7 +1261,6 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
             (options.char_run && process_options.batch)
                 .then_some(RunBudget::Chars(MAX_STDOUT_CHARS))
         });
-    let show_headers = !options.no_header && paths.len() > 1;
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(options.jobs.unwrap_or(0))
         .build()?;
@@ -1254,6 +1271,7 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
         _ => &token_count,
     };
     let tool = crate::output::rewrite_origin();
+    let show_headers = !options.no_header && headers_apply(&paths, typed, tool.is_some());
     let origin = NoticeOrigin::new(tool.as_deref(), show_headers);
     let (results, run) = pool.install(|| {
         prepare_results(
@@ -1505,7 +1523,8 @@ pub(crate) fn process_explicit_files(
     args: &[String],
     options: MultiFileOptions,
 ) -> anyhow::Result<()> {
-    process_files(resolve_explicit_paths(args, options.no_ignore)?, options)
+    let paths = resolve_explicit_paths(args, options.no_ignore)?;
+    process_files(paths, args, options)
 }
 
 #[allow(clippy::disallowed_methods)] // Report file errors even if stderr cannot accept a line
@@ -1672,7 +1691,7 @@ fn expand_glob_to_paths(pattern: &str, no_ignore: bool) -> anyhow::Result<Vec<Pa
 /// are excluded even when the glob would otherwise match them.
 pub(crate) fn process_glob(pattern: &str, options: MultiFileOptions) -> anyhow::Result<()> {
     let paths = expand_glob_to_paths(pattern, options.no_ignore)?;
-    process_files(paths, options)
+    process_files(paths, &[], options)
 }
 
 fn directory_entry_matches(entry: &DirEntry) -> bool {
@@ -1713,7 +1732,7 @@ pub(crate) fn process_directory(dir: &Path, options: MultiFileOptions) -> anyhow
         );
     }
 
-    process_files(paths, options)
+    process_files(paths, &[], options)
 }
 
 /// Collect skim-supported file paths from a directory for passthrough mode.

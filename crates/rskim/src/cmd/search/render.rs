@@ -225,7 +225,8 @@ pub(super) enum Format {
     Text,
     /// One JSON object on one line.
     Json,
-    /// `-l`: the paths, one per line.
+    /// `-l`: the paths, one per line. For a list of words, the files that hold
+    /// all the words.
     FilesWithMatches,
     /// `-c`: `path:count`, one per line.
     Counts,
@@ -2088,28 +2089,66 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
 // -l and -c
 // ============================================================================
 
-/// The summary on stderr of `-l` and `-c`.
-fn summary_stderr(report: &Report<'_>) -> String {
+/// The summary on stderr of `-l` and `-c`, after its `total`.
+fn summary_stderr(report: &Report<'_>, total: &str) -> String {
     let scan = report.scan;
     let ignored = report
         .query
         .ignored_list()
         .map_or_else(String::new, |list| format!("; ignored: {list}"));
     format!(
-        "skim search: total: {}; {}{ignored}",
-        lines_in_files(scan.total_lines(), scan.files.len() as u64),
+        "skim search: total: {total}; {}{ignored}",
         searched_clause(scan)
     )
 }
 
-fn files_with_matches(report: &Report<'_>) -> Rendered {
-    let mut out = Text::default();
-    for file in &report.scan.files {
-        out.line(&quote_path(&file.path));
+/// The total of every matching line.
+fn lines_total(scan: &ScanOutput) -> String {
+    lines_in_files(scan.total_lines(), scan.files.len() as u64)
+}
+
+/// The total of `-l` for a list of words. It names the files with only some of
+/// the words, because the list leaves them out.
+fn full_files_total(full: usize, matched: usize, words: usize) -> String {
+    let verb = if full == 1 { "holds" } else { "hold" };
+    let mut total = format!(
+        "{} {verb} all {}",
+        plural(full as u64, "file"),
+        plural(words as u64, "word")
+    );
+    let some = matched - full;
+    if some > 0 {
+        let verb = if some == 1 { "holds" } else { "hold" };
+        total.push_str(&format!(
+            "; not listed: {} {verb} only some (without -l, skim ranks them too)",
+            plural(some as u64, "file")
+        ));
     }
+    total
+}
+
+/// The paths of the matched files. For a list of words, only the files that
+/// hold all the words.
+fn files_with_matches(report: &Report<'_>) -> Rendered {
+    let scan = report.scan;
+    let words = report.query.words.len();
+    let by_words = report.query.view() == View::Words;
+    let mut out = Text::default();
+    let mut listed = 0;
+    for file in &scan.files {
+        if !by_words || file.word_input().words_matched() == words {
+            out.line(&quote_path(&file.path));
+            listed += 1;
+        }
+    }
+    let total = if by_words {
+        full_files_total(listed, scan.files.len(), words)
+    } else {
+        lines_total(scan)
+    };
     Rendered {
         stdout: out.text,
-        stderr: vec![summary_stderr(report)],
+        stderr: vec![summary_stderr(report, &total)],
     }
 }
 
@@ -2120,7 +2159,7 @@ fn counts(report: &Report<'_>) -> Rendered {
     }
     Rendered {
         stdout: out.text,
-        stderr: vec![summary_stderr(report)],
+        stderr: vec![summary_stderr(report, &lines_total(report.scan))],
     }
 }
 

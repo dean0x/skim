@@ -379,10 +379,12 @@ fn search(flags: &QueryFlags, root: &Path, started: Instant) -> Result<Outcome, 
         "skim search [debug]: rank and render: {:?}",
         stage.elapsed()
     );
-    Ok(Outcome {
-        rendered,
-        matched: output.total_lines() > 0,
-    })
+    let matched = match flags.list {
+        // A list of words can match lines in files that `-l` does not list.
+        ListMode::Files => !rendered.stdout.is_empty(),
+        ListMode::Lines | ListMode::Counts => output.total_lines() > 0,
+    };
+    Ok(Outcome { rendered, matched })
 }
 
 /// Print the result: the notes on stderr first, then stdout. Returns the exit
