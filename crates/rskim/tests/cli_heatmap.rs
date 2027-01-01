@@ -3643,6 +3643,82 @@ fn test_heatmap_insights_do_not_blame_a_folder_for_its_tests_and_docs() {
     assert_eq!(encapsulation_findings(dir.path()), ["api", "store"]);
 }
 
+#[test]
+fn test_heatmap_insights_do_not_blame_packages_for_release_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git_init(dir.path());
+    // Each release changes both versions. Only `b` and `c` change code together.
+    for i in 0..6u64 {
+        let text = format!("// {i}\n");
+        let version = format!("[package]\nversion = \"0.{i}.0\"\n");
+        let at = recent_ts() + i * 1000;
+        git_commit_files(
+            dir.path(),
+            &[
+                ("crates/a/Cargo.toml", &version),
+                ("crates/b/Cargo.toml", &version),
+                ("crates/c/Cargo.toml", &version),
+            ],
+            &format!("chore: release {i}"),
+            at,
+        );
+        git_commit_files(
+            dir.path(),
+            &[("crates/a/src/lib.rs", &text)],
+            &format!("feat: a {i}"),
+            at + 10,
+        );
+        for round in 0..3u64 {
+            let text = format!("// {i} {round}\n");
+            git_commit_files(
+                dir.path(),
+                &[
+                    ("crates/b/src/lib.rs", &text),
+                    ("crates/c/src/lib.rs", &text),
+                ],
+                &format!("feat: b and c {i} {round}"),
+                at + 20 + round,
+            );
+        }
+    }
+
+    assert_eq!(encapsulation_findings(dir.path()), ["crates/b", "crates/c"]);
+}
+
+#[test]
+fn test_heatmap_modules_omit_a_folder_with_no_file_at_head() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    git_init(root);
+    for i in 0..6u64 {
+        let text = format!("// {i}\n");
+        git_commit_files(
+            root,
+            &[
+                ("api/user.go", &text),
+                ("gone/user.go", &text),
+                ("left/old.go", &text),
+                ("left/LICENSE", "kept\n"),
+            ],
+            &format!("feat: user {i}"),
+            recent_ts() + i * 1000,
+        );
+    }
+    assert_eq!(encapsulation_findings(root), ["api", "gone", "left"]);
+
+    let end = recent_ts() + 6000;
+    git_ok(root, &["rm", "-q", "gone/user.go", "left/old.go"], end);
+    git_ok(root, &["commit", "-q", "-m", "refactor: remove"], end);
+
+    // `left` still holds one file, so its history still counts.
+    assert_eq!(encapsulation_findings(root), ["api", "left"]);
+    let detail = heatmap_json_with(root, &["--detail", "modules"]);
+    assert_eq!(sorted_paths(&detail, "modules"), ["api", "left"]);
+    // A card of a deleted file still counts the module of that file.
+    let card = heatmap_json_with(root, &["gone/user.go"]);
+    assert_eq!(card["counts"]["modules"]["total"], 1);
+}
+
 /// Commit `filename` as author `name` at `timestamp`.
 fn git_commit_as(dir: &Path, filename: &str, message: &str, timestamp: u64, name: &str) {
     std::fs::write(dir.join(filename), format!("// {message}\n")).expect("write file");

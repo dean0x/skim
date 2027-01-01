@@ -468,8 +468,8 @@ pub(crate) struct CouplingEdge {
 pub(crate) struct ModuleHealth {
     #[serde(serialize_with = "super::card::serialize_path")]
     pub(crate) path: String,
-    /// Percentage of commits touching only this module, where tests and
-    /// non-code files of another module do not count (0.0–100.0).
+    /// Percentage of commits touching only this module, where tests, non-code
+    /// files and package files of another module do not count (0.0–100.0).
     pub(crate) encapsulation_pct: f64,
     pub(crate) files_count: usize,
     pub(crate) total_commits: usize,

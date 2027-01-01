@@ -976,7 +976,7 @@ fn run_with_source(
         warnings,
         &module_roots,
     );
-    let (mut result, at_head) = keep_at_head(result, head_tree, &config.targets);
+    let (mut result, at_head) = keep_at_head(result, head_tree, &config.targets, &module_roots);
     result.not_at_head = at_head.not_at_head;
     let spec = view::ViewSpec::from_config(&config);
 
@@ -1167,11 +1167,14 @@ struct AtHead {
 
 /// Apply HEAD status after the metrics so module totals and stability keep
 /// the full history. Keep explicit card targets until their cards are built.
+/// A module with no file at HEAD leaves the result, but a card run keeps the
+/// modules of its targets.
 #[must_use]
 fn keep_at_head(
     mut result: HeatmapResult,
     head_tree: Option<&HeadTree>,
     targets: &FileTargets,
+    roots: &ModuleRoots,
 ) -> (HeatmapResult, AtHead) {
     let Some(head_tree) = head_tree else {
         return (result, AtHead::default());
@@ -1205,6 +1208,13 @@ fn keep_at_head(
     for file in &mut result.files {
         file.blast_radius
             .retain(|p| !at_head.dropped.contains(&p.path));
+    }
+    if !matches!(targets, FileTargets::Cards(_)) {
+        let modules: HashSet<String> = head_tree
+            .keys()
+            .filter_map(|path| module_of(path, roots))
+            .collect();
+        result.modules.retain(|m| modules.contains(&m.path));
     }
     (result, at_head)
 }

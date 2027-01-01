@@ -435,7 +435,7 @@ Module health and bus factor are not in the default view. Use `--detail` to see 
 
 The score is commits in the window × text lines at HEAD. Skim sorts by score, then by commit count, both from highest to lowest. If both values match, skim sorts by path, lowest first. Skim uses Git to count text lines at HEAD, so uncommitted edits do not change the line count. Empty files have a score of zero. Binary files at HEAD stay out of the ranked lists, even if their history has text changes. In a partial clone, HEAD reads do not fetch objects. If Git cannot turn off these fetches or if HEAD data is not available, skim warns and ranks by commits.
 
-Skim joins history across renames that Git reports. When HEAD data is available, hotspots, coupling, fix risk and bus factor omit paths that are not regular files at HEAD. The hotspot summary counts those paths. A file card can still show the history of such a path.
+Skim joins history across renames that Git reports. When HEAD data is available, hotspots, coupling, fix risk and bus factor omit paths that are not regular files at HEAD. The hotspot summary counts those paths. Modules and insights omit a module that has no file at HEAD. A file card can still show the history of such a path.
 
 #### Repository Map (`--map`)
 
@@ -477,7 +477,7 @@ The map has no JSON form in v1. Do not combine `--map` with `--json`, `--format 
 | `hotspots` | Files with the highest scores (see [Hotspot Rank](#hotspot-rank)). |
 | `coupling` | Code-to-code file pairs that change together, with confidence and shared commits. |
 | `fix-risk` | Files whose fix rate is above the repository base rate, with fix commits/commits, lift and base rate. |
-| `modules` | Encapsulation of each module: the share of its commits that touch no other module. A change to a test file or a [non-code file](#non-code-paths) of another module does not count as a touch. A module is the folder of a tracked `Cargo.toml` or `package.json`, else the top folder. |
+| `modules` | Encapsulation of each module: the share of its commits that touch no other module. A change to a test file, a [non-code file](#non-code-paths), a `Cargo.toml` or a `package.json` of another module does not count as a touch. A module is the folder of a tracked `Cargo.toml` or `package.json`, else the top folder. |
 | `bus-factor` | Files where one author has more than 80% of the commits. |
 
 #### Noise Rules

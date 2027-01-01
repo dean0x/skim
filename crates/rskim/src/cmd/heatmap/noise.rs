@@ -181,6 +181,16 @@ pub(crate) fn is_test_path(path: &str) -> bool {
         || (name.starts_with("test_") && name.ends_with(".py"))
 }
 
+/// True when `path` is a package file: `Cargo.toml` or `package.json` in any
+/// folder. Its folder is a package root. A git-quoted path is read without its
+/// closing quote.
+#[must_use]
+pub(crate) fn is_package_file(path: &str) -> bool {
+    let unquoted = path.strip_suffix('"').unwrap_or(path);
+    let name = unquoted.rsplit_once('/').map_or(unquoted, |(_, name)| name);
+    matches!(name, "Cargo.toml" | "package.json")
+}
+
 /// True when `path` is a doc file: its extension is `md`, `mdx`, `markdown`,
 /// `rst`, `txt` or `adoc`, in any letter case.
 ///
@@ -377,6 +387,27 @@ mod tests {
         let code = ["src/main.rs", "Cargo.toml", "md", "docs/md/file.rs"];
         for p in code {
             assert!(!is_doc_path(p), "{p} must not be a doc path");
+        }
+    }
+
+    #[test]
+    fn test_is_package_file_reads_the_whole_file_name() {
+        for path in [
+            "Cargo.toml",
+            "crates/a/Cargo.toml",
+            "web/package.json",
+            r#""crates/na\303\257ve/Cargo.toml""#,
+        ] {
+            assert!(is_package_file(path), "{path} must be a package file");
+        }
+        for path in [
+            "Cargo.lock",
+            "my-package.json",
+            "src/package.json.ts",
+            "package.json/a.ts",
+            "",
+        ] {
+            assert!(!is_package_file(path), "{path} must not be a package file");
         }
     }
 
