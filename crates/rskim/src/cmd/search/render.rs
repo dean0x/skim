@@ -240,6 +240,15 @@ pub(super) struct Rendered {
 }
 
 impl Rendered {
+    pub(super) fn prepend_cut_line_notice(&mut self, has_cut_line: bool) {
+        if has_cut_line {
+            self.stderr.insert(
+                0,
+                format!("skim search: {}", crate::output::CUT_LINE_NOTICE),
+            );
+        }
+    }
+
     /// Keep this note before stdout and outside the token budget.
     pub(super) fn prepend_markdown_sections_notice(&mut self, note: Option<String>) {
         if let Some(note) = note {
@@ -743,6 +752,7 @@ struct Text<'a> {
     text: String,
     groups: Option<Groups>,
     markdown: PrintedMarkdown<'a>,
+    first_cut_group: Option<usize>,
 }
 
 impl<'a> Text<'a> {
@@ -754,6 +764,13 @@ impl<'a> Text<'a> {
     fn line(&mut self, line: &str) {
         self.push_line(line);
         self.end_group(false, std::iter::empty());
+    }
+
+    fn record_cut(&mut self, truncated_bytes: u32) {
+        if truncated_bytes > 0 && self.first_cut_group.is_none() {
+            self.first_cut_group =
+                Some(self.groups.as_ref().map_or(0, |groups| groups.items.len()));
+        }
     }
 
     fn record_match(&mut self, file: &'a FileScan) {
@@ -807,6 +824,7 @@ pub(super) struct UsualView<'a> {
     text: String,
     groups: Groups,
     markdown: PrintedMarkdown<'a>,
+    first_cut_group: Option<usize>,
     pub(super) stderr: Vec<String>,
 }
 
@@ -840,6 +858,10 @@ impl UsualView<'_> {
     pub(super) fn summary_lines_cut(&self, prefix: usize) -> Option<usize> {
         let dropped = &self.groups.items[prefix..];
         (!dropped.is_empty()).then(|| dropped.iter().filter(|g| g.ranges.is_empty()).count())
+    }
+
+    pub(super) fn prefix_has_cut_line(&self, prefix: usize) -> bool {
+        self.first_cut_group.is_some_and(|group| group < prefix)
     }
 
     pub(super) fn write_prefix(&self, out: &mut String, prefix: usize) -> Option<String> {
@@ -1535,12 +1557,14 @@ fn context_blocks<'a>(
         *first = false;
         for number in from..=to {
             if let Some(record) = matches.get(&number) {
+                out.record_cut(record.truncated_bytes);
                 out.match_line(
                     file,
                     &match_line(&path, record, assignments),
                     std::iter::once(record.line..=record.line),
                 );
             } else if let Some((text, truncated)) = lookup.get(&number) {
+                out.record_cut(*truncated);
                 out.line(&format!(
                     "{path}-{number}-{}",
                     shown_text(text, *truncated, false)
@@ -1610,6 +1634,7 @@ fn section<'a>(
         } else {
             let path = quote_path(&file.path);
             for record in records() {
+                out.record_cut(record.truncated_bytes);
                 out.match_line(
                     file,
                     &match_line(&path, record, assignments),
@@ -1693,6 +1718,7 @@ fn render_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Re
         stderr,
     };
     rendered.prepend_markdown_sections_notice(out.markdown.notice(1));
+    rendered.prepend_cut_line_notice(out.first_cut_group.is_some());
     rendered
 }
 
@@ -1709,6 +1735,7 @@ pub(super) fn usual_view<'a>(report: &Report<'a>, bodies: &[&DefinitionSite]) ->
         text: out.text,
         groups: out.groups.unwrap_or_default(),
         markdown: out.markdown,
+        first_cut_group: out.first_cut_group,
         stderr,
     }
 }
@@ -1768,6 +1795,7 @@ fn labelled_text<'a>(
                 write_definition_text(out, file, record, &body.text_view);
             } else {
                 let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
+                out.record_cut(record.truncated_bytes);
                 out.match_line(file, &def_line(file, record), std::iter::once(first..=last));
             }
         }
@@ -2012,6 +2040,7 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
                 out.push_line(&word_pointer(&path, name));
             }
             if let Some((text, cut)) = &file.unmatched_name_line {
+                out.record_cut(*cut);
                 out.push_line(&format!(
                     "{path}:{}: {}",
                     name.site.line,
@@ -2035,6 +2064,7 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
             out.record_match(file);
         }
         for record in &best {
+            out.record_cut(record.truncated_bytes);
             out.push_line(&match_line(&path, record, false));
         }
         out.end_group(true, best.iter().map(|r| r.line..=r.line));

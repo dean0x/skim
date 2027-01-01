@@ -26,6 +26,9 @@ use crate::tokens;
 /// this via `use crate::output::ELISION_HINT` rather than defining their own.
 pub(crate) const ELISION_HINT: &str = "SKIM_PASSTHROUGH=1 for full output";
 
+/// How to read the source of a clipped search or graph row.
+pub(crate) const CUT_LINE_NOTICE: &str = "cut lines: skim FILE --mode full";
+
 /// Strict output ceiling in Unicode scalar values, not bytes.
 /// Claude Code persists output at about 30,000 characters and exposes a prefix.
 /// This margin assumes scalar-value counts; a UTF-16 limit consumes two units

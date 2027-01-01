@@ -629,6 +629,8 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
 - `scan::clip_line` removes a final CR and clips at a UTF-8 character boundary. It returns the count of bytes cut.
   Pass the result to `output::shown_text`. It escapes the text, trims leading blanks only when asked and appends the byte-cut marker.
   Search preserves context indent. Graph uses the same helpers for its usage lines (see cmd-search KB-INV-7).
+  If a printed text group has a cut source line, stderr gives one `cut lines: skim FILE --mode full` notice before stdout.
+  The token budget checks the first cut group against the prefix it prints. JSON does not get the notice.
 
 ## Root Discovery (`gitdir.rs`)
 

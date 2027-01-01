@@ -564,6 +564,9 @@ impl Frame<'_> {
         let _ = writeln!(stdout, "{}", render::total_line(self.report, cut));
         let mut rendered = Rendered { stdout, stderr };
         rendered.prepend_markdown_sections_notice(markdown_note);
+        rendered.prepend_cut_line_notice(
+            !trailer_only && word_body.is_none() && self.usual.prefix_has_cut_line(prefix),
+        );
         rendered
     }
 }

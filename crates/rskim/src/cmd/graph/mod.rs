@@ -282,7 +282,9 @@ fn write_report(
     let mut reader = read::UsageRead::new(|index| source.read(index));
     let mut notices = Vec::new();
     let result = write_generated_stdout(|out| {
-        notices = report.write(out, &mut reader)?;
+        notices = report.write(out, &mut reader, |notice| {
+            let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
+        })?;
         Ok(())
     });
     // Reports stream to stdout. Time render and output together, but count

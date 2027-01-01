@@ -2616,7 +2616,13 @@ fn a_word_query_points_to_a_declaration_if_its_name_is_clipped() {
         "{}",
         run.stdout
     );
-    let value = json_of(&repo.search(&["fetch data", "--json"]));
+    let notice = "skim search: cut lines: skim FILE --mode full";
+    assert_eq!(run.stderr.lines().filter(|line| *line == notice).count(), 1);
+    let counted = repo.search(&["fetch data", "-c"]);
+    assert!(!counted.stderr.contains(notice));
+    let json = repo.search(&["fetch data", "--json"]);
+    assert!(!json.stderr.contains(notice));
+    let value = json_of(&json);
     let file = &value["files"][0];
     assert_eq!(file["line_count"], 1);
     assert_eq!(file["occurrences_elided"], 0);

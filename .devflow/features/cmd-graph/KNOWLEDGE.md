@@ -317,6 +317,8 @@ The same file-account check applies, with `out_of_scope` as a separate term. It 
   If verification fails, keep the edge or chain hop and omit the usage text. JSON sets `text: null` and `text_reason: "changed"`.
 - Text uses `quote_path`, `escape_text`, `clip_line` and `shown_text`. The `MAX_STDOUT_CHARS` bound reserves the footer and an exact cut marker.
   A text cut does not change the walk or coverage result. Path JSON still gives the full selected chain.
+  A printed text row with a cut usage line gives one `cut lines: skim FILE --mode full` notice on stderr before stdout.
+  JSON keeps its cut byte count and does not get the notice.
 - JSON values carry the exact source text; a reader that shows them to a person escapes format controls itself.
   This covers names, holders and PATH `seeds`. The text view escapes C0, C1 and bidi controls; JSON does not.
 - Quote paths in root notices. Put the root notice on stderr and in JSON `notices`. Send notices to stderr after stdout flushes or reports a closed pipe, except for unread macro notices on a hit.
