@@ -356,6 +356,8 @@ Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code
 
 **KB-INV-3 — stdin bytes.** `skim -` and `skim log` use `copy_stdin_raw` in passthrough mode. It streams without a size cap or UTF-8 conversion and flushes stdout. A closed stdout pipe exits 141 on Unix. Wrapped filters are separate: their `handler_reads_stdin` gate can block exec passthrough, and text filters can replace invalid UTF-8.
 
+**File read failures.** A regular file that exceeds the input cap or is not UTF-8 gives the full-output hint. Passthrough streams its bytes before the text checks. Devices, pipes and background re-reads get no hint from the capped reader. Stdin, search and graph have separate readers.
+
 **`compact_marker_without_hint` is a string scan, not a structural check.** It looks for `"lines truncated)"` and absence of the hint literal. Do not change the marker wording without updating this function.
 
 **Post-guardrail truncation fires for any language when ADR-001 serves raw.** The `passthrough_with_truncation` call in `process_file` applies `--max-lines`/`--last-lines` to whatever `final_output` is — including the raw source the guardrail elected to serve.
