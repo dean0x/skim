@@ -1178,62 +1178,35 @@ fn test_skim_git_show_head_commit_mode() {
     //   2. Output contains em-dash (U+2014) — only present in ShowCommitResult::render.
     //   3. A 7-char hex token appears on any line.
     //
-    // Raw git show HEAD starts with "commit <full-hash>\nAuthor:" which never
-    // contains U+2014, and is always larger than the compressed one-liner.
+    // The test has its own repo: HEAD of this clone can be a merge commit, and its
+    // combined diff has no such view.
+    let (_dir, repo) = make_hermetic_repo_with_commits(1);
 
-    // Collect raw git show HEAD for byte-count comparison.
-    let raw_output = std::process::Command::new("git")
+    let raw_output = hermetic_git()
         .args(["show", "HEAD"])
+        .current_dir(&repo)
         .output()
         .expect("git must be available");
+    assert!(raw_output.status.success(), "git show HEAD should succeed");
     let raw_bytes = raw_output.stdout.len();
 
-    let output = common::skim()
-        .env("SKIM_DEBUG", "1")
+    let output = hermetic_skim()
+        .current_dir(&repo)
         .args(["git", "show", "HEAD"])
         .output()
         .unwrap();
     assert!(output.status.success(), "skim git show HEAD should succeed");
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let stderr = String::from_utf8(output.stderr).unwrap();
 
-    // Detectable because SKIM_DEBUG=1 is set above.
-    let guardrail_triggered = stderr.contains("[skim:guardrail]");
-    let has_emdash = stdout.contains('\u{2014}');
-
-    if guardrail_triggered {
-        // Guardrail passthrough: compressed was larger than raw, so skim
-        // emitted raw git output.  This is correct behaviour — verify the
-        // output looks like raw `git show` (starts with "commit <hash>").
-        assert!(
-            stdout.starts_with("commit "),
-            "Guardrail passthrough should emit raw git show output; got: {stdout}"
-        );
-    } else {
-        // Compressed path: em-dash separator must be present.
-        assert!(
-            has_emdash,
-            "Expected em-dash separator (U+2014) in compressed show output; got: {stdout}"
-        );
-
-        // Compressed output must not exceed raw by more than annotation overhead.
-        // Line numbers add ~8 bytes/line (prefix char + up to 5 digits + space).
-        let skim_line_count = stdout.lines().count();
-        let annotation_overhead = skim_line_count * 8;
-        let max_allowed = raw_bytes + annotation_overhead;
-        assert!(
-            stdout.len() <= max_allowed,
-            "Expected compressed output ({} bytes) to be at most raw ({raw_bytes}) + \
-             annotation_overhead ({annotation_overhead} = {skim_line_count} lines × 8 bytes); \
-             got: {}",
-            stdout.len(),
-            stdout.len()
-        );
-    }
-
-    // Both paths must contain a commit hash (7+ hex chars).
-    // Compressed: "<hash> Author — Subject" (hash is first word).
-    // Raw: "commit <full-hash>" (hash is second word).
+    assert!(
+        stdout.contains('\u{2014}'),
+        "Expected em-dash separator (U+2014) in compressed show output; got: {stdout}"
+    );
+    assert!(
+        stdout.len() < raw_bytes,
+        "Expected compressed output ({} bytes) to be shorter than raw ({raw_bytes}); got: {stdout}",
+        stdout.len()
+    );
     let has_hash = stdout.lines().any(|l| {
         l.split_whitespace()
             .any(|w| w.len() >= 7 && w.chars().all(|c| c.is_ascii_hexdigit()))
