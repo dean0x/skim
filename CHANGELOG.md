@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The guide for agents with a hook, such as Claude Code, is about half as long. Run `skim init` again to get it.
+- The guide that `skim init` writes for Claude Code is about half as long. Run `skim init` again to get it.
+  All other agents keep their present guide. A file that Claude Code shares with another agent also keeps it.
   Each view that leaves text out now tells you how to get the full text.
   This covers hidden `git log` metadata, short `git diff` and `git show` patches, compact logs, and cut search and graph lines.
   File read errors tell you how to read the raw file when a file exceeds the limit or is not valid UTF-8.
