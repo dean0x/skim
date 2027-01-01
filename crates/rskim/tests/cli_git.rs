@@ -799,8 +799,8 @@ fn test_skim_git_unknown_subcommand() {
 
 #[test]
 fn test_skim_git_log_contains_hashes() {
-    // Log output must contain commit hashes (short 7-char hex).
-    // On small outputs the net-savings guard may passthrough (no "log " prefix);
+    // Log output must contain a commit hash, short or full.
+    // A small log can be the exact text of git ("commit <hash>");
     // we verify the hash is present regardless of whether skim-format is used.
     let output = common::skim()
         .args(["git", "log", "-n", "1"])
@@ -808,11 +808,11 @@ fn test_skim_git_log_contains_hashes() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    // git log format is "%h %s (%cr) <%an>" — first word is the short hash.
-    // In skim-format the hash appears on lines after "log N commits"; in raw
-    // passthrough the hash is the first word on the first line.
+    // In the short view, the first word of a commit line is the short hash.
     let has_hash = stdout.lines().any(|l| {
-        l.split_whitespace()
+        l.strip_prefix("commit ")
+            .unwrap_or(l)
+            .split_whitespace()
             .next()
             .is_some_and(|w| w.len() >= 7 && w.chars().all(|c| c.is_ascii_hexdigit()))
     });

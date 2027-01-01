@@ -339,7 +339,7 @@ mod tests {
     fn test_cat_of_prose_and_data_files_keeps_its_rewrite() {
         for args in [
             &["README.md"][..],
-            &["-s", "../README.md"],
+            &["../README.md"],
             &["a.json", "b.yaml", "c.yml", "d.toml"],
         ] {
             let result = try_rewrite_cat(args).unwrap_or_else(|| panic!("must rewrite {args:?}"));

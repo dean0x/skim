@@ -282,7 +282,8 @@ fn helper() -> i32 {
     let dir = setup_repo("src/main.rs", initial);
     fs::write(dir.path().join("src/main.rs"), modified).unwrap();
 
-    let assert = run_skim_diff(&dir, &[]);
+    // The full index pays for the notice, so skim serves its view.
+    let assert = run_skim_diff(&dir, &["--full-index"]);
     assert
         .success()
         .stdout(predicates::str::contains("main.rs"))
@@ -397,8 +398,9 @@ export function farewell(name: string): string {
     let dir = setup_repo("src/greet.ts", initial);
     fs::write(dir.path().join("src/greet.ts"), modified).unwrap();
 
-    // --mode full should show changed nodes AND unchanged nodes in full
-    let assert = run_skim_diff(&dir, &["--mode", "full"]);
+    // --mode full should show changed nodes AND unchanged nodes in full.
+    // The full index pays for the notice, so skim serves its view.
+    let assert = run_skim_diff(&dir, &["--full-index", "--mode", "full"]);
     let output = assert.success().get_output().stdout.clone();
     let stdout = String::from_utf8(output).unwrap();
 

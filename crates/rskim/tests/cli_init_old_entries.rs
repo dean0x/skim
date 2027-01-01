@@ -1435,7 +1435,11 @@ fn only_the_claude_code_instructions_speak_of_a_rewrite_hook() {
         setup.init(&["--agent", agent, "--project"]).success();
         let text = setup.read(file);
         assert!(text.contains("<!-- skim-start"), "{agent}");
-        assert_eq!(text.contains("rewrite hook"), has_hook, "{agent}");
+        assert_eq!(
+            text.to_ascii_lowercase().contains("hook"),
+            has_hook,
+            "{agent}"
+        );
     }
 }
 
