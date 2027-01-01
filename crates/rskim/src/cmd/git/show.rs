@@ -845,7 +845,23 @@ fn emit_show_commit(
             } else {
                 String::new()
             };
-            let guardrail = crate::output::guardrail::apply_to_stderr(raw, result_str)?;
+            let short_hash = raw
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("commit "))
+                .is_some_and(|hash| hash.len() > 7);
+            let (_, patch) = split_at_diff(&raw);
+            let notice = super::diff::patch_view_notice("show", patch, short_hash);
+            let guardrail = crate::output::guardrail::apply_to_stderr_with_notice(
+                raw,
+                result_str,
+                notice.as_deref(),
+            )?;
+            if !guardrail.was_triggered()
+                && let Some(notice) = notice
+            {
+                let _ = exec::write_line_to_stderr(&notice);
+            }
             let final_output = guardrail.into_output();
             if exec::write_to_stdout(&final_output)? == exec::StdoutStatus::PipeClosed {
                 return Ok(exec::StdoutStatus::PipeClosed);

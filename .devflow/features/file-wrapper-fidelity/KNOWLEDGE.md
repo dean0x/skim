@@ -141,7 +141,7 @@ The `git log` marker for the 64 MiB limit is not a stderr notice. It is on stdou
 **Cost on the file-read path.** The marker is a part of what the reader pays, so it can turn the decision to raw. Then the marker does not print. `process.rs` and the after-run hook (`rewrite/post_hook.rs`) give the marker to `decide_with_notice`.
 - Charge the difference: the cost of the notice with the view, minus its cost with raw. If the raw branch prints the same notice, pass `None`. The full cost there counts it two times and selects raw too often.
 - `decide`, `guardrail::apply` and `apply_to_stderr` charge nothing on purpose. A call site without a checked notice can then not charge the wrong cost.
-- `git show` and `git diff` use the form without a charge. That is a decision about the budget, not an error. A `git show --mode` view that saves less than its marker costs is still served.
+- The short commit and patch views of `git show` and `git diff` charge the notice. The notice names the full commit hash, index lines and original hunk headers only if the view omits them. The explicit blob view of `git show --mode` has its own rule.
 
 ### Elision Marker: `elision_marker_line` (single-sourced in rskim-core)
 

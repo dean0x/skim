@@ -508,6 +508,41 @@ fn git_show_blob_view_marker_comes_before_the_view() {
 }
 
 #[test]
+fn git_patch_view_notice_comes_before_the_view() {
+    let dir = TempDir::new().unwrap();
+    let names: Vec<String> = (0..12).map(|i| format!("file_{i:02}.txt")).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), "old\n".into()))
+        .collect();
+    git_repo(dir.path(), &files);
+    for name in &names {
+        fs::write(dir.path().join(name), "new\n").unwrap();
+    }
+    for (tool, parts) in [
+        (
+            "show",
+            "full commit hash, index lines and original hunk headers",
+        ),
+        ("diff", "index lines and original hunk headers"),
+    ] {
+        let runs = run_both_ways(
+            dir.path(),
+            Call {
+                args: &["git", tool],
+                envs: &[],
+                stdin: None,
+            },
+        );
+        assert_eq!(runs.code, Some(0));
+        let notice =
+            format!("[skim] git {tool}: {parts} are hidden — SKIM_PASSTHROUGH=1 for full output");
+        assert_line_first(&runs, &notice);
+        assert_eq!(runs.stderr.trim_end(), notice);
+    }
+}
+
+#[test]
 fn search_notes_come_before_the_result() {
     let dir = TempDir::new().unwrap();
     git_repo(dir.path(), &[("big.rs", rust_source(900))]);

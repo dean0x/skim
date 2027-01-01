@@ -691,7 +691,7 @@ fn log_selection_options_keep_the_short_view() {
         &["log"][..],
         &["log", "-3"],
         &["log", "-n", "3", "--no-merges", "--since=2001-01-01"],
-        &["log", "-S", "a", "--author", "."],
+        &["log", "-G.", "--author", "."],
         &["log", "--", "-p"],
     ] {
         let skim = served(&repo, args);

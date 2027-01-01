@@ -316,6 +316,32 @@ fn render_and_format<'a>(
     Ok((out, exec::StdoutStatus::Written))
 }
 
+/// Name the parts that the short patch view does not carry verbatim.
+pub(super) fn patch_view_notice(tool: &str, raw: &str, short_commit_hash: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if short_commit_hash {
+        parts.push("full commit hash");
+    }
+    if raw.lines().any(|line| line.starts_with("index ")) {
+        parts.push("index lines");
+    }
+    if raw.lines().any(|line| line.starts_with("@@ ")) {
+        parts.push("original hunk headers");
+    }
+    let fields = match parts.as_slice() {
+        ["full commit hash"] => "full commit hash is hidden".to_string(),
+        [one] => format!("{one} are hidden"),
+        parts => {
+            let (last, first) = parts.split_last()?;
+            format!("{} and {last} are hidden", first.join(", "))
+        }
+    };
+    Some(format!(
+        "[skim] git {tool}: {fields} — {}",
+        crate::output::ELISION_HINT
+    ))
+}
+
 /// Run `git diff` with AST-aware pipeline (#103).
 ///
 /// Flag-aware passthrough lives one level up.  The stat family (`--stat`,
@@ -515,11 +541,16 @@ pub(super) fn run_diff(
 
     let (final_str, tier) = match output_format {
         OutputFormat::Text => {
-            // Apply the net-savings guardrail: if hunk-scoped output is still
-            // larger than the raw unified diff (e.g., many breadcrumbs), emit raw.
-            // `apply_to_stderr` consumes raw_diff here.
-            let outcome = crate::output::guardrail::apply_to_stderr(raw_diff, result_str)?;
+            let notice = patch_view_notice("diff", &raw_diff, false);
+            let outcome = crate::output::guardrail::apply_to_stderr_with_notice(
+                raw_diff,
+                result_str,
+                notice.as_deref(),
+            )?;
             let triggered = outcome.was_triggered();
+            if !triggered && let Some(notice) = notice {
+                let _ = exec::write_line_to_stderr(&notice);
+            }
             let s = outcome.into_output();
             if exec::write_to_stdout(&s)? == exec::StdoutStatus::PipeClosed {
                 return Ok(exec::pipe_closed_exit());
