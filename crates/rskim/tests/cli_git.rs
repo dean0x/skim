@@ -994,7 +994,10 @@ fn test_git_log_counts_the_text_of_the_typed_command() {
     git(&["checkout", "-b", "side"]);
     std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
     git(&["add", "a.txt"]);
-    let file_commit = format!("add a file\n\n{}", "A line of the commit body.\n".repeat(12));
+    let file_commit = format!(
+        "add a file\n\n{}",
+        "A line of the commit body.\n".repeat(12)
+    );
     git(&["commit", "-m", &file_commit]);
     git(&["checkout", "main"]);
     git(&["merge", "--no-ff", "-m", "merge the side", "side"]);

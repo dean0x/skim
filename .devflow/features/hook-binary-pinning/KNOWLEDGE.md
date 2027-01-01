@@ -202,6 +202,8 @@ The 5 s watchdog (`HOOK_TIMEOUT_SECS`) can stop the process before the write.
 ### `cat`, `head` and `tail` Rewrites (`handlers.rs`)
 
 - `cat` of a code file stays as typed, also beside other files. A reader who runs `cat` on code wants its exact bytes.
+- Any `cat` option keeps the command as typed before the run. The after-run hook uses the same check and keeps its output.
+  This includes `-s`, `-sn` and `--squeeze-blank`. The PATH wrapper list does not include `cat`.
 - `cat` of declaration files only (`.d.ts`, `.d.mts`, `.d.cts`, `.pyi`) becomes `--mode=structure`.
 - `cat` of Markdown, JSON, YAML or TOML files only becomes `--mode=pseudo`, which does not change those bodies.
 - `head -N` and `tail -N` become `--mode=full --max-lines N` and `--mode=full --last-lines N`. A line slice must have the exact bytes, so do not use another mode.

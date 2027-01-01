@@ -488,7 +488,10 @@ fn source_fixture() -> Repo {
 #[test]
 fn a_normal_diff_stays_short() {
     let repo = source_fixture();
-    let out = text(&repo.skim(&["diff"]).stdout);
+    let args = ["diff", "--full-index"];
+    let skim = repo.skim(&args);
+    let out = text(&skim.stdout);
+    assert!(skim.stdout.len() + skim.stderr.len() < repo.raw(&args).stdout.len());
     assert_has(&out, "a.rs (modified)");
     assert_has(&out, "let x = 100;");
 }
@@ -536,10 +539,12 @@ fn diff_shows_the_warning_of_git_byte_for_byte() {
     let repo = source_fixture();
     repo.git(&["config", "core.autocrlf", "true"]);
 
-    let raw = repo.raw(&["diff"]);
-    let skim = repo.skim(&["diff"]);
+    let args = ["diff", "--full-index"];
+    let raw = repo.raw(&args);
+    let skim = repo.skim(&args);
     assert_has(&text(&raw.stderr), "warning:");
-    assert_eq!(text(&skim.stderr), text(&raw.stderr));
+    let notice = skim.stderr.strip_prefix(raw.stderr.as_slice()).unwrap();
+    assert_has(&text(notice), "[skim] git diff:");
     assert_has(&text(&skim.stdout), "a.rs (modified)");
 }
 
@@ -552,10 +557,14 @@ fn a_normal_show_stays_short_and_keeps_the_date() {
     let repo = source_fixture();
     repo.commit_all("change x");
 
-    let raw = repo.raw(&["show"]);
-    let skim = repo.skim(&["show"]);
+    let args = ["show", "--full-index"];
+    let raw = repo.raw(&args);
+    let skim = repo.skim(&args);
     let out = text(&skim.stdout);
-    assert!(skim.stdout.len() < raw.stdout.len(), "{out}");
+    assert!(
+        skim.stdout.len() + skim.stderr.len() < raw.stdout.len(),
+        "{out}"
+    );
     assert_has(&out, "a.rs (modified)");
     assert_has(&out, "Thu Jan 2 03:04:05 2020");
 }

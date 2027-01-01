@@ -94,31 +94,11 @@ pub(super) fn is_raw_by_design(tokens: &[&str]) -> bool {
 /// - `cat types.d.ts` → `skim types.d.ts --mode=structure`
 /// - `cat a.md b.json` → `skim a.md b.json --mode=pseudo` (one `// path` header per
 ///   file, so the reader can tell where each file starts)
-/// - `cat -s` → as without the flag
-/// - `cat -n/-b/-v/-e/-t/-A` → None (line numbers and display flags)
+/// - `cat` with an option stays as typed. Skim cannot reproduce its effect.
 /// - `cat` (no file arg) → None
 /// - `cat non-code.txt` → None
-pub(super) fn try_rewrite_cat(args: &[&str]) -> Option<RewriteResult> {
-    if args.is_empty() {
-        return None;
-    }
-
-    let mut files: Vec<&str> = Vec::new();
-    let mut has_unsupported_flag = false;
-
-    for arg in args {
-        if arg.starts_with('-') && *arg != "-" {
-            // Allow -s (squeeze blank lines), reject everything else
-            if *arg == "-s" {
-                continue;
-            }
-            has_unsupported_flag = true;
-            break;
-        }
-        files.push(arg);
-    }
-
-    if has_unsupported_flag || files.is_empty() {
+pub(super) fn try_rewrite_cat(files: &[&str]) -> Option<RewriteResult> {
+    if files.is_empty() || files.iter().any(|file| file.starts_with('-')) {
         return None;
     }
 
@@ -127,7 +107,7 @@ pub(super) fn try_rewrite_cat(args: &[&str]) -> Option<RewriteResult> {
         return None;
     }
 
-    let mode = mode_for_files(&files)?;
+    let mode = mode_for_files(files)?;
 
     let mut tokens: Vec<String> = vec!["skim".to_string()];
     tokens.extend(files.iter().map(|f| f.to_string()));
