@@ -10,7 +10,11 @@ referencedFiles:
   - crates/rskim/src/cmd/file/env.rs
   - crates/rskim/src/analytics/mod.rs
   - crates/rskim/src/analytics/schema.rs
+  - crates/rskim/src/analytics/sources.rs
+  - crates/rskim/src/analytics/agent_text.rs
+  - crates/rskim/src/analytics/after_run.rs
   - crates/rskim/src/cmd/stats.rs
+  - crates/rskim/src/cmd/stats/sources.rs
   - crates/rskim/src/cache.rs
   - crates/rskim/src/cache/sweep.rs
   - crates/rskim/src/cmd/hook_log.rs
@@ -19,7 +23,7 @@ referencedFiles:
   - crates/rskim/src/multi.rs
   - crates/rskim/tests/common/mod.rs
 created: 2026-06-25
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # File-Op Analytics Recording & Cache-Dir Resolution
@@ -28,11 +32,11 @@ updated: 2026-12-30
 
 This subsystem records token counts in a local SQLite database. By default, `skim stats` shows the token analytics dashboard. Use `skim stats --ledger` to show the net token ledger. The recorder counts tokens after stdout flushes. Short-lived processes must wait for their background writes before exit. The database uses the same cache root as other cache state unless `SKIM_ANALYTICS_DB` sets the path.
 
-Two recording paths exist and must not be conflated: the **file-op path** (`record_file_ops`) for `skim <file>` invocations, and the **subcommand path** (`record_fire_and_forget` / `try_record_command` / `try_record_command_with_counts`) for wrapped tool output (cargo, git, etc.).
+Two recording paths of a run exist and must not be conflated (the after-run hook has a third, see "The row of an after-run view"): the **file-op path** (`record_file_ops`) for `skim <file>` invocations, and the **subcommand path** (`record_fire_and_forget` / `try_record_command` / `try_record_command_with_counts`) for wrapped tool output (cargo, git, etc.).
 
 ## Business Context
 
-Analytics are purely local and best-effort. They answer "how many tokens did skim save this week across all my projects?" No data leaves the machine. The recording model accepts that occasional rows are silently dropped (e.g. file deleted between main-thread run and background re-read) rather than blocking the primary output path.
+Analytics are purely local and best-effort. They answer "how many tokens did skim not send, compared with the full text and with the text that the agent would get?" No data leaves the machine. The recording model accepts that occasional rows are silently dropped (e.g. file deleted between main-thread run and background re-read) rather than blocking the primary output path.
 
 Each persisted row also contains `original_cmd` (the invoked skim command, truncated to 500 bytes at a UTF-8 boundary) and `project_path`. To prevent credential leakage, git handlers call `build_analytics_label` (`cmd/git/mod.rs`) which uses `scrub_credential_url` to redact credential-bearing URLs before the label is stored. Every other family goes through `format_analytics_label` (`cmd/execution.rs`, `cmd/security.rs`), whose gate is `"db" => scrub_db_args`, `"infra" | "build" | "test" | "pkg" => scrub_infra_args` — widened from `infra`-only so build tools' Java/Gradle properties, npm config-as-flags, and bare `NAME=VALUE` overrides are covered too. `lint` is deliberately left unscrubbed: all 13 supported lint tools were audited and accept no credential-bearing flag, so scrubbing would add false-positive risk for zero benefit (`test_format_analytics_label_lint_is_unscrubbed_by_design`). The generic `file` passthrough family (`cmd/file/passthrough_stream.rs`, e.g. `grep`/`rg`/`wc`) also falls outside the scrub gate — unaudited and untested for this specifically, but its registered programs carry no credential-shaped flags today.
 
@@ -136,12 +140,16 @@ Versioned migrations run in ascending `PRAGMA user_version` order: v1 `token_sav
 |---|---|---|
 | `DELIVERED_COST_COLUMNS` | `notice_tokens`, `notice_bytes`, `served` | `delivered_series_opened_at`, `delivered_series_reset_at` |
 | `RAW_BASIS_COLUMNS` | `raw_basis` (TEXT), `window_raw_tokens` (INTEGER) | `raw_basis_opened_at`, `raw_basis_reset_at` |
+| `AGENT_TEXT_COLUMNS` | `run_id`, `caller` (TEXT), `raw_chars`, `view_chars` (INTEGER) | `agent_text_opened_at`, `agent_text_reset_at`, `agent_text_opened_version` |
+
+- `run_id` is one value for each process. `caller` is `claude-code` or NULL (`run_origin.rs`, from `CLAUDE_CODE_CHILD_SESSION`). `raw_chars` counts the window if `raw_basis` is `'window'`. Both counts are set, or both are NULL.
+- `agent_text_opened_version` holds `major * 1_000_000 + minor * 1_000 + patch`.
 
 The first reconcile records the open mark. If a rebuild drops a full set, a later reconcile adds its columns and records its reset mark. It cannot restore their values.
 
 - Put a new nullable column in the reconcile, never on the version ladder. The ladder stops at 3.
 - Do not stamp a higher `user_version`. Other unmerged branches use the next numbers on the same database file. A stamp makes their migration skip itself, and `persist_record` hides each failed INSERT.
-- A table rebuild must carry both column lists in its CREATE and in both halves of its INSERT … SELECT. A rebuild that omits a list deletes its values with no error.
+- A table rebuild must carry each column list in its CREATE and in both halves of its INSERT … SELECT. A rebuild that omits a list deletes its values with no error.
 - A column that a rebuild adds must be nullable or have a DEFAULT. If not, each INSERT of this build fails with no message.
 - Do not refuse a database only because its `user_version` is above 3. Such databases exist and work.
 - Before you merge a branch that changes this schema, read the `HAZARD FOR WHOEVER RECONCILES THESE LINEAGES` comment in `analytics/schema.rs`. It also gives the repair for a database at version 4.
@@ -156,9 +164,34 @@ The read-only open checks for both `-wal` and `-shm` under a shared database loc
 
 Stats shows the empty view at exit 0 if the database is absent, has zero bytes and no sidecars, or has a WAL file but no SHM file at open time. A database that stays locked, a foreign schema, or an SHM file with no WAL file gives one error line and exit 1. Stats gives the same error if all snapshot attempts fail.
 
-`query_ledger_rows` totals saved and lost tokens by command and project. `query_session_ledgers` totals them by session. It skips unsafe IDs and binds each requested ID as a SQL value. Both queries use `window_raw_tokens` for `raw_basis = 'window'` and `raw_tokens` otherwise. The read-only open uses the writer's type check for each basis column that exists. If either basis column is absent, both queries treat both columns as NULL. They exclude full-mode rows with a NULL basis. The headline reports how many such rows it excludes.
+`query_ledger_rows` totals saved and lost tokens by command and project. `query_session_ledgers` totals them by session. It skips unsafe IDs and binds each requested ID as a SQL value. Both queries use `window_raw_tokens` for `raw_basis = 'window'` and `raw_tokens` otherwise. The read-only open uses the writer's type check for each basis column that exists. If either basis column is absent, both queries treat both columns as NULL. They exclude full-mode rows with a NULL basis. The report says how many such rows it excludes. The text shows one net for each source (`Ledger.by_source`, `LedgerTotals.net_by_source`); only the JSON has the headline.
 
-JSON v1 prints one line and has no `by_original_cmd` field. `ledger.by_command` includes `tokens_lost`, `expansions` and `passthrough_rows`. `counts` gives `total` and `shown` for each of `command`, `project` and `session`. The JSON aggregates outside `ledger` use the whole-input basis. The ledger uses `file/<mode>` for file reads and a safe program word or `(other)` for other rows. The text ledger uses `escape_text` on its labels.
+JSON v1 prints one line and has no `by_original_cmd` field. `ledger.by_command` includes `tokens_lost`, `expansions` and `passthrough_rows`. `counts` gives `total` and `shown` for each of `command`, `project` and `session`. The JSON aggregates outside `ledger` and `sources` use the whole-input basis. The ledger uses `file/<mode>` for file reads and a safe program word or `(other)` for other rows. The text ledger uses `escape_text` on its labels.
+
+### The three sources of the summary
+
+`analytics/sources.rs` reads them (`SourceReport`), `cmd/stats/sources.rs` prints them. The sources are file reads (`file`), views after a run (`after-run`) and commands (each other type).
+
+- **No text view adds the sources, and none calls the numbers saved.** Write "not sent" and name the text of the comparison. The By tables of the dashboard keep their columns, below the line "Compared with the full text:". The older JSON keys add the sources. `tests/cli_stats_sources.rs` checks this.
+- **The rows are facts. The rule is in one pure function**, `agent_text` (`analytics/agent_text.rs`). It gets all rows of one `run_id`, because they are the parts of one output. A change of the rule also applies to stored rows.
+- The two numbers of a line cover the same runs. The full text uses `raw_tokens`. The agent text uses `window_raw_tokens` for a window row.
+- These rows go to the "Rows without the second number" lines: a NULL `run_id`, a Claude Code run with a missing character count, and a run with more than one source or caller. Nothing guesses.
+- If one column of the raw-basis or agent-text list is absent or has another type, each row counts as a row without the second number. An absent `caller` column must not read as "another caller".
+- `--since` never cuts a run: the query takes all rows of a run with one row in the period.
+- The query sorts by `run_id` in SQL and keeps one run in memory.
+- `record_file_ops` writes the rows of one run in one transaction (`record_run`). A part of a run gives a wrong number, because the rows share one limit.
+- The recorder reads a source again only if it is a regular file. A second open of a named pipe never ends. A second read that is empty, but was not at first, gives no character count.
+- Raw file-tool streams store bytes as tokens on both sides. Their difference is 0, but a size or a percentage over them is wrong. So the summary shows neither.
+- The start mark is the later of `agent_text_opened_at` and `agent_text_reset_at`. With no mark, the report names no date.
+
+### The row of an after-run view
+
+After `skim rewrite --hook` sent a view for a `PostToolUse` input, `record_after_run` (`analytics/after_run.rs`) writes one `after-run` row. It holds no command text and no output text.
+
+- It has its own open. Do not use `AnalyticsDb::open`, `open_default` or `persist_record` there: they migrate, change the file and print a cause.
+- It writes only to a database that exists and has each additive column with its type (`schema::has_additive_columns`). It waits at most 50 ms for a lock. A failure gives no row and no message.
+- Its close runs no checkpoint, so `analytics.db-wal` and `analytics.db-shm` stay until the next normal write.
+- Such a row is not in the passthrough rate of the ledger: a view always differs from the raw text.
 
 ### Retention and database size
 
@@ -209,7 +242,7 @@ By Command merges rows by the printed label. The SQL query has no row limit; aft
 - `persist_record` opens a fresh `AnalyticsDb` connection each time. A failure drops the row and never changes stdout or the exit code: analytics must never crash the main path.
 - **A dropped row has a message** (`analytics/unsaved.rs`). `persist_record` and `record_file_ops` keep the first cause with `unsaved::note`. `flush_pending` joins the threads and then prints one stderr line, so the line comes after all output of the command. `SKIM_DEBUG=1` still prints the full error of each run.
   - It shows at most once a day (UTC) for each database path. The stamp is an empty file `skim-stats-<hash>` in `std::env::temp_dir()`, made with `create_new`, which never follows a link. If skim cannot make the stamp, the line shows each time.
-  - `skim rewrite --hook` must write nothing to stderr. It records nothing, so it has no cause to print. Do not record a row in hook mode.
+  - `skim rewrite --hook` must write nothing to stderr. Its only row is that of an after-run view, and a failed write of it has no message. Do not use `persist_record` in hook mode.
   - A test with a broken database must set `TMPDIR` and `SKIM_ANALYTICS_DB` (`tests/cli_analytics_unsaved.rs`).
 - `PENDING_THREADS` mutex: poison-recovered via `into_inner()` in both `register_thread` and `flush_pending`.
 - `filter_map` in `record_file_ops` drops rows where `read_source` or `count_tokens` fails — deleted/changed files produce no row, not a panic.
@@ -240,6 +273,9 @@ By Command merges rows by the printed label. The SQL query has no row limit; aft
 
 - `crates/rskim/src/analytics/mod.rs` — all recording logic: `record_file_ops`, `record_fire_and_forget`, `register_thread`, `flush_pending`, `AnalyticsDb`, `AnalyticsConfig`, `FileCounts`, `FileOpRow`, `FileOpCommon`, `RawSource`
 - `crates/rskim/src/analytics/schema.rs` — SQLite migrations (v1–v3), column checks and marks
+- `crates/rskim/src/analytics/sources.rs`, `crates/rskim/src/cmd/stats/sources.rs` — the totals and the text of the three sources
+- `crates/rskim/src/analytics/agent_text.rs` — the rule for the text that the agent would get
+- `crates/rskim/src/analytics/after_run.rs` — the row of an after-run view
 - `crates/rskim/src/cmd/stats.rs` — stats flags, default dashboard, `--ledger` view and JSON v1
 - `crates/rskim/src/cmd/discover/`, `crates/rskim/src/cmd/learn.rs`, `crates/rskim/src/cmd/session/` — session reports and the session sources of each agent
 - `crates/rskim/src/cmd/execution.rs` — `format_analytics_label()` (the family-keyed scrub gate: `db` / `infra`+`build`+`test`+`pkg` / unscrubbed `lint`)

@@ -1331,10 +1331,14 @@ fn record_and_report(report: RecordReport<'_>) {
         let (orig, comp) = crate::tokens::count_token_pair(&original_stdout, &compressed);
         crate::process::report_token_stats(orig, comp, "");
         if let (Some(raw_tokens), Some(comp_tokens)) = (orig, comp) {
+            let chars = rec
+                .enabled
+                .then(|| crate::analytics::TextChars::of(&original_stdout, &compressed));
             crate::analytics::try_record_command_with_counts(
                 rec.with_tier(tier_name),
                 raw_tokens,
                 comp_tokens,
+                chars,
                 label,
                 duration,
             );

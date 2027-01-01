@@ -134,11 +134,11 @@ fn stats_default_prints_the_dashboard_in_order() {
         ]
     );
     assert!(!stdout.contains("Token Ledger"), "{stdout}");
-    assert!(!stdout.contains("Net:"), "{stdout}");
+    assert!(!stdout.contains("rows: "), "{stdout}");
 }
 
 const EMPTY_DASHBOARD: &str = "No analytics data found.\n\n\
-    Run skim commands to start collecting token savings data.\n\
+    Run skim commands to start collecting token data.\n\
     Example: skim src/main.rs\n";
 
 fn dashboard_section<'a>(stdout: &'a str, title: &str) -> Vec<&'a str> {
@@ -314,7 +314,9 @@ fn stats_dashboard_merges_before_ranking_commands() {
     let rows = dashboard_section(&stdout, "By Command");
     let rows: Vec<_> = rows
         .iter()
-        .filter(|line| !line.is_empty() && !line.contains("AVG TIME"))
+        .filter(|line| {
+            !line.is_empty() && !line.contains("AVG TIME") && !line.contains("full text")
+        })
         .collect();
     assert_eq!(rows.len(), 15, "{rows:?}");
     assert_eq!(
@@ -347,7 +349,9 @@ fn stats_dashboard_does_not_print_unsafe_command_text() {
         let rows = dashboard_section(&stdout, "By Command");
         let rows: Vec<_> = rows
             .iter()
-            .filter(|line| !line.is_empty() && !line.contains("AVG TIME"))
+            .filter(|line| {
+                !line.is_empty() && !line.contains("AVG TIME") && !line.contains("full text")
+            })
             .collect();
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(
@@ -375,14 +379,16 @@ fn stats_use_the_correct_token_baseline_for_each_view() {
         .unwrap();
     let dashboard = stats_stdout(&home, &[]);
     assert!(
-        dashboard_section(&dashboard, "Summary").contains(&"  Tokens saved: 87"),
+        dashboard_section(&dashboard, "Summary")
+            .contains(&"  File reads                 1                87"),
         "{dashboard}"
     );
     let ledger = stats_stdout(&home, &["--ledger"]);
     assert!(
         ledger
             .lines()
-            .any(|line| line == "Net: -3 tokens (0 saved, 3 lost)"),
+            .any(|line| line
+                .starts_with("  File reads: -3 not sent (0 left out, 3 added); rows: 1 ")),
         "{ledger}"
     );
 }
@@ -447,7 +453,7 @@ fn stats_rejects_a_dashboard_above_the_label_limit_without_writes() {
         assert!(stderr.contains("By Command has more than 10000 labels; use skim stats --ledger or skim stats --format json"), "{stderr}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
-    assert!(stats_stdout(&home, &["--ledger"]).contains("Net: 100010 tokens"));
+    assert!(stats_stdout(&home, &["--ledger"]).contains("  Commands: 100,010 not sent"));
     let json: serde_json::Value =
         serde_json::from_str(&stats_stdout(&home, &["--format=json"])).unwrap();
     assert_eq!(json["ledger"]["headline"]["net_tokens"], 100_010);
@@ -477,7 +483,13 @@ fn stats_ledger_and_json_show_net_and_keep_labels_short() {
     let text = stats_stdout(&home, &["--ledger"]);
     assert_eq!(text.lines().next(), Some("skim Token Ledger (all time)"));
     assert!(dashboard_headings(&text).is_empty(), "{text}");
-    assert!(text.contains("Net: 12 tokens (20 saved, 8 lost)"), "{text}");
+    for line in [
+        "  Commands: -5 not sent (0 left out, 5 added); rows: 2 ",
+        "  Views after a run: no rows\n",
+        "  File reads: 17 not sent (20 left out, 3 added); rows: 2 ",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
     assert!(
         text.contains("Unknown basis: 1 full row excluded"),
         "{text}"
@@ -726,7 +738,10 @@ fn stats_reads_an_old_database_without_basis_columns() {
         if flags == ["--ledger"] {
             result
                 .stdout(predicate::str::contains(
-                    "Net: 15 tokens (20 saved, 5 lost)",
+                    "  Commands: -5 not sent (0 left out, 5 added); rows: 2 ",
+                ))
+                .stdout(predicate::str::contains(
+                    "  File reads: 20 not sent (20 left out, 0 added); rows: 1 ",
                 ))
                 .stdout(predicate::str::contains(
                     "Unknown basis: 2 full rows excluded",
@@ -848,6 +863,10 @@ fn test_stats_help() {
         .stdout(predicate::str::contains("--ledger"))
         .stdout(predicate::str::contains("The dashboard is the default."))
         .stdout(predicate::str::contains(
+            "No text view shows a total over them.",
+        ))
+        .stdout(predicate::str::contains("saved").not())
+        .stdout(predicate::str::contains(
             "Do not use with --since, --detail, --format or --ledger.",
         ));
 }
@@ -958,7 +977,7 @@ fn stats_leaves_a_closed_wal_database_unchanged() {
         let stdout = stats_stdout(&home, flags);
         if flags == ["--ledger"] {
             assert!(
-                stdout.contains("\nNet: 12 tokens (20 saved, 8 lost)\n"),
+                stdout.contains("\n  File reads: 17 not sent (20 left out, 3 added); rows: 2 "),
                 "{stdout}"
             );
         }
@@ -1019,9 +1038,7 @@ fn stats_leaves_wal_without_shm_unchanged() {
         if flags.is_empty() {
             output.stdout(predicate::eq(EMPTY_DASHBOARD));
         } else if flags == ["--ledger"] {
-            output.stdout(predicate::str::contains(
-                "\nNet: 0 tokens (0 saved, 0 lost)\n",
-            ));
+            output.stdout(predicate::str::contains("\n  Commands: no rows\n"));
         }
         for (name, bytes) in files.into_iter().zip(&before) {
             assert_eq!(
@@ -1187,10 +1204,11 @@ fn stats_preserves_recent_and_old_expansion_rows() {
         assert_eq!(home.path().read_dir().unwrap().count(), 1, "{flags:?}");
         if flags == ["--ledger"] {
             assert!(
-                stdout.contains("Net: -15 tokens (0 saved, 15 lost)"),
+                stdout.contains(
+                    "  File reads: -15 not sent (0 left out, 15 added); rows: 2 (2 expansions"
+                ),
                 "{stdout}"
             );
-            assert!(stdout.contains("Rows: 2 (2 expansions"), "{stdout}");
         }
     }
 }

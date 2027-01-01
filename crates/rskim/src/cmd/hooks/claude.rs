@@ -35,6 +35,8 @@ pub(super) const BASH_TOOL_NAME: &str = "Bash";
 pub(crate) struct PostToolUseInput<'a> {
     /// Top-level `permission_mode`; `None` when missing or not a string.
     pub(crate) permission_mode: Option<&'a str>,
+    /// Top-level `session_id`, not checked; `None` when missing or not a string.
+    pub(crate) session_id: Option<&'a str>,
     /// `tool_input.command`: the command Claude Code ran.
     pub(crate) command: &'a str,
     /// The captured result of the run.
@@ -52,11 +54,10 @@ impl<'a> PostToolUseInput<'a> {
         }
         let command = json.get("tool_input")?.get("command")?.as_str()?;
         let tool_response = json.get("tool_response")?.as_object()?;
-        let permission_mode = json
-            .get("permission_mode")
-            .and_then(serde_json::Value::as_str);
+        let text = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
         Some(Self {
-            permission_mode,
+            permission_mode: text("permission_mode"),
+            session_id: text("session_id"),
             command,
             tool_response,
         })
