@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.21.0] - 2027-01-01
+
 In a large project, a `skim search` for several words now finds the right files more often.
 The first page mixes the order of 3.19.0 with a second order that gives rare words more weight.
 A listed code file can point to one more definition.
@@ -16,7 +18,7 @@ It also names Devin CLI and Grok Build correctly.
 Each line gives the tokens that skim did not send, compared with the full text and with the text that the agent would get.
 
 **After the upgrade, run `skim init` again.** It updates the search guidance for your agent, and after an npm install the start of the `skim` command.
-Use the same `--agent` and `--project` options as the first time.
+Use the same `--agent` and `--project` options as the first time. Until you do this, `skim doctor` reports the old hook with exit code 1.
 
 **Read this before you upgrade:**
 
@@ -39,6 +41,7 @@ Use the same `--agent` and `--project` options as the first time.
   A file has at most three `def` pointers. C and C++ functions get no extra definition. In JSON, it is `extra_definition`.
 - `skim init` finds Grok Build and adds a marked block to `~/.grok/AGENTS.md`.
   It does not make this file if the folder holds a guide with another name, for example `CLAUDE.md`.
+- The JSON of `skim stats` has the new key `sources`. It holds `commands`, `after_run` and `file_reads`. The older keys stay.
 
 ### Changed
 
@@ -58,7 +61,8 @@ Use the same `--agent` and `--project` options as the first time.
 - In the second list only, some files stand at the end, with the generated files: `.min.js`, `.min.css`, `.po` and `.pot` files,
   and the files in a folder named `vendor`, `vendored`, `third_party`, `third-party`, `node_modules` or `bower_components`.
   They stay in the results.
-- We ran 120 new questions about three large projects, each with more than 3,000 files. We did not use them during the work.
+- We ran 120 new questions about three large projects, each with more than 3,000 files.
+  We did not tune the search with them. We ran them again to check the rule that an added file needs two words.
   The right function or section is on the first page for 29 questions (before: 14). 16 questions gained it, and 1 lost it.
   The right file is in the first ten files for 49 questions (before: 27).
 - We ran 60 more new questions about three other large projects, one time.
@@ -80,6 +84,7 @@ Use the same `--agent` and `--project` options as the first time.
 - `skim init` does not take an empty `~/.cursor` folder, or one that holds only the rule of skim, for an install of Cursor.
   `skim init --uninstall` still removes that rule.
 - `skim doctor` accepts the Node script of a global npm install if it starts the running program. Before, it reported drift with exit code 1.
+- `skim <named pipe>` now ends. Before, it could wait without end, because the statistics opened the pipe a second time.
 
 ### Known limits
 
