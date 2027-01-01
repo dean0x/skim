@@ -621,3 +621,65 @@ fn ignored_file_in_list_directory_gives_ignore_hint() {
         .stdout(predicate::str::contains("function only").not())
         .success();
 }
+
+/// The stdout of a run in `dir`.
+fn stdout_in(dir: &TempDir, args: &[&str]) -> String {
+    let output = common::skim()
+        .current_dir(dir.path())
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn a_folder_or_a_glob_with_one_file_prints_the_path() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/only.ts"), "type Only = string;\n").unwrap();
+
+    for args in [
+        &["src"][..],
+        &["src/*.ts"],
+        &["src", "src"],
+        &["src", "--tokens", "15000", "--show-stats"],
+        &["src", "--mode=signatures"],
+    ] {
+        let stdout = stdout_in(&dir, args);
+        assert!(stdout.starts_with("// src/only.ts\n"), "{args:?}: {stdout}");
+        assert_eq!(stdout.matches("// src/only.ts").count(), 1, "{args:?}");
+    }
+}
+
+#[test]
+fn one_file_that_the_command_names_prints_no_path() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/only.ts"), "type Only = string;\n").unwrap();
+
+    for args in [
+        &["src/only.ts"][..],
+        &["src/only.ts", "src/only.ts"],
+        &["src/only.ts", "src"],
+        &["src", "--no-header"],
+    ] {
+        let stdout = stdout_in(&dir, args);
+        assert_eq!(stdout, "type Only = string;\n", "{args:?}");
+    }
+}
+
+#[test]
+fn the_path_of_one_file_counts_in_the_token_budget() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/only.ts"), "type Only = string;\n").unwrap();
+
+    // The body alone fits in 5 tokens, the body with its header does not.
+    assert_eq!(
+        stdout_in(&dir, &["src", "--no-header", "--tokens", "5"]),
+        "type Only = string;\n"
+    );
+    let stdout = stdout_in(&dir, &["src", "--tokens", "5"]);
+    assert!(!stdout.contains("type Only"), "{stdout}");
+}

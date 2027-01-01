@@ -67,8 +67,8 @@ Use `--dry-run` with install or uninstall to see the changes without a write or 
 ### Input Types
 
 - **Single file**: `skim file.ts` (auto-detects language from extension)
-- **Directory**: `skim src/` (recursively processes all supported files)
-- **Glob pattern**: `skim 'src/**/*.ts'` (processes matching files)
+- **Directory**: `skim src/` (recursively processes all supported files). Each file starts with a `// path` header, also if the folder has only one file.
+- **Glob pattern**: `skim 'src/**/*.ts'` (processes matching files), with the same headers
 - **Several arguments**: `skim b.ts 'src/*.ts' a.ts` prints the files in command-line order, each after a `// path` header. A glob or a directory is sorted by path inside its own argument. A direct `skim` list compares resolved path text and keeps the first match. `z.ts` and `./z.ts` count as two paths. A glob such as `'*.ts'` adds `./`, so `skim z.ts '*.ts'` can print the same file twice. Rewritten `cat`, `head`, and `tail` commands keep repeated operands, as the original commands do. `SKIM_PASSTHROUGH=1` uses the same order.
 - **Stdin**: `skim -` (`--language` recommended; else skim tries a shebang, then raw text within the default bound)
 
@@ -223,7 +223,7 @@ skim 'src/**/*.ts' --jobs 8
 --no-header
 ```
 
-Don't print file path headers for multi-file output
+Don't print the `// path` headers of a folder, a glob or a file list
 
 **Example:**
 ```bash

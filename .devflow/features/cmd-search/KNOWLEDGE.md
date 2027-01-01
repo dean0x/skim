@@ -166,14 +166,16 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 - `is_bare_identifier` (`^[\p{XID_Start}_$][\p{XID_Continue}$]*$`) selects the labelled view without `--all`.
   `-E` and `-F` turn this off. Every other single pattern gives the labelled view with `--all`.
 - `-l` and `-c` list every file in path order and ignore `--limit` and `--offset`. The summary goes to stderr.
-  They refuse each other, a list of words, `-C`, `--all`, `--full`, `--def`, `--tokens` and `--json`. The word view also refuses
-  `-C`, `--all` and `--full`.
+  They refuse each other, `-C`, `--all`, `--full`, `--def`, `--tokens` and `--json`. The word view also refuses
+  `-C`, `--all` and `--full`. `-c` also refuses a list of words.
+- `-l` with a list of words lists only the files that hold all the words (`words_matched`, the count of the word view
+  heading). The summary counts the files that hold only some. If no file holds all, stdout is empty and the exit code is 1.
 - `--def` needs a bare identifier, or a list of words with `--tokens N`. It refuses `-l`, `-c`, `-E`, `-F`,
   and an explicit `--offset` (even `0`). These refusals exit 2 with a stderr message. Stdout is empty unless
   `--json` is present, in which case stdout has one `{"error":"…"}` line.
 - `--tokens` refuses `-l`, `-c`, `-C`, `--full`, `--offset` and `--json`. `--def --tokens` also refuses `--all`.
   `suggest.rs` adds `--tokens 1500` (`DEFAULT_DEF_TOKENS`) to `--def` with a list of words. For `-l` or `-c` with one
-  pattern it drops the budget; with a list of words it drops `-l` or `-c`.
+  pattern, and for `-l` with a list of words, it drops the budget. With a list of words it drops `-c`, and with `--def` also `-l`.
 - `--def` uses the normal search scope, with and without `--tokens`. A body can come from a tracked hidden file or a tracked file that holds secrets.
 - `REMOVED_FLAGS` holds the 15 flags that exit 2 with the replacement named: `--ast`, `--hot`, `--cold`, `--risky`,
   `--blast-radius`, `--weights`, `--phrase`, `--near`, `--build`, `--rebuild`, `--update`, `--stats`, `--install-hooks`,

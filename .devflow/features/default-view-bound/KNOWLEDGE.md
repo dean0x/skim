@@ -32,7 +32,7 @@ updated: 2026-12-24
 
 ## Overview
 
-The default character limit counts final stdout and the view notice. For `skim FILE` or `skim -`, it applies per input. For a directory, glob or explicit list, it applies to the whole run. A one-match glob or directory, or a list that dedups to one path, still uses the run path.
+The default character limit counts final stdout and the view notice. For `skim FILE` or `skim -`, it applies per input. For a directory, glob or explicit list, it applies to the whole run. A one-match glob or directory, or a list that dedups to one path, still uses the run path. The character count includes its `// path` header, if there is one (see `tokens-run-budget`).
 
 The default limit applies to every sink: a terminal, a pipe and a file redirect. Do not make it depend on `isatty`.
 

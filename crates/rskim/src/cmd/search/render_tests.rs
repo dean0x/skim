@@ -3142,11 +3142,34 @@ fn a_no_match_line_and_a_path_list_name_the_ignored_words() {
     );
 
     let (query, scan) = word_scan(&[("a.rs", "// zebra cache\n")], &["the zebra cache"]);
-    for format in [Format::FilesWithMatches, Format::Counts] {
-        let output = render_with(&query, &scan, Layout::default(), format);
+    let output = render_with(&query, &scan, Layout::default(), Format::FilesWithMatches);
+    assert_eq!(
+        output.stderr,
+        [
+            "skim search: total: 1 file holds all 2 words; 1 files searched, 0 left out; ignored: the"
+        ]
+    );
+}
+
+#[test]
+fn a_path_list_of_words_names_only_the_full_files_and_counts_the_others() {
+    let files = [
+        ("z.rs", "// zebra\nfn cache() {}\n"),
+        ("a.rs", "// Zebra cache\n"),
+        ("some.rs", "// zebra\n"),
+        ("none.rs", "// other\n"),
+    ];
+    for flags in [&["zebra cache"][..], &["-i", "zebra cache"]] {
+        let (query, scan) = word_scan(&files, flags);
+        let output = render_with(&query, &scan, Layout::default(), Format::FilesWithMatches);
+        assert_eq!(output.stdout, "a.rs\nz.rs\n", "{flags:?}");
         assert_eq!(
             output.stderr,
-            ["skim search: total: 1 line in 1 file; 1 files searched, 0 left out; ignored: the"]
+            [
+                "skim search: total: 2 files hold all 2 words; not listed: 1 file holds only some \
+                 (without -l, skim can list them too); 4 files searched, 0 left out"
+            ],
+            "{flags:?}"
         );
     }
 }

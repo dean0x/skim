@@ -365,8 +365,8 @@ struct Args {
     #[arg(long, hide = true)]
     _force: bool,
 
-    /// Disable file headers when processing multiple files
-    #[arg(long, help = "Don't print file path headers for multi-file output")]
+    /// Disable the `// path` headers of a folder, a glob or a file list
+    #[arg(long, help = "Don't print file path headers")]
     no_header: bool,
 
     /// Number of parallel jobs (default: number of CPUs)

@@ -173,6 +173,24 @@ fn test_control_characters_in_a_path_keep_the_header_on_one_line() {
         .stdout("// a\\nb\\rc\\td\\u{1b}e\\u{7f}.ts\nfunction a() {}\n\n// normal.ts\nfunction a() {}\n");
 }
 
+#[test]
+fn a_hidden_character_in_the_path_of_a_one_file_folder_is_visible_in_the_header() {
+    let dir = TempDir::new().unwrap();
+    let body = "type Mask = string;\n";
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/a\u{85}b\u{202e}c.ts"), body).unwrap();
+
+    for flags in [&[][..], &["--tokens", "400"]] {
+        common::skim_sandboxed(dir.path())
+            .current_dir(dir.path())
+            .arg("src")
+            .args(flags)
+            .assert()
+            .success()
+            .stdout(format!("// src/a\\u{{85}}b\\u{{202e}}c.ts\n{body}"));
+    }
+}
+
 /// An explicit list keeps command-line order, as `cat` does. A glob is sorted
 /// inside its own argument, and the first time a path appears wins.
 #[test]

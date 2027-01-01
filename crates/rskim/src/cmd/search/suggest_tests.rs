@@ -26,8 +26,9 @@ fn the_split_command_line_prints_as_typed() {
 #[test]
 fn a_flag_inside_a_short_group_is_dropped_alone() {
     for (args, want) in [
-        (&["-ilw", "two words"][..], &["-iw", "two words"][..]),
-        (&["-l", "two words"], &["two words"]),
+        (&["-icw", "two words"][..], &["-iw", "two words"][..]),
+        (&["-c", "two words"], &["two words"]),
+        (&["-lC3", "two words"], &["-l", "two words"]),
         (&["-ciC3", "x"], &["-ci", "x"]),
         (&["-lC", "3", "x"], &["-l", "x"]),
     ] {

@@ -1056,6 +1056,49 @@ fn dash_l_and_dash_c_list_every_file_and_ignore_limit_and_offset() {
     assert!(help.stdout.contains("--limit and --offset do"));
 }
 
+#[test]
+fn dash_l_with_a_list_of_words_lists_the_files_that_hold_all_of_them() {
+    let repo = SearchRepo::new();
+    repo.write("src/fence.ts", "// the fence\n// is not shadowed\n");
+    repo.write("src/gate.ts", "// Shadowed by a fence\n");
+    repo.write("src/open.ts", "// a fence\n");
+    repo.track_all();
+
+    let run = repo.search(&["fence shadowed", "-l"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(run.stdout, "src/fence.ts\nsrc/gate.ts\n");
+    assert_eq!(
+        run.stderr,
+        "skim search: total: 2 files hold all 2 words; not listed: 1 file holds only some \
+         (without -l, skim can list them too); 3 files searched, 0 left out\n"
+    );
+
+    let filtered = repo.search(&["fence shadowed", "-l", "-g", "*gate*"]);
+    assert_eq!(filtered.stdout, "src/gate.ts\n");
+}
+
+#[test]
+fn dash_l_with_a_list_of_words_exits_1_if_no_file_holds_all_of_them() {
+    let repo = SearchRepo::new();
+    repo.write("a.txt", "fence\n");
+    repo.write("b.txt", "shadowed\n");
+    repo.track_all();
+
+    let partial = repo.search(&["fence shadowed", "-l"]);
+    assert_eq!(partial.code, 1);
+    assert_eq!(partial.stdout, "");
+    assert_eq!(
+        partial.stderr,
+        "skim search: total: 0 files hold all 2 words; not listed: 2 files hold only some \
+         (without -l, skim can list them too); 2 files searched, 0 left out\n"
+    );
+
+    let none = repo.search(&["zebra giraffe", "-l"]);
+    assert_eq!(none.code, 1);
+    assert_eq!(none.stdout, "");
+    assert!(none.stderr.contains("no match for"), "{}", none.stderr);
+}
+
 // ============================================================================
 // Which files are searched
 // ============================================================================
@@ -3237,7 +3280,7 @@ fn a_corrected_word_query_or_budget_flag_says_what_changed() {
     let repo = usage_repo();
     for (args, want, file) in [
         (
-            &["poll deadline", "-g", "test/**", "-l"][..],
+            &["poll deadline", "-g", "test/**", "-c"][..],
             "; without -l and -c, the word view ranks the files that hold the words; \
              run: skim search 'poll deadline' -g 'test/**'\n",
             "test/poll.ts",
@@ -3284,16 +3327,29 @@ fn a_list_flag_and_a_budget_keep_the_view_that_fits_the_pattern() {
             "skim search glaze_pot -c",
             "src/lib.rs:1\n",
         ),
+        (
+            &["glaze pot", "-l", "--tokens=450"][..],
+            "skim search 'glaze pot' -l",
+            "src/lib.rs\n",
+        ),
     ] {
         let (command, run) = corrected(&repo, repo.root(), args);
         assert_eq!(command, want);
         assert_eq!(run.code, 0, "{command}: {run:?}");
         assert_eq!(run.stdout, stdout, "{command}");
     }
-    for flag in ["-l", "-c"] {
-        let args = ["glaze pot", flag, "--tokens=450"];
-        let (command, run) = corrected(&repo, repo.root(), &args);
-        assert_eq!(command, "skim search 'glaze pot' --tokens=450");
+    for (args, want) in [
+        (
+            &["glaze pot", "-c", "--tokens=450"][..],
+            "skim search 'glaze pot' --tokens=450",
+        ),
+        (
+            &["glaze pot", "-l", "--def", "--tokens=450"],
+            "skim search 'glaze pot' --def --tokens=450",
+        ),
+    ] {
+        let (command, run) = corrected(&repo, repo.root(), args);
+        assert_eq!(command, want);
         assert_eq!(run.code, 0, "{command}: {run:?}");
         assert!(run.stdout.contains("src/lib.rs"), "{command}: {run:?}");
     }
