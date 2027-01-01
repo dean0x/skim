@@ -410,10 +410,11 @@ pub(super) const AUTO_PERMISSION_MODE: &str = "auto";
 
 /// Whether the hook input says the agent runs in auto permission mode.
 ///
-/// In auto mode, a hook that changes a tool call voids the auto-mode review of
-/// the other calls in the same response, and each void costs the user one more
-/// model turn. So skim does not rewrite in auto mode, except where the rewrite
-/// must run (see [`withholds_rewrite`]). Only the string `"auto"` in the
+/// A changed call can make Claude Code refuse other calls of the same reply.
+/// Claude Code 2.1.353 corrected this in part: an earlier call of the reply that
+/// failed can still cause a refusal. One refused call costs more than the rewrite
+/// saves. So skim does not rewrite in auto mode, except where the rewrite must run
+/// (see [`withholds_rewrite`]). Only the string `"auto"` in the
 /// top-level `permission_mode` field counts: any other value, a missing field
 /// and a non-string field all keep the normal rewrite behaviour.
 fn is_auto_permission_mode(input: &serde_json::Value) -> bool {
@@ -632,11 +633,11 @@ fn log_provenance_findings(agent_kind: AgentKind) {
 ///
 /// Only a Claude Code Bash call gets a before-run answer. Other calls can
 /// still update the session and wrapper information.
-pub(super) fn run_hook_mode(agent_kind: AgentKind) -> ExitCode {
-    run_before_hook(|| run_hook_mode_inner(agent_kind))
+pub(super) fn run_hook_mode(agent_kind: AgentKind, analytics_enabled: bool) -> ExitCode {
+    run_before_hook(|| run_hook_mode_inner(agent_kind, analytics_enabled))
 }
 
-fn run_hook_mode_inner(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
+fn run_hook_mode_inner(agent_kind: AgentKind, analytics_enabled: bool) -> anyhow::Result<ExitCode> {
     use crate::cmd::hooks::{HookSupport, protocol_for_agent};
 
     // SKIM_PASSTHROUGH=1 disables all hook rewriting — the agent sees no hook response,
@@ -671,8 +672,8 @@ fn run_hook_mode_inner(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
     // Read stdin (bounded), then route on the event. A PostToolUse call ends in
     // `run_post_hook` before any write below and before the provenance log: it
     // must leave the sidecar, the force-raw marker, hook.log and the audit log
-    // unchanged. Every other call logs provenance findings, on a read or parse
-    // failure too.
+    // unchanged. Its one write is an analytics row. Every other call logs
+    // provenance findings, on a read or parse failure too.
     let mut stdin_buf = Vec::new();
     let bytes_read = std::io::stdin()
         .lock()
@@ -683,7 +684,7 @@ fn run_hook_mode_inner(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
         Err(_) => HookRoute::Skip { audit: false }, // passthrough on read failure
     };
     let json = match route {
-        HookRoute::Post(json) => return Ok(run_post_hook(&json, agent_kind)),
+        HookRoute::Post(json) => return Ok(run_post_hook(&json, agent_kind, analytics_enabled)),
         HookRoute::Skip { audit } => {
             log_provenance_findings(agent_kind);
             if audit {

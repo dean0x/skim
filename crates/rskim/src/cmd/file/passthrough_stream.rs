@@ -179,6 +179,7 @@ pub(super) fn run_passthrough_streamed(
         .with_tier(tier),
         done.stdout_bytes,
         done.stdout_bytes,
+        None,
         format_analytics_label("file", spec.program, &args.join(" ")),
         start.elapsed(),
     );

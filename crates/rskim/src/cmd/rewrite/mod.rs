@@ -494,7 +494,7 @@ fn classify_compound_pipe(segments: &[CommandSegment]) -> CommandClassification 
 /// 3. `run_classify_and_emit` classifies once and dispatches on the tri-state.
 pub(crate) fn run(
     args: &[String],
-    _analytics: &crate::analytics::AnalyticsConfig,
+    analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
     // Handle --help / -h
     //
@@ -537,7 +537,7 @@ pub(crate) fn run(
             crate::cmd::hook_log::log_hook_warning("hook call declined: invalid --agent value");
             return Ok(ExitCode::SUCCESS);
         };
-        return Ok(run_hook_mode(agent));
+        return Ok(run_hook_mode(agent, analytics.enabled));
     }
 
     let suggest_mode = args.first().is_some_and(|a| a == "--suggest");

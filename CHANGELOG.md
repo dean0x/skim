@@ -12,6 +12,8 @@ The first page mixes the order of 3.19.0 with a second order that gives rare wor
 A listed code file can point to one more definition.
 After a global npm install on macOS or Linux, `skim init` lets the `skim` command start without Node.
 It also names Devin CLI and Grok Build correctly.
+`skim stats` now shows commands, views after a run and file reads apart, with no total over them.
+Each line gives the tokens that skim did not send, compared with the full text and with the text that the agent would get.
 
 **After the upgrade, run `skim init` again.** It updates the search guidance for your agent, and after an npm install the start of the `skim` command.
 Use the same `--agent` and `--project` options as the first time.

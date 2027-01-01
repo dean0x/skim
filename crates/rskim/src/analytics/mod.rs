@@ -17,12 +17,12 @@
 //!   test code can provide a mock without a real SQLite database.
 //! - **TWO schema regimes in [`schema`], and they are not interchangeable.**
 //!   The numbered migrations (v1-v3) are idempotent and each is guarded by a
-//!   `user_version` PRAGMA check. The delivered-cost columns
-//!   (`notice_tokens`, `notice_bytes`, `served`) are NOT: they are
+//!   `user_version` PRAGMA check. The additive columns (`ADDITIVE_SETS`:
+//!   delivered-cost, raw-basis and agent-text) are NOT: they are
 //!   **presence**-gated -- added iff absent -- and deliberately stamp NO
 //!   version at all, because three lineages each want the next number against
 //!   the same file (ADR-020). Nothing consults `user_version` to know where
-//!   that series opens; the boundary is row-level NULL-ness, which is why
+//!   the delivered-cost series opens; the boundary is row-level NULL-ness, which is why
 //!   `query_summary` opens the delivered series at `notice_tokens IS NOT NULL`
 //!   (alongside operand guards that are not part of the boundary -- see
 //!   `AnalyticsDb::DELIVERED_ROW`).
@@ -32,13 +32,25 @@
 //!   not survive a foreign table REBUILD, in either direction, and both
 //!   directions fail silently.
 
+mod after_run;
+mod agent_text;
 mod command_rows;
+mod run_origin;
 mod schema;
+mod sources;
 mod unsaved;
 
+pub(crate) use after_run::{AfterRunView, record_after_run};
+pub(crate) use agent_text::{OUTPUT_LIMIT_CHARS, PREVIEW_CHARS};
 pub(crate) use command_rows::{
     CommandLabelRow, CommandRowFold, RawCommandGroup, TooManyCommandLabels,
 };
+
+#[cfg(test)]
+pub(crate) use sources::SourceTotals;
+pub(crate) use sources::{BySource, Source, SourceReport};
+
+use run_origin::{Caller, RunOrigin};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -46,7 +58,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use rayon::prelude::*;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
 
 use crate::output::Served;
@@ -112,6 +124,7 @@ command_types! {
     Log => "log",
     Heatmap => "heatmap",
     Db => "db",
+    AfterRun => "after-run",
 }
 
 impl CommandType {
@@ -128,7 +141,9 @@ impl CommandType {
             Self::Db => cmd::DB_TOOLS,
             Self::FileOps => cmd::FILE_TOOLS,
             Self::Lint => cmd::lint::KNOWN_LINTERS,
-            Self::File | Self::Build | Self::Git | Self::Log | Self::Heatmap => &[],
+            Self::File | Self::Build | Self::Git | Self::Log | Self::Heatmap | Self::AfterRun => {
+                &[]
+            }
         }
     }
 }
@@ -178,6 +193,27 @@ pub(crate) struct TokenSavingsRecord {
     /// `Delivery::default()` on every path that takes no such measurement.
     pub(crate) delivery: Delivery,
     pub(crate) basis: RawBasis,
+    /// `None` if skim did not have both texts when it recorded the row.
+    pub(crate) chars: Option<TextChars>,
+    pub(crate) origin: RunOrigin,
+}
+
+/// Characters (not bytes) of the two texts whose tokens a row holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TextChars {
+    /// For [`RawBasis::Window`], the window and not the whole input.
+    raw: usize,
+    view: usize,
+}
+
+impl TextChars {
+    /// Reads both texts to the end: call it only after the output is written.
+    pub(crate) fn of(raw: &str, view: &str) -> Self {
+        Self {
+            raw: raw.chars().count(),
+            view: view.chars().count(),
+        }
+    }
 }
 
 /// Raw token baseline for a file row. Subcommands have no file baseline.
@@ -565,6 +601,8 @@ pub(crate) struct AnalyticsConfig {
 impl AnalyticsConfig {
     /// Read process env once at the system boundary.
     ///
+    /// Also starts the [`RunOrigin`] that each row of this process gets.
+    ///
     /// `cli_disable` is the value of `--disable-analytics` from CLI parsing.
     /// `session_id` is extracted from `--session-id=VALUE` in `main()` before
     /// this call. Call this in main(), then thread the result down to all callers.
@@ -577,6 +615,7 @@ impl AnalyticsConfig {
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|c| c.is_finite() && *c >= 0.0);
+        RunOrigin::start(std::env::var("CLAUDE_CODE_CHILD_SESSION").ok().as_deref());
         Self {
             enabled: !cli_disable && !env_disabled,
             input_cost_per_mtok: cost,
@@ -612,6 +651,9 @@ pub(crate) trait AnalyticsStore {
     }
     fn query_daily(&self, _since: Option<i64>) -> anyhow::Result<Vec<DailyStats>> {
         Ok(vec![])
+    }
+    fn query_sources(&self, _since: Option<i64>) -> anyhow::Result<SourceReport> {
+        Ok(SourceReport::default())
     }
     fn query_by_command(&self, _since: Option<i64>) -> anyhow::Result<Vec<CommandStats>> {
         Ok(vec![])
@@ -669,6 +711,15 @@ pub(crate) struct LedgerTotals {
     pub(crate) expansions: u64,
     pub(crate) passthrough_rows: u64,
     pub(crate) passthrough_eligible_rows: u64,
+    /// The same net apart for each source. Only the text views show it.
+    #[serde(skip)]
+    pub(crate) net_by_source: BySource<SourceNet>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SourceNet {
+    pub(crate) rows: u64,
+    pub(crate) net_tokens: i128,
 }
 
 impl LedgerTotals {
@@ -679,16 +730,21 @@ impl LedgerTotals {
 
     fn add(&mut self, row: &LedgerRow<'_>) {
         self.rows += 1;
+        let source = self.net_by_source.get_mut(Source::of(row.command_type));
+        source.rows += 1;
         let (Some(raw), Some(compressed)) = (row.raw, row.compressed) else {
             return;
         };
+        source.net_tokens += i128::from(raw) - i128::from(compressed);
         self.tokens_saved += u128::from(raw.saturating_sub(compressed));
         self.tokens_lost += u128::from(compressed.saturating_sub(raw));
         self.expansions += u64::from(compressed > raw);
     }
 
     fn add_passthrough(&mut self, row: &LedgerRow<'_>, program: Option<&str>) {
+        // A view after a run always differs from the raw text.
         if row.mode != "full"
+            && row.command_type != CommandType::AfterRun.as_str()
             && !program.is_some_and(|name| crate::cmd::RAW_BY_DESIGN_TOOLS.contains(&name))
         {
             self.passthrough_eligible_rows += 1;
@@ -700,6 +756,7 @@ impl LedgerTotals {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Ledger {
     pub(crate) headline: LedgerTotals,
+    pub(crate) by_source: BySource<LedgerTotals>,
     pub(crate) by_command: BTreeMap<String, LedgerTotals>,
     pub(crate) by_project: BTreeMap<String, LedgerTotals>,
     pub(crate) unknown_basis_full_rows: u64,
@@ -746,6 +803,9 @@ impl<'a> LedgerRow<'a> {
     fn command_key(&self, program: Option<&str>) -> String {
         if self.command_type == "file" {
             return file_command_key(self.mode);
+        }
+        if self.command_type == CommandType::AfterRun.as_str() {
+            return self.command_type.to_owned();
         }
         let safe = crate::cmd::session_sidecar::is_safe_marker_tool;
         let family = if safe(self.command_type) {
@@ -1170,12 +1230,16 @@ impl AnalyticsDb {
     const DELIVERED_ROW: &str =
         "notice_tokens IS NOT NULL AND raw_tokens IS NOT NULL AND compressed_tokens IS NOT NULL";
 
+    /// The statement of [`Self::record`].
+    const INSERT_ROW: &str = "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served, raw_basis, window_raw_tokens, run_id, caller, raw_chars, view_chars)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)";
+
     /// Record a token savings measurement.
     ///
     /// The `original_cmd` field is truncated to [`Self::MAX_CMD_LEN`] characters
     /// before storage to bound database row size.
     ///
-    /// # This INSERT names a FIXED 17 columns, and that is a dependency
+    /// # This INSERT names a FIXED list of columns, and that is a dependency
     ///
     /// It omits every column it does not know about, which is safe only while
     /// each of those is nullable or carries a `DEFAULT`. Nothing in this build
@@ -1203,8 +1267,7 @@ impl AnalyticsDb {
         };
         let (raw_basis, window_raw_tokens) = r.basis.columns();
         self.conn.execute(
-            "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served, raw_basis, window_raw_tokens)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            Self::INSERT_ROW,
             rusqlite::params![
                 r.timestamp,
                 r.command_type.as_str(),
@@ -1225,8 +1288,23 @@ impl AnalyticsDb {
                 r.delivery.served.map(Served::as_str),
                 raw_basis,
                 window_raw_tokens.map(|n| n as i64),
+                r.origin.run_id,
+                r.origin.caller.map(Caller::as_str),
+                r.chars.map(|c| c.raw as i64),
+                r.chars.map(|c| c.view as i64),
             ],
         )?;
+        Ok(())
+    }
+
+    /// Record all rows of one run, or none of them: they share one output limit, so
+    /// a part of a run gives a wrong number.
+    fn record_run(&self, records: &[TokenSavingsRecord]) -> anyhow::Result<()> {
+        let run = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        for record in records {
+            self.record(record)?;
+        }
+        run.commit()?;
         Ok(())
     }
 
@@ -1663,6 +1741,9 @@ impl AnalyticsStore for AnalyticsDb {
     fn query_daily(&self, since: Option<i64>) -> anyhow::Result<Vec<DailyStats>> {
         self.query_daily(since)
     }
+    fn query_sources(&self, since: Option<i64>) -> anyhow::Result<SourceReport> {
+        SourceReport::query(&self.conn, since)
+    }
     fn query_by_command(&self, since: Option<i64>) -> anyhow::Result<Vec<CommandStats>> {
         self.query_by_command(since)
     }
@@ -1714,7 +1795,8 @@ impl AnalyticsStore for AnalyticsDb {
                 Some(totals) => totals,
                 None => projects.entry(row.project_path.to_owned()).or_default(),
             };
-            for totals in [&mut ledger.headline, command, project] {
+            let source = ledger.by_source.get_mut(Source::of(row.command_type));
+            for totals in [&mut ledger.headline, source, command, project] {
                 totals.add(&row);
                 totals.add_passthrough(&row, program);
             }
@@ -2110,7 +2192,7 @@ pub(crate) fn flush_pending() {
 /// That silence is load-bearing for the hazards the delivered-cost block in
 /// [`super::schema`] documents. Each of them — a foreign table rebuild dropping
 /// our columns, a rebuild adding a `NOT NULL` column with no `DEFAULT` so this
-/// build's fixed 15-column INSERT violates a constraint on every row, a
+/// build's fixed INSERT violates a constraint on every row, a
 /// same-named foreign column adopted with different semantics, a concurrent
 /// unreconciled open losing the presence-gate race with `duplicate column name`
 /// — surfaces HERE and nowhere else. [`unsaved`] prints a short cause once a day,
@@ -2165,6 +2247,7 @@ fn record_fire_and_forget(
             };
             ct
         };
+        let chars = TextChars::of(&raw_text, &compressed_text);
         let record = TokenSavingsRecord {
             timestamp: now_unix_secs(),
             command_type,
@@ -2183,6 +2266,8 @@ fn record_fire_and_forget(
             // NOT charged. Nothing was measured, so nothing is claimed.
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
+            chars: Some(chars),
+            origin: RunOrigin::current(),
         };
         persist_record(&record);
     }));
@@ -2237,17 +2322,35 @@ fn count_tokens_bounded(text: &str) -> usize {
 
 /// Source of the raw text for background tokenization.
 ///
-/// - `Reread(path)`: single file — re-read from disk on the background thread.
+/// - `Reread(path)`: single file — re-read from disk on the background thread, but
+///   only a regular file. A pipe gives its text once, and a second open waits for a
+///   writer that never comes.
 /// - `Inline(text)`: stdin — retain the buffer in-memory (stdin cannot be re-read).
 pub(crate) enum RawSource {
     Reread(PathBuf),
     Inline(String),
 }
 
+impl RawSource {
+    fn read(self) -> Option<String> {
+        match self {
+            Self::Reread(path) if path.is_file() => crate::process::read_source(&path).ok(),
+            Self::Reread(_) => None,
+            Self::Inline(text) => Some(text),
+        }
+    }
+}
+
 /// How token counts are obtained for a file-op row.
 pub(crate) enum FileCounts {
     /// `--show-stats` or count-carrying cache hit: counts already computed, no re-work.
-    Known { raw: usize, compressed: usize },
+    Known {
+        raw: usize,
+        compressed: usize,
+        /// The raw source and the view, for the character counts. `None` if the
+        /// raw text is gone (stdin with `--show-stats`).
+        texts: Option<(RawSource, String)>,
+    },
     /// Count delivered text, whole raw text and any raw window off the main thread.
     Tokenize {
         raw: RawSource,
@@ -2265,7 +2368,11 @@ impl FileCounts {
         raw_source: impl FnOnce() -> Option<RawSource>,
     ) -> Option<Self> {
         match (known, window) {
-            ((Some(raw), Some(compressed)), None) => Some(Self::Known { raw, compressed }),
+            ((Some(raw), Some(view_tokens)), None) => Some(Self::Known {
+                raw,
+                compressed: view_tokens,
+                texts: raw_source().map(|source| (source, compressed)),
+            }),
             _ => Some(Self::Tokenize {
                 raw: raw_source()?,
                 compressed,
@@ -2274,26 +2381,42 @@ impl FileCounts {
         }
     }
 
-    /// Resolve counts on the worker. Skip a file if its source cannot be read.
-    fn measure(self) -> Option<(usize, usize, RawBasis)> {
+    /// Resolve counts on the worker. If the source cannot be read, a row with
+    /// known tokens has no character counts, and any other row is skipped.
+    ///
+    /// The same holds if the source is empty now, but was not at the first read. On
+    /// macOS, `/dev/stdin` of a file stays at the end of that file.
+    fn measure(self) -> Option<(usize, usize, RawBasis, Option<TextChars>)> {
         match self {
-            Self::Known { raw, compressed } => Some((raw, compressed, RawBasis::Whole)),
+            Self::Known {
+                raw,
+                compressed,
+                texts,
+            } => {
+                let chars = texts.and_then(|(source, view)| {
+                    let text = source.read().filter(|text| raw == 0 || !text.is_empty())?;
+                    Some(TextChars::of(&text, &view))
+                });
+                Some((raw, compressed, RawBasis::Whole, chars))
+            }
             Self::Tokenize {
                 raw,
                 compressed,
                 window,
             } => {
-                let text = match raw {
-                    RawSource::Reread(path) => crate::process::read_source(&path).ok()?,
-                    RawSource::Inline(text) => text,
-                };
-                let basis = window.map_or(RawBasis::Whole, |window| RawBasis::Window {
-                    tokens: count_tokens_bounded(window.slice(&text)),
+                let text = raw
+                    .read()
+                    .filter(|text| compressed.is_empty() || !text.is_empty())?;
+                let asked = window.map_or(text.as_str(), |window| window.slice(&text));
+                let basis = window.map_or(RawBasis::Whole, |_| RawBasis::Window {
+                    tokens: count_tokens_bounded(asked),
                 });
+                let chars = TextChars::of(asked, &compressed);
                 Some((
                     count_tokens_bounded(&text),
                     count_tokens_bounded(&compressed),
                     basis,
+                    Some(chars),
                 ))
             }
         }
@@ -2422,7 +2545,7 @@ fn file_op_notice_cost(
 ///
 /// - Captures `project_path` from the main thread before the spawn.
 /// - Tokenizes in PARALLEL (rayon) when counts are not yet known.
-/// - Persists SERIALLY to avoid SQLite write contention.
+/// - Persists all rows in one transaction, so a run is stored whole or not at all.
 /// - Uses `register_thread` so `flush_pending()` joins before exit (fixes PF-001).
 ///
 /// Returns immediately (non-blocking).  When `enabled` is false or `rows` is
@@ -2437,7 +2560,7 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
         let records: Vec<TokenSavingsRecord> = rows
             .into_par_iter()
             .filter_map(|r| {
-                let (raw, comp, basis) = r.counts.measure()?;
+                let (raw, comp, basis, chars) = r.counts.measure()?;
                 // Where a cost is measured at all, it is measured off the very
                 // String the emitter wrote to stderr, so it is the emitted cost
                 // rather than a second estimate of it — and it is tokenised
@@ -2469,6 +2592,8 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
                     session_id: common.session_id.clone(),
                     delivery,
                     basis,
+                    chars,
+                    origin: RunOrigin::current(),
                 })
             })
             .collect();
@@ -2478,30 +2603,17 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
         // `super::schema` unobservable on the only path most machines exercise.
         match AnalyticsDb::open_default() {
             Ok(db) => {
-                let total = records.len();
-                let mut failed = 0usize;
-                let mut first_err = None;
-                for rec in &records {
-                    if let Err(e) = db.record(rec) {
-                        failed += 1;
-                        if first_err.is_none() {
-                            first_err = Some(e);
-                        }
-                    }
+                if records.is_empty() {
+                    return;
                 }
-                // ONE line for the whole batch, not one per row: the failures
-                // this exists to surface are schema-level, so they fail every
-                // row of every batch, and N identical lines would bury whatever
-                // the reader was actually debugging.
-                if let Some(e) = first_err {
+                if let Err(e) = db.record_run(&records) {
                     crate::debug_log!(
-                        "[skim:debug] analytics: {failed} of {total} file-op records discarded; first error: {e}"
+                        "[skim:debug] analytics: {} file-op records discarded: {e}",
+                        records.len()
                     );
                     unsaved::note(&e);
                 }
-                if total > 0 {
-                    db.maybe_prune();
-                }
+                db.maybe_prune();
             }
             Err(e) => {
                 crate::debug_log!("[skim:debug] analytics: open_default failed: {e}");
@@ -2560,6 +2672,8 @@ pub(crate) fn try_record_command(
 /// Delegates to [`record_with_counts`] after resolving cwd and building
 /// the record.
 ///
+/// `chars` is `None` if the caller did not keep both texts.
+///
 /// `rec` bundles the recording control fields (enabled, command_type,
 /// parse_tier, session_id) so this function stays under the
 /// `clippy::too_many_arguments` threshold.
@@ -2567,6 +2681,7 @@ pub(crate) fn try_record_command_with_counts(
     rec: RecordingContext<'_>,
     raw_tokens: usize,
     compressed_tokens: usize,
+    chars: Option<TextChars>,
     original_cmd: String,
     duration: Duration,
 ) {
@@ -2594,6 +2709,8 @@ pub(crate) fn try_record_command_with_counts(
             session_id: rec.session_id.map(str::to_string),
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
+            chars,
+            origin: RunOrigin::current(),
         },
     );
 }
@@ -2635,6 +2752,8 @@ mod tests {
             session_id: None,
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
+            chars: None,
+            origin: RunOrigin::default(),
         }
     }
 
@@ -2938,8 +3057,43 @@ mod tests {
                 RawBasis::Window {
                     tokens: tokens::count_tokens("first line\n").unwrap()
                 },
+                Some(TextChars::of("first line\n", "served")),
             ))
         );
+    }
+
+    #[test]
+    fn a_row_with_known_tokens_stays_when_its_file_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let counts = FileCounts::for_read((Some(123), Some(45)), None, "served".into(), || {
+            Some(RawSource::Reread(dir.path().join("deleted.rs")))
+        })
+        .unwrap();
+
+        assert_eq!(counts.measure(), Some((123, 45, RawBasis::Whole, None)));
+    }
+
+    #[test]
+    fn a_second_read_with_no_text_gives_no_wrong_count() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let counts = |known, view: &str| {
+            FileCounts::for_read(known, None, view.into(), || {
+                Some(RawSource::Reread(file.path().to_path_buf()))
+            })
+            .unwrap()
+            .measure()
+        };
+
+        assert_eq!(
+            counts((Some(123), Some(45)), "served"),
+            Some((123, 45, RawBasis::Whole, None))
+        );
+        assert_eq!(counts((None, None), "served"), None);
+
+        // A file that was empty at the first read too.
+        let empty = Some((0, 0, RawBasis::Whole, Some(TextChars::of("", ""))));
+        assert_eq!(counts((Some(0), Some(0)), ""), empty);
+        assert_eq!(counts((None, None), ""), empty);
     }
 
     #[test]
@@ -2957,7 +3111,7 @@ mod tests {
             let counts =
                 FileCounts::for_read((Some(123), Some(45)), window, String::new(), || None)
                     .expect("whole reads can use known counts without the raw text");
-            assert_eq!(counts.measure(), Some((123, 45, RawBasis::Whole)));
+            assert_eq!(counts.measure(), Some((123, 45, RawBasis::Whole, None)));
         }
     }
 
@@ -4053,6 +4207,8 @@ mod tests {
             session_id: None,
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
+            chars: None,
+            origin: RunOrigin::default(),
         };
         db.record(&record).unwrap();
 
@@ -4156,6 +4312,8 @@ mod tests {
                 session_id: None,
                 delivery: Delivery::default(),
                 basis: RawBasis::NotRecorded,
+                chars: None,
+                origin: RunOrigin::default(),
             };
             db.record(&r).unwrap();
         }

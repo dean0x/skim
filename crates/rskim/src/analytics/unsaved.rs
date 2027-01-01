@@ -23,7 +23,7 @@ pub(super) fn note(error: &anyhow::Error) {
 
 /// Print one line if a write of this process failed, at most once a day for each
 /// database. It comes after all output of the command and never changes the exit
-/// code. `skim rewrite --hook` records nothing, so it never gets here with a cause.
+/// code. The write of the after-run hook keeps no cause, so a hook never prints here.
 pub(super) fn report() {
     let Some(cause) = CAUSE.get() else {
         return;
