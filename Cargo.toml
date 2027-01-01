@@ -99,7 +99,7 @@ hyper-rustls = { version = "0.27", default-features = false }
 bytes = "1.11"
 
 # WebPKI root certificate bundle — hermetic TLS for rskim-proxy upstream client.
-# webpki-roots 1.0.7 — soaked, already in the lockfile via hyper-rustls transitive dep.
+# webpki-roots 1.0.x — soaked, already in the lockfile via hyper-rustls transitive dep.
 # OS trust-store option tracked in #346.
 webpki-roots = "1.0"
 
