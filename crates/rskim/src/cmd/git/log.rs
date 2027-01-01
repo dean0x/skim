@@ -50,11 +50,7 @@ pub(super) fn run_log(
 ) -> anyhow::Result<ExitCode> {
     if !super::caller_requested_json(args) && !only_selects_commits(args) {
         // Stream: a patch can be larger than the capture limit.
-        let forwarded = super::strip_git_view_flags(args).map(|(kept, _)| kept);
-        let mut raw_args: Vec<String> = global_flags.to_vec();
-        raw_args.push("log".to_string());
-        raw_args.extend_from_slice(forwarded.as_deref().unwrap_or(args));
-        return crate::cmd::run_raw_passthrough("git", &raw_args, &[]);
+        return stream_typed_log(global_flags, args);
     }
 
     // Strip --oneline — handler injects the equivalent --format flag.
@@ -69,7 +65,7 @@ pub(super) fn run_log(
         && stripped_args.len() == args.len()
         && config_changes_default_text(global_flags)
     {
-        return super::run_passthrough(global_flags, "log", args, show_stats, rec);
+        return stream_typed_log(global_flags, args);
     }
 
     let mut full_args: Vec<String> = global_flags.to_vec();
@@ -127,7 +123,7 @@ pub(super) fn run_log(
     let duration = output.duration;
     let marker = (output_format == OutputFormat::Text && hidden.commits > 0).then(|| {
         crate::output::hidden_log_parts_marker(
-            !super::user_has_flag(args, &["--abbrev-commit"]),
+            !has_option(args, "--abbrev-commit"),
             hidden.bodies,
             hidden.notes,
             hidden.merges,
@@ -135,12 +131,14 @@ pub(super) fn run_log(
         )
     });
     let typed = hidden.typed_text(&raw);
-    if let (Some(marker), Some(typed)) = (&marker, &typed)
+    if let Some(marker) = &marker
         && !stdout_truncated
-        && decide_with_notice(typed, &raw, Some(marker)) == FidelityDecision::Passthrough
+        && typed.as_deref().is_none_or(|typed| {
+            decide_with_notice(typed, &raw, Some(marker)) == FidelityDecision::Passthrough
+        })
     {
         // The hidden fields are a budget, not a byte-exact copy of git's text.
-        return super::run_passthrough(global_flags, "log", args, show_stats, rec);
+        return stream_typed_log(global_flags, args);
     }
 
     // Git's warnings and the notice come before the view.
@@ -360,6 +358,22 @@ const COMMIT_SELECTION_FLAGS: &[&str] = &[
     "-s",
 ];
 
+/// Serve git's own log without a stdout capture limit.
+fn stream_typed_log(global_flags: &[String], args: &[String]) -> anyhow::Result<ExitCode> {
+    let forwarded = super::strip_git_view_flags(args).map(|(kept, _)| kept);
+    let mut raw_args = global_flags.to_vec();
+    raw_args.push("log".to_string());
+    raw_args.extend_from_slice(forwarded.as_deref().unwrap_or(args));
+    crate::cmd::run_raw_passthrough("git", &raw_args, &[])
+}
+
+/// Whether the exact option occurs before the path separator.
+fn has_option(args: &[String], flag: &str) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == flag)
+}
+
 /// Whether each option before `--` only chooses, orders or shortens commits.
 fn only_selects_commits(args: &[String]) -> bool {
     args.iter()
@@ -418,11 +432,6 @@ fn is_oneline_flag(arg: &str) -> bool {
 /// invocation can be arbitrarily expensive.  The text view carries git's default
 /// text in hidden parts instead: see [`super::log_text`].
 fn injected_log_format(args: &[String], output_format: OutputFormat, decorate: bool) -> String {
-    let has = |flag: &str| {
-        args.iter()
-            .take_while(|arg| *arg != "--")
-            .any(|arg| arg == flag)
-    };
     let oneline = args.iter().any(|a| is_oneline_flag(a.as_str()));
     let mut view = if oneline {
         LOG_FORMAT_ONELINE.to_string()
@@ -433,7 +442,11 @@ fn injected_log_format(args: &[String], output_format: OutputFormat, decorate: b
         view = view.replace("%h", "%h%d");
     }
     if !oneline && output_format == OutputFormat::Text {
-        with_hidden_parts(&view, has("--abbrev-commit"), !has("--no-notes"))
+        with_hidden_parts(
+            &view,
+            has_option(args, "--abbrev-commit"),
+            !has_option(args, "--no-notes"),
+        )
     } else {
         view
     }

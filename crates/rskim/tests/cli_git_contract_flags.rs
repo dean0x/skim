@@ -205,6 +205,12 @@ fn raw_git(repo: &std::path::Path, args: &[&str]) -> std::process::Output {
 
 /// What `skim git …` actually serves for the same argv.
 fn served(repo: &std::path::Path, args: &[&str]) -> std::process::Output {
+    skim_git(repo, args)
+        .output()
+        .unwrap_or_else(|e| panic!("subject `skim git {}` failed to spawn: {e}", args.join(" ")))
+}
+
+fn skim_git(repo: &std::path::Path, args: &[&str]) -> assert_cmd::Command {
     let mut cmd = common::skim();
     // PF-026: the escape hatch would make every assertion below vacuous.
     cmd.env_remove("SKIM_PASSTHROUGH");
@@ -218,10 +224,8 @@ fn served(repo: &std::path::Path, args: &[&str]) -> std::process::Output {
     }
     let mut argv: Vec<&str> = vec!["git"];
     argv.extend_from_slice(args);
-    cmd.current_dir(repo)
-        .args(argv)
-        .output()
-        .unwrap_or_else(|e| panic!("subject `skim git {}` failed to spawn: {e}", args.join(" ")))
+    cmd.current_dir(repo).args(argv);
+    cmd
 }
 
 /// Escape a byte string for a failure message without losing non-UTF-8 bytes.
@@ -635,6 +639,106 @@ fn log_options_that_ask_for_content_are_byte_identical_to_git() {
         let raw = assert_byte_identical(&repo, &args);
         assert_gate_is_observable(&raw, &args.join(" "));
     }
+}
+
+#[test]
+fn log_config_format_preserves_non_utf8_bytes() {
+    let (_dir, repo) = contract_repo();
+    let raw = assert_byte_identical(&repo, &["-c", "format.pretty=format:%xff", "log", "-1"]);
+    assert_eq!(raw, [0xff]);
+}
+
+#[test]
+fn log_notice_budget_fallback_preserves_non_utf8_bytes() {
+    let (_dir, repo) = contract_repo();
+    std::fs::write(repo.join("message"), [0xff, b'\n']).unwrap();
+    git_in(
+        &repo,
+        &[
+            "-c",
+            "i18n.commitEncoding=ISO-8859-1",
+            "commit",
+            "--allow-empty",
+            "-F",
+            "message",
+        ],
+    );
+    let raw = assert_byte_identical(
+        &repo,
+        &["-c", "i18n.logOutputEncoding=ISO-8859-1", "log", "-1"],
+    );
+    assert!(raw.starts_with(b"commit ") && raw.contains(&0xff));
+}
+
+#[test]
+fn log_config_probe_ignores_git_config_file_override() {
+    let (_dir, repo) = contract_repo();
+    let args = ["-c", "format.pretty=format:%h", "log", "-3"];
+    let raw = raw_git(&repo, &args);
+    let skim = skim_git(&repo, &args)
+        .env("GIT_CONFIG", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(raw.status.success() && skim.status.success());
+    assert!(!raw.stdout.is_empty());
+    assert_eq!(skim.stdout, raw.stdout);
+    assert_eq!(skim.stderr, raw.stderr);
+}
+
+#[test]
+fn log_path_named_abbrev_commit_does_not_hide_the_hash_notice() {
+    let (_dir, repo) = contract_repo();
+    std::fs::write(repo.join("--abbrev-commit"), "text\n").unwrap();
+    git_in(&repo, &["add", "--", "--abbrev-commit"]);
+    git_in(
+        &repo,
+        &[
+            "commit",
+            "-m",
+            "add the path",
+            "-m",
+            &"body text ".repeat(30),
+        ],
+    );
+    let skim = served(&repo, &["log", "--", "--abbrev-commit"]);
+    assert!(skim.status.success());
+    assert!(show(&skim.stdout).contains("add the path"));
+    assert!(show(&skim.stderr).contains("full hashes"));
+}
+
+#[test]
+fn log_count_limit_on_first_commit_serves_raw_but_later_keeps_short_view() {
+    let (_dir, repo) = contract_repo();
+    std::fs::write(
+        repo.join("message"),
+        format!("large commit\n\n{}", "body text\n".repeat(110_000)),
+    )
+    .unwrap();
+    git_in(&repo, &["commit", "--allow-empty", "-F", "message"]);
+    let raw = raw_git(&repo, &["log", "-1"]);
+    let skim = served(&repo, &["log", "-1"]);
+    assert!(raw.status.success() && skim.status.success());
+    assert!(raw.stdout.len() > 1024 * 1024);
+    assert!(skim.stdout == raw.stdout, "the first commit must be raw");
+    assert_eq!(skim.stderr, raw.stderr);
+
+    git_in(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "small commit",
+            "-m",
+            &"body text ".repeat(30),
+        ],
+    );
+    let skim = served(&repo, &["log"]);
+    assert!(skim.status.success());
+    let text = show(&skim.stdout);
+    assert!(text.contains("small commit") && text.contains("large commit"));
+    assert!(!text.contains("body text"));
+    assert!(show(&skim.stderr).contains("full hashes"));
 }
 
 /// Each option that keeps the short view gives only commit lines in real git,
