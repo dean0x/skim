@@ -3009,15 +3009,15 @@ fn test_heatmap_modules_follow_package_manifests() {
     let dir = tempfile::tempdir().expect("tempdir");
     create_package_repo(dir.path());
 
-    // The manifest commit touches all three packages; the root manifest has
-    // no module, and `src` keeps the top-folder rule.
+    // The manifest commit changes only package files, so it counts for none of
+    // the three packages. `src` keeps the top-folder rule.
     let json = heatmap_json_with(dir.path(), &["--detail", "modules"]);
     assert_eq!(
         module_commits(&json),
         vec![
-            ("crates/a".to_string(), 6),
-            ("crates/b".to_string(), 6),
-            ("packages/x".to_string(), 6),
+            ("crates/a".to_string(), 5),
+            ("crates/b".to_string(), 5),
+            ("packages/x".to_string(), 5),
             ("src".to_string(), 5),
         ]
     );
@@ -3028,7 +3028,7 @@ fn test_heatmap_file_scope_keeps_the_package_module() {
     let dir = tempfile::tempdir().expect("tempdir");
     create_package_repo(dir.path());
     // `--detail` refuses file arguments, so the scope comes from `--diff`:
-    // one changed file on a branch, the seventh commit of `crates/a`.
+    // one changed file on a branch, the sixth code commit of `crates/a`.
     StdCommand::new("git")
         .args(["checkout", "-b", "feature-scope"])
         .current_dir(dir.path())
@@ -3047,7 +3047,7 @@ fn test_heatmap_file_scope_keeps_the_package_module() {
         json["file_targets"],
         serde_json::json!(["crates/a/src/lib.rs"])
     );
-    assert_eq!(module_commits(&json), vec![("crates/a".to_string(), 7)]);
+    assert_eq!(module_commits(&json), vec![("crates/a".to_string(), 6)]);
 }
 
 // ============================================================================
@@ -3431,9 +3431,9 @@ fn test_heatmap_detail_modules_text_lists_package_modules() {
     assert_eq!(
         rows,
         vec![
-            ("crates/a".to_string(), 6),
-            ("crates/b".to_string(), 6),
-            ("packages/x".to_string(), 6),
+            ("crates/a".to_string(), 5),
+            ("crates/b".to_string(), 5),
+            ("packages/x".to_string(), 5),
             ("src".to_string(), 5),
         ]
     );
@@ -3594,6 +3594,129 @@ fn test_heatmap_insights_show_twenty_findings_and_one_more_line() {
         .map(|f| f["path"].as_str().unwrap())
         .collect();
     assert_eq!(top_files, expected);
+}
+
+/// The `file` of each encapsulation finding of `--insights`, sorted.
+fn encapsulation_findings(dir: &Path) -> Vec<String> {
+    let json = heatmap_json_with(dir, &["--insights", "--top", "500"]);
+    let mut files: Vec<String> = json["insights"]
+        .as_array()
+        .expect("insights array")
+        .iter()
+        .filter(|i| i["category"] == "encapsulation")
+        .map(|i| i["file"].as_str().unwrap().to_string())
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn test_heatmap_insights_do_not_blame_a_folder_for_its_tests_and_docs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git_init(dir.path());
+    // `app` changes with its tests and docs only. `api` and `store` change together.
+    for i in 0..6u64 {
+        let text = format!("// {i}\n");
+        let at = recent_ts() + i * 1000;
+        git_commit_files(
+            dir.path(),
+            &[
+                ("app/page.ts", &text),
+                ("checks/page.test.ts", &text),
+                ("docs/page.html", &text),
+            ],
+            &format!("feat: page {i}"),
+            at,
+        );
+        git_commit_files(
+            dir.path(),
+            &[
+                ("api/user.go", &text),
+                ("store/user.go", &text),
+                ("store/user_test.go", &text),
+            ],
+            &format!("feat: user {i}"),
+            at + 10,
+        );
+    }
+
+    assert_eq!(encapsulation_findings(dir.path()), ["api", "store"]);
+}
+
+#[test]
+fn test_heatmap_insights_do_not_blame_packages_for_release_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git_init(dir.path());
+    // Each release changes both versions. Only `b` and `c` change code together.
+    for i in 0..6u64 {
+        let text = format!("// {i}\n");
+        let version = format!("[package]\nversion = \"0.{i}.0\"\n");
+        let at = recent_ts() + i * 1000;
+        git_commit_files(
+            dir.path(),
+            &[
+                ("crates/a/Cargo.toml", &version),
+                ("crates/b/Cargo.toml", &version),
+                ("crates/c/Cargo.toml", &version),
+            ],
+            &format!("chore: release {i}"),
+            at,
+        );
+        git_commit_files(
+            dir.path(),
+            &[("crates/a/src/lib.rs", &text)],
+            &format!("feat: a {i}"),
+            at + 10,
+        );
+        for round in 0..3u64 {
+            let text = format!("// {i} {round}\n");
+            git_commit_files(
+                dir.path(),
+                &[
+                    ("crates/b/src/lib.rs", &text),
+                    ("crates/c/src/lib.rs", &text),
+                ],
+                &format!("feat: b and c {i} {round}"),
+                at + 20 + round,
+            );
+        }
+    }
+
+    assert_eq!(encapsulation_findings(dir.path()), ["crates/b", "crates/c"]);
+}
+
+#[test]
+fn test_heatmap_modules_omit_a_folder_with_no_file_at_head() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    git_init(root);
+    for i in 0..6u64 {
+        let text = format!("// {i}\n");
+        git_commit_files(
+            root,
+            &[
+                ("api/user.go", &text),
+                ("gone/user.go", &text),
+                ("left/old.go", &text),
+                ("left/LICENSE", "kept\n"),
+            ],
+            &format!("feat: user {i}"),
+            recent_ts() + i * 1000,
+        );
+    }
+    assert_eq!(encapsulation_findings(root), ["api", "gone", "left"]);
+
+    let end = recent_ts() + 6000;
+    git_ok(root, &["rm", "-q", "gone/user.go", "left/old.go"], end);
+    git_ok(root, &["commit", "-q", "-m", "refactor: remove"], end);
+
+    // `left` still holds one file, so its history still counts.
+    assert_eq!(encapsulation_findings(root), ["api", "left"]);
+    let detail = heatmap_json_with(root, &["--detail", "modules"]);
+    assert_eq!(sorted_paths(&detail, "modules"), ["api", "left"]);
+    // A card of a deleted file still counts the module of that file.
+    let card = heatmap_json_with(root, &["gone/user.go"]);
+    assert_eq!(card["counts"]["modules"]["total"], 1);
 }
 
 /// Commit `filename` as author `name` at `timestamp`.

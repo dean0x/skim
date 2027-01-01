@@ -8,7 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
 
-use super::noise::{BUS_FACTOR_TOP_SHARE_PCT, COUPLING_MAX_FILES, MIN_FILE_SUPPORT};
+use super::noise::{
+    BUS_FACTOR_TOP_SHARE_PCT, COUPLING_MAX_FILES, MIN_FILE_SUPPORT, is_non_code_path,
+    is_package_file, is_test_path,
+};
 use super::types::{
     AuthorMetrics, ChurnMetrics, CommitInfo, CouplingEdge, CouplingEntry, FixRiskMetrics,
     ModuleHealth,
@@ -481,9 +484,6 @@ pub(crate) fn compute_fix_after_touch(
 // Metric 6: Encapsulation
 // ============================================================================
 
-/// File names whose folder is a package root.
-const MANIFEST_NAMES: &[&str] = &["Cargo.toml", "package.json"];
-
 /// Package roots for module labels: the folders of tracked manifests.
 ///
 /// Only the manifest paths are used. No manifest content is read and no
@@ -497,7 +497,7 @@ pub(crate) struct ModuleRoots {
 }
 
 impl ModuleRoots {
-    /// Collect the folder of each `Cargo.toml` or `package.json` in `paths`.
+    /// Collect the folder of each package file ([`is_package_file`]) in `paths`.
     ///
     /// A manifest in the repository root gives no root: that layout keeps
     /// the top-folder rule.
@@ -505,8 +505,8 @@ impl ModuleRoots {
         let dirs = paths
             .into_iter()
             .filter_map(|p| {
-                let (dir, name) = without_quotes(p).0.rsplit_once('/')?;
-                (!dir.is_empty() && MANIFEST_NAMES.contains(&name)).then(|| dir.to_string())
+                let (dir, _) = without_quotes(p).0.rsplit_once('/')?;
+                (!dir.is_empty() && is_package_file(p)).then(|| dir.to_string())
             })
             .collect();
         Self { dirs }
@@ -551,6 +551,14 @@ pub(crate) fn module_of(path: &str, roots: &ModuleRoots) -> Option<String> {
 ///
 /// For each module (see [`module_of`]), counts commits that touch ONLY that
 /// module vs. commits that also touch other modules (cross-boundary).
+/// A test file ([`is_test_path`]) or a non-code file ([`is_non_code_path`])
+/// never makes a commit cross-boundary: source changes together with its
+/// tests and docs in each layout. The commit still counts in the total of the
+/// module that holds the file.
+///
+/// A package file ([`is_package_file`]) is no sign at all, because a release
+/// changes the version of each package. A commit that changes only the package
+/// file of a module does not count for that module.
 ///
 /// Filters modules with fewer than `min_commits` total commits.
 /// Returns results sorted by encapsulation_pct ascending (worst first).
@@ -573,8 +581,19 @@ pub(crate) fn compute_encapsulation(
             .map(|f| module_of(&f.path_str(), roots))
             .collect();
 
-        // Collect unique top-level directories for this commit
-        let dirs: HashSet<&str> = file_dirs.iter().filter_map(|d| d.as_deref()).collect();
+        // The modules of this commit, and those where it changes product code.
+        let mut dirs: HashSet<&str> = HashSet::new();
+        let mut code_dirs: HashSet<&str> = HashSet::new();
+        for (file, dir) in commit.changed_files.iter().zip(&file_dirs) {
+            let path = file.path_str();
+            let Some(dir) = dir.as_deref().filter(|_| !is_package_file(&path)) else {
+                continue;
+            };
+            dirs.insert(dir);
+            if !is_test_path(without_quotes(&path).0) && !is_non_code_path(&path) {
+                code_dirs.insert(dir);
+            }
+        }
 
         // Track files per module
         for (file, dir) in commit.changed_files.iter().zip(file_dirs.iter()) {
@@ -586,12 +605,12 @@ pub(crate) fn compute_encapsulation(
             }
         }
 
-        // Cross-boundary = commit touches >1 module
-        let is_cross = dirs.len() > 1;
+        // Cross-boundary = the commit changes the code of >1 module
+        let is_cross = code_dirs.len() > 1;
         for dir in &dirs {
             let entry = module_stats.entry(dir.to_string()).or_insert((0, 0));
             entry.0 += 1;
-            if is_cross {
+            if is_cross && code_dirs.contains(dir) {
                 entry.1 += 1;
             }
         }
@@ -1198,7 +1217,7 @@ mod tests {
     #[test]
     fn test_encapsulation_cross_boundary() {
         let commits = vec![
-            make_commit("h1", "Alice", 1, "m", &["src/a.rs", "tests/b.rs"]),
+            make_commit("h1", "Alice", 1, "m", &["src/a.rs", "lib/b.rs"]),
             make_commit("h2", "Alice", 2, "m", &["src/c.rs"]),
             make_commit("h3", "Alice", 3, "m", &["src/d.rs"]),
         ];
@@ -1251,6 +1270,119 @@ mod tests {
         assert_eq!(by_top.len(), 1, "modules: {by_top:?}");
         assert_eq!(by_top[0].path, "crates");
         assert_eq!(by_top[0].cross_boundary_commits, 0);
+    }
+
+    #[test]
+    fn test_encapsulation_does_not_count_a_test_or_doc_file_as_another_module() {
+        let roots = roots_from(&["packages/a/package.json"]);
+        for (source, other, module) in [
+            ("src/a.ts", "tests/a.ts", "src"),
+            ("src/a.ts", "test/unit/a.ts", "src"),
+            ("src/a.ts", "__tests__/a.ts", "src"),
+            ("server/a.go", "checks/a_test.go", "server"),
+            ("lib/a.rb", "spec/a_spec.rb", "lib"),
+            ("packages/a/index.js", "packages/tests/a.js", "packages/a"),
+            ("src/a.ts", "docs/a.html", "src"),
+            ("src/a.ts", ".devflow/state.json", "src"),
+            ("src/a.ts", ".github/workflows/ci.yml", "src"),
+            ("src/a.ts", "examples/README.md", "src"),
+            ("lib/a.rb", "\"spec/caf\\303\\251.rb\"", "lib"),
+        ] {
+            let commits = [make_commit("h1", "Alice", 1, "m", &[source, other])];
+            let result = compute_encapsulation(&commits, 1, &roots);
+            assert_eq!(result.len(), 2, "{other}: {result:?}");
+            let source_module = result.iter().find(|m| m.path == module).unwrap();
+            assert_eq!(source_module.total_commits, 1, "{other}");
+            for m in &result {
+                assert_eq!(m.cross_boundary_commits, 0, "{other}: {m:?}");
+                assert_eq!(m.encapsulation_pct, 100.0, "{other}: {m:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_encapsulation_keeps_two_code_modules_next_to_a_test_and_a_doc() {
+        let commits = [make_commit(
+            "h1",
+            "Alice",
+            1,
+            "m",
+            &["src/a.ts", "lib/b.ts", "tests/a.ts", "docs/a.md"],
+        )];
+        let result = compute_encapsulation(&commits, 1, &ModuleRoots::default());
+        let mut cross: Vec<(&str, usize)> = result
+            .iter()
+            .map(|m| (m.path.as_str(), m.cross_boundary_commits))
+            .collect();
+        cross.sort_unstable();
+        assert_eq!(cross, [("docs", 0), ("lib", 1), ("src", 1), ("tests", 0)]);
+    }
+
+    #[test]
+    fn test_encapsulation_does_not_count_a_commit_for_a_module_with_only_its_package_file() {
+        let quoted = r#""crates/na\303\257ve/Cargo.toml""#;
+        let roots = roots_from(&["crates/a/Cargo.toml", "crates/b/Cargo.toml", quoted]);
+        for package_file in ["crates/b/Cargo.toml", "crates/b/package.json", quoted] {
+            let commits = [
+                make_commit(
+                    "h1",
+                    "Alice",
+                    1,
+                    "m",
+                    &["crates/a/src/lib.rs", package_file],
+                ),
+                make_commit(
+                    "h2",
+                    "Alice",
+                    2,
+                    "release",
+                    &["crates/a/Cargo.toml", package_file],
+                ),
+            ];
+            let result = compute_encapsulation(&commits, 1, &roots);
+            let counts: Vec<(&str, usize, usize)> = result
+                .iter()
+                .map(|m| (m.path.as_str(), m.total_commits, m.cross_boundary_commits))
+                .collect();
+            assert_eq!(counts, [("crates/a", 1, 0)], "{package_file}");
+        }
+    }
+
+    #[test]
+    fn test_encapsulation_releases_do_not_lift_a_module_over_the_minimum() {
+        let roots = roots_from(&["crates/a/Cargo.toml", "crates/b/Cargo.toml"]);
+        let release = ["crates/a/Cargo.toml", "crates/b/Cargo.toml"];
+        let code = ["crates/a/src/lib.rs", "crates/b/src/lib.rs"];
+        let mut commits: Vec<CommitInfo> = (0..9)
+            .map(|i| make_commit(&format!("r{i}"), "Alice", i, "release", &release))
+            .collect();
+        commits.extend((0..4).map(|i| make_commit(&format!("c{i}"), "Alice", 20 + i, "m", &code)));
+        assert!(compute_encapsulation(&commits, 5, &roots).is_empty());
+
+        commits.push(make_commit("c4", "Alice", 30, "m", &code));
+        let result = compute_encapsulation(&commits, 5, &roots);
+        assert_eq!(result.len(), 2, "{result:?}");
+        for m in &result {
+            assert_eq!((m.total_commits, m.cross_boundary_commits), (5, 5), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn test_encapsulation_keeps_two_code_modules_next_to_their_package_files() {
+        let roots = roots_from(&["crates/a/Cargo.toml", "crates/b/Cargo.toml"]);
+        let files = [
+            "crates/a/Cargo.toml",
+            "crates/a/src/lib.rs",
+            "crates/b/Cargo.toml",
+            "crates/b/src/lib.rs",
+        ];
+        let commits = [make_commit("h1", "Alice", 1, "m", &files)];
+        let result = compute_encapsulation(&commits, 1, &roots);
+        assert_eq!(result.len(), 2, "{result:?}");
+        assert!(
+            result.iter().all(|m| m.cross_boundary_commits == 1),
+            "{result:?}"
+        );
     }
 
     // -----------------------------------------------------------------------
