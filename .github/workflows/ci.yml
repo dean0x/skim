@@ -7,6 +7,13 @@ on:
     branches: [ main, 'wave/**' ]
   workflow_dispatch:
 
+# A new push to a pull request cancels the older run of the same pull request.
+# Each other run (main, a branch, a manual start) has a group of its own, because
+# GitHub also cancels a run that waits in a shared group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 

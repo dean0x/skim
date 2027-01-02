@@ -745,6 +745,9 @@ struct Groups {
     word_head: Option<(usize, WordHeading)>,
     /// The group of the note above it.
     word_fallback: Option<usize>,
+    /// The files that the line below it counts, and the group of that line. The
+    /// uncut view has no such line if it lists each file with all the words.
+    word_unlisted: Option<(Option<usize>, UnlistedFull)>,
 }
 
 /// Unbudgeted text uses the same writer without the group index.
@@ -818,6 +821,17 @@ impl<'a> Text<'a> {
         }
         self.line(&line);
     }
+
+    fn word_unlisted(&mut self, unlisted: UnlistedFull) {
+        let note = unlisted.note(unlisted.page.len());
+        if let Some(groups) = &mut self.groups {
+            let group = note.is_some().then_some(groups.items.len());
+            groups.word_unlisted = Some((group, unlisted));
+        }
+        if let Some(note) = note {
+            self.line(&note);
+        }
+    }
 }
 
 /// Access to the usual view in print order, without the fixed total line.
@@ -879,16 +893,33 @@ impl UsualView<'_> {
             .iter()
             .filter(|g| g.word_file)
             .count();
+        let head = self.groups.word_head.as_ref();
+        let unlisted = self.groups.word_unlisted.as_ref();
         for (index, part) in self.parts().take(prefix).enumerate() {
-            if let Some((head, heading)) = &self.groups.word_head
-                && *head == index
+            if let Some((at, heading)) = head
+                && *at == index
             {
                 out.push_str(&heading.line(listed));
                 out.push('\n');
-            } else if let Some((_, heading)) = &self.groups.word_head
+                // The uncut view has no line to correct. With no file listed,
+                // the count of the line above is the count of this one.
+                if listed > 0
+                    && let Some((None, unlisted)) = unlisted
+                    && let Some(note) = unlisted.note(listed)
+                {
+                    out.push_str(&note);
+                    out.push('\n');
+                }
+            } else if let Some((_, heading)) = head
                 && self.groups.word_fallback == Some(index)
             {
                 out.push_str(&heading.fallback_note(listed));
+                out.push('\n');
+            } else if let Some((Some(at), unlisted)) = unlisted
+                && *at == index
+                && let Some(note) = unlisted.note(listed)
+            {
+                out.push_str(&note);
                 out.push('\n');
             } else {
                 out.push_str(part);
@@ -985,39 +1016,99 @@ fn holds_all_words(report: &Report<'_>, file: &Ranked) -> bool {
     report.scan.files[file.index].word_input().words_matched() == report.query.words.len()
 }
 
-/// The flag that lists the full files at the positions `first` to `last` of the
-/// list, for a page at `offset`. `--limit` accepts at most [`MAX_LIMIT`]; a
-/// larger value is a usage error, so past it only `--offset` helps.
-fn full_files_remedy(offset: usize, first: usize, last: usize) -> String {
+/// The flag that reaches the full files at the positions `first` to `last` of
+/// the list, for a page at `offset`, and whether its page holds all of them.
+/// `--limit` accepts at most [`MAX_LIMIT`]; a larger value is a usage error, so
+/// past it only `--offset` helps.
+fn full_files_flag(offset: usize, first: usize, last: usize) -> (String, bool) {
     let limit = last - offset + 1;
-    let one = first == last;
     if limit <= MAX_LIMIT {
-        let what = if one { "it" } else { "them" };
-        format!("--limit {limit} lists {what}")
+        (format!("--limit {limit}"), true)
     } else {
-        let what = if one { "it" } else { "the first of them" };
-        format!("--offset {first} starts at {what}")
+        (format!("--offset {first}"), false)
     }
 }
 
-/// How many files with all the words stand after a page of the counted word
-/// rule, and the line that says so. `end` is the position after the page.
-/// Files before the offset are not after the page.
-fn full_files_after(report: &Report<'_>, list: &[Ranked], end: usize) -> Option<(usize, String)> {
-    if !report.scan.counted_words {
-        return None;
+/// [`full_files_flag`] and what it does, for a note with no other cause.
+fn full_files_remedy(offset: usize, first: usize, last: usize) -> String {
+    let (flag, all) = full_files_flag(offset, first, last);
+    let does = if all { "lists" } else { "starts at" };
+    let what = match (first == last, all) {
+        (true, _) => "it",
+        (false, true) => "them",
+        (false, false) => "the first of them",
+    };
+    format!("{flag} {does} {what}")
+}
+
+/// The files with all the words that an answer of the counted word rule does not
+/// list. A page drops those after it, and a cut to a token limit drops more.
+/// Files before the offset are not missing.
+struct UnlistedFull {
+    words: usize,
+    offset: usize,
+    /// For each file of the page, in order: it holds all the words.
+    page: Vec<bool>,
+    /// The list positions after the page that hold them: count, first, last.
+    after: Option<(usize, usize, usize)>,
+}
+
+impl UnlistedFull {
+    /// `end` is the position after `page`. `None` without the counted word rule:
+    /// there the line at the end of the page counts the files after it.
+    fn of(report: &Report<'_>, list: &[Ranked], page: &[Ranked], end: usize) -> Option<Self> {
+        if !report.scan.counted_words {
+            return None;
+        }
+        let mut full = (end..list.len()).filter(|&at| holds_all_words(report, &list[at]));
+        let after = full.next().map(|first| {
+            full.fold((1, first, first), |(count, first, _), at| {
+                (count + 1, first, at)
+            })
+        });
+        Some(Self {
+            words: report.query.words.len(),
+            offset: report.layout.offset,
+            page: page
+                .iter()
+                .map(|file| holds_all_words(report, file))
+                .collect(),
+            after,
+        })
     }
-    let mut full = (end..list.len()).filter(|&at| holds_all_words(report, &list[at]));
-    let first = full.next()?;
-    let (count, last) = full.fold((1, first), |(count, _), at| (count + 1, at));
-    let verb = if count == 1 { "holds" } else { "hold" };
-    let note = format!(
-        "not listed: {} {verb} all {} words ({})",
-        plural(count as u64, "more file"),
-        report.query.words.len(),
-        full_files_remedy(report.layout.offset, first, last)
-    );
-    Some((count, note))
+
+    fn after_page(&self) -> usize {
+        self.after.map_or(0, |(count, ..)| count)
+    }
+
+    /// The line for an answer that lists the first `listed` files of the page.
+    fn note(&self, listed: usize) -> Option<String> {
+        let cut = self.page.iter().skip(listed).filter(|full| **full).count();
+        let cause = match (cut, self.after) {
+            (0, None) => return None,
+            (0, Some((_, first, last))) => full_files_remedy(self.offset, first, last),
+            (1, None) => "a larger --tokens N lists it".to_owned(),
+            (_, None) => "a larger --tokens N lists them".to_owned(),
+            (_, Some((after, first, last))) => {
+                let needs = |count| if count == 1 { "needs" } else { "need" };
+                let (flag, all) = full_files_flag(self.offset, first, last);
+                // `--offset` is a usage error next to `--tokens`.
+                let how = if all { "too" } else { "without --tokens" };
+                format!(
+                    "{cut} {} a larger --tokens N; {after} {} {flag} {how}",
+                    needs(cut),
+                    needs(after)
+                )
+            }
+        };
+        let count = cut + self.after_page();
+        let verb = if count == 1 { "holds" } else { "hold" };
+        Some(format!(
+            "not listed: {} {verb} all {} words ({cause})",
+            plural(count as u64, "more file"),
+            self.words
+        ))
+    }
 }
 
 /// Only the complete name at its declaration site counts as shown. The same
@@ -2017,9 +2108,10 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
         out.word_fallback(&heading);
     }
     out.word_head(heading, page.len());
-    let full_after = full_files_after(report, list, offset + page.len());
-    if let Some((_, note)) = &full_after {
-        out.line(note);
+    let unlisted = UnlistedFull::of(report, list, page, offset + page.len());
+    let full_after = unlisted.as_ref().map_or(0, UnlistedFull::after_page);
+    if let Some(unlisted) = unlisted {
+        out.word_unlisted(unlisted);
     }
 
     let mut shortfall = Shortfall::default();
@@ -2070,8 +2162,7 @@ fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
         }
         out.end_group(true, best.iter().map(|r| r.line..=r.line));
     }
-    let full = full_after.map_or(0, |(count, _)| count);
-    let rest = hidden.saturating_sub(full);
+    let rest = hidden.saturating_sub(full_after);
     if rest > 0 {
         let verb = if rest == 1 { "holds" } else { "hold" };
         // Under the counted word rule the full files after the page are
@@ -2530,7 +2621,8 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
         (view == View::Words).then_some((page, &called)),
     );
     if view == View::Words
-        && let Some((_, note)) = full_files_after(report, list, offset + page.len())
+        && let Some(unlisted) = UnlistedFull::of(report, list, page, offset + page.len())
+        && let Some(note) = unlisted.note(page.len())
     {
         notes.insert(0, note);
     }

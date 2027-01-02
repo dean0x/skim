@@ -13,7 +13,7 @@
 //!    the skim binary so sub-agent shells route through skim even when they bypass
 //!    `PreToolUse` hooks.  Here skim IS the tool: the OS runs the binary with
 //!    `argv[0]=<tool>`, `main()` calls `strip_skim_wrappers_from_path()` first,
-//!    then `detect_argv0_dispatch()` routes straight to `cmd::dispatch(tool, args)`.
+//!    then `wrapper_tool_from_argv0()` routes straight to `cmd::dispatch(tool, args)`.
 //!    `try_rewrite` is **never called** on this surface.
 //!
 //! ## What these tests verify

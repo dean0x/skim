@@ -16,7 +16,7 @@ Skim intercepts a shell command in three ways. They share the per-tool handlers,
 
 | | 1. Rewrite engine | 2. PATH wrappers | 3. After-run hook |
 |---|---|---|---|
-| Entry | `skim rewrite --hook` on `PreToolUse`, and the `skim rewrite` CLI | A link `<wrappers folder>/<tool>` to skim; `detect_argv0_dispatch()` in `main.rs` | The same script and argv as 1, with `hook_event_name` = `PostToolUse`; `run_post_hook` |
+| Entry | `skim rewrite --hook` on `PreToolUse`, and the `skim rewrite` CLI | A link `<wrappers folder>/<tool>` to skim; `wrapper_tool_from_argv0()` in `main.rs` | The same script and argv as 1, with `hook_event_name` = `PostToolUse`; `run_post_hook` |
 | Input | The command text, before the run | The tool's own argv, and the real fd 1 | The captured `tool_response`, after the run |
 | Core call | `try_rewrite()` | `dispatch_for_wrapper()`; never `try_rewrite()` | `served_view()`; no spawn, no file read |
 | Can | See the shape of a pipeline; leave a command as typed | See where fd 1 goes; run the real tool with inherited stdio | Replace `stdout` and add one `[skim]` line to `stderr` |
@@ -43,7 +43,7 @@ A typed `skim <tool>` (`dispatch_explicit`) is not an interception surface. A te
 - Flags after `BEFORE_RUN_ONLY_FLAGS` stop only the before-run rewrite. The wrappers and the after-run view ignore them. Put a flag that writes files there.
 - The wrapper gates and the `require_flag` check use `arg_matches_flag`. The engine's `skip_if_flag_prefix` check is separate and also accepts `=` after a short flag.
 - Both sides stop the flag search at `--`.
-- Do not move the fd 1 gate above `detect_argv0_dispatch()`. `skim git log > out.txt` must save skim's view, because the user typed `skim`.
+- Do not move the fd 1 gate above `wrapper_tool_from_argv0()`. `skim git log > out.txt` must save skim's view, because the user typed `skim`.
 
 ## Rules
 
@@ -161,7 +161,7 @@ Every category-3 entry has a measured defect behind it (producer `git log -n 40`
 
 **STRUCTURAL LIMIT, now documented on the constant's own rustdoc:** membership is keyed on the consumer's command head name alone (`segment_head`), so a flag-discriminated consumer is unrepresentable. `head -c 100` measures exact bytes and `cat -n` renders them, but neither can be listed without also denying bare `| head` and `| cat` — the two pipelines skim exists to compress. Those shapes stay compressed knowingly; closing them needs a per-flag key, not a new name in this list.
 
-**Surface reach — the denylist arms only the PATH-wrapper surface, and this is the most consequential fact about it.** `force_raw_requested` is consulted **only** inside the `detect_argv0_dispatch()` branch in `main.rs`, whose own comment states the `Subcommand` and `FileOperation` branches are intentionally NOT guarded. So `BYTE_EXACT_PIPE_CONSUMERS` — and every predicate in `command_needs_exact_bytes` — has no effect on the hook surface (which already refuses every pipeline via `is_bare_cat_pipeline`'s literal 2-segment destructuring) and no effect on the explicit surface (`skim git log -n 40 | wc -l` still returns `40` by design — typing `skim` yourself is the opt-in to the compressed view). The category-3 defects above are latent on a machine without `~/.skim/bin` and go live on `skim init --wrappers`; `wc` and `diff` are both in `wrapper_targets()`.
+**Surface reach — the denylist arms only the PATH-wrapper surface, and this is the most consequential fact about it.** `force_raw_requested` is consulted **only** inside the `wrapper_tool_from_argv0()` branch in `main.rs`, whose own comment states the `Subcommand` and `FileOperation` branches are intentionally NOT guarded. So `BYTE_EXACT_PIPE_CONSUMERS` — and every predicate in `command_needs_exact_bytes` — has no effect on the hook surface (which already refuses every pipeline via `is_bare_cat_pipeline`'s literal 2-segment destructuring) and no effect on the explicit surface (`skim git log -n 40 | wc -l` still returns `40` by design — typing `skim` yourself is the opt-in to the compressed view). The category-3 defects above are latent on a machine without `~/.skim/bin` and go live on `skim init --wrappers`; `wc` and `diff` are both in `wrapper_targets()`.
 
 ### The `| cat` Pipeline Exception
 

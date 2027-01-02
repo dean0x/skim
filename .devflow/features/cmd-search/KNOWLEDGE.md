@@ -555,9 +555,11 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   `words`, `word_counts`, `words_total` and `words_matched` hold counted words only; `case` is `insensitive`.
   `total_files` counts the mixed list, and `score` gives only its order.
 - Under the counted rule, text names the ignored words in the heading. A mixed page can hold weaker files and files with
-  all words after them. `word_heading` adds a note that says so. `full_files_after` counts all full files after the page,
-  and its flag reaches the last one (`--limit`, or `--offset` past `MAX_LIMIT`). The other files after the page are counted
-  apart as `hold some of the words`.
+  all words after them. `word_heading` adds a note that says so. `UnlistedFull` counts all full files that the answer
+  does not list: those after the page, and those of the page that a `--tokens` cut drops. Its note names each cause, and its
+  flag reaches the last file (`--limit`, or `--offset` past `MAX_LIMIT`). `write_cut_prefix` writes the note again for the
+  listed files. It adds the note if the uncut view has none, but not if no file is listed. The other files after the page
+  are counted apart as `hold some of the words`.
 - In a word search, the note about files with no labels gives the number of listed files with no definition or section name.
 - `definitions.sites` holds counted definition lines of all matched files: the listed files in rank order, then the
   others by path. The two definition caps bound it. `count == sites.len() + sites_not_listed` holds in each view.

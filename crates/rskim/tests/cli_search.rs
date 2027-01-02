@@ -4371,6 +4371,124 @@ fn a_mixed_page_counts_the_full_files_after_it_as_the_larger_limit_lists_them() 
     );
 }
 
+/// 16 files hold all three words inside other words. The new order brings files
+/// with two of the words between them.
+fn sixteen_full_files() -> SearchRepo {
+    let repo = SearchRepo::new();
+    for i in 0..16 {
+        repo.write(&format!("src/full{i:02}.rs"), "// xfetch xdata xlock\n");
+    }
+    for i in 0..8 {
+        repo.write(&format!("src/part{i}.rs"), "// fetch data\n");
+    }
+    repo.track_all();
+    repo
+}
+
+/// The files with all three words that a text answer lists, and the number that
+/// its `not listed:` line gives for the others.
+fn full_files_accounted(stdout: &str) -> (usize, usize) {
+    let listed = stdout
+        .lines()
+        .filter(|line| line.contains("  fetch=1 data=1 lock=1"))
+        .count();
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("not listed: ") && line.contains(" all 3 words"))
+        .collect();
+    assert!(lines.len() <= 1, "{stdout}");
+    let not_listed = lines.first().map_or(0, |line| {
+        let count = line["not listed: ".len()..].split(' ').next().unwrap();
+        count.parse().unwrap()
+    });
+    (listed, not_listed)
+}
+
+#[test]
+fn a_token_cut_counts_every_full_file_that_it_does_not_list() {
+    let repo = sixteen_full_files();
+    let mut seen = Vec::new();
+    for tokens in (100..400).step_by(10) {
+        let run = repo.search(&["fetch data lock", "--tokens", &tokens.to_string()]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        if full_files_accounted(&run.stdout).0 == 2 {
+            seen.push(run.stdout);
+        }
+    }
+    assert!(!seen.is_empty(), "no token limit lists two full files");
+    for stdout in seen {
+        assert!(stdout.contains("files: 16 hold all 3 words; "), "{stdout}");
+        assert!(
+            stdout.contains("\nnot listed: 14 more files hold all 3 words ("),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
+fn listed_and_not_listed_full_files_are_all_the_full_files_under_each_limit() {
+    let repo = sixteen_full_files();
+    let (mut token_cuts, mut page_cuts, mut both_cuts) = (0, 0, 0);
+    for limit in [None, Some("3"), Some("40")] {
+        for tokens in [None, Some(150), Some(200), Some(300), Some(450), Some(5000)] {
+            let tokens = tokens.map(|n: usize| n.to_string());
+            let mut args = vec!["fetch data lock"];
+            args.extend(limit.iter().flat_map(|n| ["--limit", n]));
+            args.extend(tokens.iter().flat_map(|n| ["--tokens", n.as_str()]));
+            let run = repo.search(&args);
+            assert_eq!(run.code, 0, "{}", run.stderr);
+            let (listed, not_listed) = full_files_accounted(&run.stdout);
+            assert!(listed > 0, "{args:?}\n{}", run.stdout);
+            assert_eq!(listed + not_listed, 16, "{args:?}\n{}", run.stdout);
+            // The marker also names `--tokens`, so read only the line of the count.
+            let lines = run.lines();
+            let note = lines
+                .iter()
+                .find(|l| l.starts_with("not listed: ") && l.contains(" all 3 words"));
+            let by_tokens = note.is_some_and(|l| l.contains("a larger --tokens N"));
+            let by_page = note.is_some_and(|l| l.contains("--limit "));
+            match (by_tokens, by_page) {
+                (true, true) => both_cuts += 1,
+                (true, false) => token_cuts += 1,
+                (false, true) => page_cuts += 1,
+                (false, false) => assert_eq!(listed, 16, "{args:?}\n{}", run.stdout),
+            }
+        }
+    }
+    assert!(
+        token_cuts > 0 && page_cuts > 0 && both_cuts > 0,
+        "{token_cuts} {page_cuts} {both_cuts}"
+    );
+
+    // The other forms take no token limit. JSON pages; `-l` lists every full file.
+    for limit in ["3", "10", "40"] {
+        let json = json_of(&repo.search(&["fetch data lock", "--json", "--limit", limit]));
+        let listed = json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|file| file["words_matched"] == 3)
+            .count();
+        let not_listed = json["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|note| note.as_str()?.strip_prefix("not listed: "))
+            .find(|note| note.contains(" all 3 words"))
+            .map_or(0, |note| note.split(' ').next().unwrap().parse().unwrap());
+        assert_eq!(listed + not_listed, 16_usize, "--limit {limit}: {json}");
+    }
+    let paths = repo.search(&["fetch data lock", "-l"]);
+    assert_eq!(paths.lines().len(), 16, "{}", paths.stdout);
+    assert!(
+        paths
+            .stderr
+            .contains("total: 16 files hold all 3 words; not listed: 8 files hold only some "),
+        "{}",
+        paths.stderr
+    );
+}
+
 #[test]
 fn a_case_or_whole_word_flag_gives_a_word_list_no_new_order() {
     let repo = SearchRepo::new();

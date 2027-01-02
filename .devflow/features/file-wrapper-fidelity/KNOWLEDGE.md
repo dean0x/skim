@@ -177,6 +177,8 @@ Two public entry points gate access to the shared `dispatch_inner(Surface, …)`
 
 `Surface` is a `pub(crate)` enum (`Surface::Explicit`, `Surface::Wrapper`) that makes the dispatch path a compile-time discriminant rather than a runtime flag.
 
+**An argument that is not valid UTF-8** (#720) never gets to these two. `main()` reads the arguments one time, with `args_os`, and gives such a command line to `dispatch_non_utf8`. A tool gets the same bytes with inherited stdio and no view, so no credential mask of a handler (`git`, `curl`) applies, as with `SKIM_PASSTHROUGH=1`. It is a usage error (exit 2) for a command of skim, a file read, `env` and `printenv`, and `skim <tool>` with a flag of skim before or after the tool name (not after `--`). The message shows the value only for a command of skim or a file read, because an argument of a tool can hold a credential. With `rewrite --hook`, skim exits 0 and writes only to `hook.log`. Do not call `std::env::args()`: it panics on such an argument.
+
 **Wrapper gates D3/D4/D5** (all inside `dispatch_inner`, gated on `if surface == Surface::Wrapper`):
 - **D3** checks `--help`, `-h`, `--version` and `-V` before `--` for raw tool help or version output. For `env` and `printenv`, only a help flag as the first argument can take this route.
 - **`env` with a program**: `env_route` (`cmd/file/env.rs`) sends `env PROGRAM ARGS` to the real `env` on both surfaces, with inherited stdio, and skim reads or strips no flag from the program name on (`program_start`). The rewrite engine leaves this form alone, except when the shell can change a word up to the program (`env "printenv"`, `env -C "a b c" printenv`): that form still goes to skim, which masks an env view and runs any other program.
