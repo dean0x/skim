@@ -194,6 +194,43 @@ fn a_cut_word_view_keeps_each_file_block_whole() {
 }
 
 #[test]
+fn the_longer_note_of_a_cut_page_stays_in_the_limit_and_loses_no_answer() {
+    const FULL: usize = 12;
+    let q = query(true);
+    let mut scan = scan(&[]);
+    scan.counted_words = true;
+    scan.files = (0..FULL)
+        .map(|index| {
+            let mut file = self::scan(&["// north lamp"]).files.remove(0);
+            file.path = format!("{index:02}.rs").into();
+            file
+        })
+        .collect();
+    for page in [8, FULL] {
+        let mut report = report(&q, &scan, false);
+        report.layout.limit = Some(page);
+        let whole = Fake::default().run(&report, usize::MAX, true).stdout;
+        let smallest = Fake::default().run(&report, 1, true).stdout.len();
+        let mut most = 0;
+        for limit in smallest..=whole.len() {
+            let cut = Fake::default().run(&report, limit, true).stdout;
+            assert!(cut.len() <= limit, "limit {limit}:\n{cut}");
+            let listed = cut.lines().filter(|l| l.contains(".rs  north=")).count();
+            assert!(
+                listed + 1 >= most,
+                "limit {limit}: {listed} files after {most}:\n{cut}"
+            );
+            most = most.max(listed);
+            if listed > 0 && listed < FULL {
+                let note = format!("\nnot listed: {} more file", FULL - listed);
+                assert!(cut.contains(&note), "limit {limit}:\n{cut}");
+            }
+        }
+        assert_eq!(most, page);
+    }
+}
+
+#[test]
 fn markdown_section_notes_follow_the_kept_word_file_blocks() {
     let q = query(true);
     let mut scan = scan(&["north lamp"]);

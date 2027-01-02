@@ -3235,6 +3235,76 @@ fn full_files_after_a_page_get_their_count_and_the_limit_that_lists_them() {
     assert!(!output.contains("not listed:"), "{output}");
 }
 
+/// The usual view of a page of `MIXED`, cut after `files` file blocks.
+fn mixed_cut(limit: usize, files: usize) -> String {
+    let (query, scan) = word_scan(&MIXED, &["alpha the beta"]);
+    let report = Report {
+        query: &query,
+        scan: &scan,
+        layout: limited(limit, 0),
+        duration_ms: 0,
+    };
+    let view = usual_view(&report, &[]);
+    let prefix = (0..view.len())
+        .filter(|&at| view.groups.items[at].word_file)
+        .nth(files - 1)
+        .unwrap()
+        + 1;
+    let mut out = String::new();
+    view.write_prefix(&mut out, prefix);
+    out
+}
+
+#[test]
+fn a_cut_page_counts_the_full_files_it_drops_and_names_each_limit() {
+    // The page is `p.rs` (weaker), then the full files.
+    for (limit, files, note) in [
+        (
+            4,
+            3,
+            Some("1 more file holds all 2 words (a larger --tokens N lists it)"),
+        ),
+        (
+            4,
+            1,
+            Some("3 more files hold all 2 words (a larger --tokens N lists them)"),
+        ),
+        (
+            3,
+            2,
+            Some(
+                "2 more files hold all 2 words (1 needs a larger --tokens N; 1 needs --limit 4 too)",
+            ),
+        ),
+        (
+            2,
+            1,
+            Some(
+                "3 more files hold all 2 words (1 needs a larger --tokens N; 2 need --limit 4 too)",
+            ),
+        ),
+        (
+            2,
+            2,
+            Some("2 more files hold all 2 words (--limit 4 lists them)"),
+        ),
+        (4, 4, None),
+    ] {
+        let cut = mixed_cut(limit, files);
+        let notes: Vec<&str> = cut
+            .lines()
+            .filter_map(|line| line.strip_prefix("not listed: "))
+            .collect();
+        assert_eq!(notes, note.into_iter().collect::<Vec<_>>(), "{cut}");
+        if let Some(note) = note {
+            assert!(
+                cut.contains(&format!("; {files} listed\nnot listed: {note}\np.rs  ")),
+                "the note follows the files line: {cut}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_page_counts_the_full_and_the_weaker_files_after_it_apart() {
     let files = [
