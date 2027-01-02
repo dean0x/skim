@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.22.1] - 2027-01-02
+
+The short output of a test run, build, linter or package command that passed now tells you how to get the full text.
+
+**If you ran `skim init` with 3.22.0, you do not need to run it again.** Apart from the version, the text of the hook and of the guide is the same, and the old hook works with this version.
+Run it again in these cases, with the same `--agent`, `--project` and `--no-guidance` options as the first time:
+
+- You come from a version before 3.22.0.
+- `skim doctor` must pass: it reports the old global hook with exit code 1 until you do this.
+- You have a global npm install on macOS or Linux, and `skim` must start without Node: an npm update brings the Node script back.
+- You have a Homebrew install and use the PATH wrappers: run `skim init --wrappers`, because the links name the folder of the old version.
+
+**Read this before you upgrade:**
+
+- **A short output of a run that passed now has one more line on stderr,** if it hides something. A script that expects an empty stderr must allow for it.
+- **Some very short runs now show the text of the tool,** because the short output and the line together are not smaller than that text.
+
 ### Changed
 
 - The short output of a run that passed now tells you how to get the full text.
