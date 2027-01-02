@@ -3306,6 +3306,23 @@ fn a_cut_page_counts_the_full_files_it_drops_and_names_each_limit() {
 }
 
 #[test]
+fn a_cut_page_offers_no_flag_that_the_token_limit_refuses() {
+    let unlisted = UnlistedFull {
+        words: 2,
+        offset: 0,
+        page: vec![true; 10],
+        after: Some((MAX_LIMIT, 10, MAX_LIMIT + 9)),
+    };
+    let note = unlisted.note(8).unwrap();
+    assert!(
+        note.ends_with(&format!(
+            "(2 need a larger --tokens N; {MAX_LIMIT} need --offset 10 without --tokens)"
+        )),
+        "{note}"
+    );
+}
+
+#[test]
 fn a_page_counts_the_full_and_the_weaker_files_after_it_apart() {
     let files = [
         ("f1.rs", "// Alpha Beta\n"),

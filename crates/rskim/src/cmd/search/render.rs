@@ -1069,9 +1069,11 @@ impl UnlistedFull {
             (_, None) => "a larger --tokens N lists them".to_owned(),
             (_, Some((after, first, last))) => {
                 let needs = |count| if count == 1 { "needs" } else { "need" };
-                let (flag, _) = full_files_flag(self.offset, first, last);
+                let (flag, all) = full_files_flag(self.offset, first, last);
+                // `--offset` is a usage error next to `--tokens`.
+                let how = if all { "too" } else { "without --tokens" };
                 format!(
-                    "{cut} {} a larger --tokens N; {after} {} {flag} too",
+                    "{cut} {} a larger --tokens N; {after} {} {flag} {how}",
                     needs(cut),
                     needs(after)
                 )

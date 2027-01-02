@@ -217,7 +217,7 @@ fn the_longer_note_of_a_cut_page_stays_in_the_limit_and_loses_no_answer() {
             assert!(cut.len() <= limit, "limit {limit}:\n{cut}");
             let listed = cut.lines().filter(|l| l.contains(".rs  north=")).count();
             assert!(
-                listed + 1 >= most,
+                listed >= most,
                 "limit {limit}: {listed} files after {most}:\n{cut}"
             );
             most = most.max(listed);

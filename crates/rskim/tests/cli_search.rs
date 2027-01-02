@@ -4396,12 +4396,13 @@ fn listed_and_not_listed_full_files_are_all_the_full_files_under_each_limit() {
             let (listed, not_listed) = full_files_accounted(&run.stdout);
             assert!(listed > 0, "{args:?}\n{}", run.stdout);
             assert_eq!(listed + not_listed, 16, "{args:?}\n{}", run.stdout);
-            let by_tokens = run.stdout.contains("a larger --tokens N");
-            let by_page = run.stdout.contains("--limit ")
-                && run
-                    .lines()
-                    .iter()
-                    .any(|l| l.contains(" all 3 words (") && l.contains("--limit "));
+            // The marker also names `--tokens`, so read only the line of the count.
+            let lines = run.lines();
+            let note = lines
+                .iter()
+                .find(|l| l.starts_with("not listed: ") && l.contains(" all 3 words"));
+            let by_tokens = note.is_some_and(|l| l.contains("a larger --tokens N"));
+            let by_page = note.is_some_and(|l| l.contains("--limit "));
             match (by_tokens, by_page) {
                 (true, true) => both_cuts += 1,
                 (true, false) => token_cuts += 1,
