@@ -126,6 +126,10 @@ impl RunView for ScriptView {
     fn stands_for_stderr(&self) -> bool {
         self.knows_stderr
     }
+
+    fn discloses_omissions(&self) -> bool {
+        false
+    }
 }
 
 /// The parsed output of a script, and whether the script failed.

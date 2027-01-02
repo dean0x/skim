@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The short output of a run that passed now tells you how to get the full text.
+  This covers test runs, builds, linters and package tools, for example `pytest`, `go test`, `cargo build`, `make` and `npm ls`.
+  The line is on stderr, before the output: `[skim] compressed output (exit 0). SKIM_PASSTHROUGH=1 for full output.`
+  There is no line if nothing is hidden. If the short output and this line are not smaller than the text of the tool, you get the text of the tool.
+
+### Fixed
+
+- `SKIM_PASSTHROUGH=1 skim npm install` with piped text now gives the text back. Before, it started an install.
+  This is also true for the other package commands that skim shortens (`npm`, `pnpm`, `yarn`, `pip`), and for `ruff` and `dprint`.
+
 ## [3.22.0] - 2027-01-02
 
 The guide that `skim init` writes for Claude Code is now about half as long, so each session starts with less text.

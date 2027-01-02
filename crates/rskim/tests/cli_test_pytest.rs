@@ -123,7 +123,8 @@ fn test_piped_all_pass() {
         .assert()
         .success()
         .stdout(predicate::str::contains("pass: 5"))
-        .stdout(predicate::str::contains("fail: 0"));
+        .stdout(predicate::str::contains("fail: 0"))
+        .stderr(common::PASSED_VIEW_NOTICE);
 }
 
 #[test]

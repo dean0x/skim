@@ -149,7 +149,7 @@ fn ready_pipe_data_keeps_the_filter_role() {
             .unwrap()
             .contains("4 total")
     );
-    assert!(out.stderr.is_empty(), "{out:?}");
+    assert_eq!(out.stderr, common::PASSED_VIEW_NOTICE.as_bytes());
     let (reader, mut writer) = io::pipe().unwrap();
     writer.write_all(fixture).unwrap();
     drop(writer);

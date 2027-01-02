@@ -237,7 +237,8 @@ fn test_pnpm_install_tier1() {
         .stdout(predicate::str::contains(
             "pnpm install added: 127 removed: 3",
         ))
-        .stdout(predicate::str::contains("+ express 4.18.2"));
+        .stdout(predicate::str::contains("+ express 4.18.2"))
+        .stderr(common::PASSED_VIEW_NOTICE);
 }
 
 // ============================================================================

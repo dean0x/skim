@@ -66,7 +66,7 @@ pub(crate) enum SavingsDecision {
 ///
 /// TODO(#519 follow-on): the success line that this module writes for an empty
 /// stdout comes after the decision, so no size comparison holds it. It is only for
-/// exit code 0, and the hint is only for a failed run, so no run has both.
+/// an empty stdout, and that has no view, so no run has the hint too.
 pub(crate) fn savings_decision(raw: &str, compressed: &str) -> SavingsDecision {
     use crate::output::fidelity::{FidelityDecision, decide};
     match decide(raw, compressed) {
@@ -1231,7 +1231,8 @@ fn should_emit_compressed_hint(program: &str, code: i32, tier_name: &str) -> boo
 /// What a view leaves out of the facts that the plain text gives for each finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Omission {
-    /// The parser gives no answer. The view of a failed run gets the hint about more output.
+    /// The parser gives no answer. The view of a failed run gets the hint about more output,
+    /// and the view of a passed run too if it does not say itself what it leaves out.
     Unproven,
     /// The view has each fact, so it gets no hint.
     Nothing,
@@ -1245,6 +1246,7 @@ pub(crate) enum Omission {
 /// returned, so a non-zero `code` here is an EXPECTED failure (a code the
 /// parser meaningfully compresses):
 /// - tier Full/Degraded → surface the escape hatch: the body was re-encoded.
+///   A run that passed gets it too ([`omission_of_passed_run`]).
 /// - tier Passthrough → silent: the body is already verbatim, so any notice
 ///   would be noise the raw tool does not emit (grep's no-match silence).
 ///
@@ -1270,6 +1272,23 @@ fn compressed_hint_if_due(
         Omission::KnownLines => tier_name != "passthrough",
     };
     (hatch_open && due).then(|| crate::output::compressed_output_hint(code))
+}
+
+/// The [`Omission`] for the view of a run that passed. The reader of `--json` gets the
+/// disclosure of [`emit_json_envelope`] in place of the hint.
+fn omission_of_passed_run<T: RunView>(
+    omission: Omission,
+    view: &T,
+    output_format: OutputFormat,
+) -> Omission {
+    match omission {
+        Omission::Unproven
+            if output_format == OutputFormat::Text && !view.discloses_omissions() =>
+        {
+            Omission::KnownLines
+        }
+        known => known,
+    }
 }
 
 /// Write the hint of [`compressed_hint_if_due`] BEFORE the body: an agent harness can
@@ -1663,11 +1682,15 @@ where
     let label = format_analytics_label(family, program, &args.join(" "));
     let tier_name = result.tier_name();
 
-    let hint = compressed_hint_if_due(!never_passthrough, program, code, tier_name, omission);
     let view = match &result {
         ParseResult::Full(view) | ParseResult::Degraded(view, _) => Some(view),
         ParseResult::Passthrough(_) | ParseResult::RawPassthrough => None,
     };
+    let omission = match view {
+        Some(view) if code == 0 => omission_of_passed_run(omission, view, output_format),
+        _ => omission,
+    };
+    let hint = compressed_hint_if_due(!never_passthrough, program, code, tier_name, omission);
     // Only a run that passed can go out without its stderr: the stderr of a failed
     // child can hold a cause.
     let stands_for_stderr =
@@ -1680,12 +1703,17 @@ where
     // Exemptions:
     // - JSON output: must never be rewritten to non-JSON.
     // - Passthrough and RawPassthrough: the body is the text of the tool already.
+    // - `skip_net_savings_guard`, but not for the piped text of a run that passed: that is
+    //   what the reader sent, and no flag of skim changed it.
     //
     // "raw" baseline for this sink = post-ANSI-strip stdout (`output.stdout`).
     // This is the correct baseline because ANSI stripping is already applied
     // above; the user's terminal would see the same stripped bytes.
+    let is_original = matches!(source, ExitSource::Stdin) && code == 0 && !never_passthrough;
     let guarded = match view {
-        Some(_) if output_format == OutputFormat::Text && !skip_net_savings_guard => {
+        Some(_)
+            if output_format == OutputFormat::Text && (!skip_net_savings_guard || is_original) =>
+        {
             Some(serialize_output(&result, output_format)?)
         }
         _ => None,

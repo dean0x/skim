@@ -37,6 +37,13 @@ pub(crate) trait ReportsFailure {
     fn knows_stderr(&self) -> bool {
         false
     }
+
+    /// Whether the view says itself what it leaves out, or leaves out only whitespace
+    /// and borders. The default is `false`: then the view of a run that passed gets the
+    /// line that names the way to the full text.
+    fn discloses_omissions(&self) -> bool {
+        false
+    }
 }
 
 /// What the shared runner asks about a view before it serves it.
@@ -52,6 +59,9 @@ pub(crate) trait RunView {
 
     /// Whether a view of a passed run goes out without the stderr of the tool.
     fn stands_for_stderr(&self) -> bool;
+
+    /// See [`ReportsFailure::discloses_omissions`].
+    fn discloses_omissions(&self) -> bool;
 }
 
 impl<T: ReportsFailure> RunView for T {
@@ -66,6 +76,10 @@ impl<T: ReportsFailure> RunView for T {
     fn stands_for_stderr(&self) -> bool {
         self.knows_stderr()
     }
+
+    fn discloses_omissions(&self) -> bool {
+        ReportsFailure::discloses_omissions(self)
+    }
 }
 
 /// A file handler decides alone: it returns `RawPassthrough` for the text of the
@@ -78,10 +92,16 @@ impl RunView for FileResult {
     fn stands_for_stderr(&self) -> bool {
         false
     }
+
+    /// The view of `tree` counts the names that it leaves out.
+    fn discloses_omissions(&self) -> bool {
+        true
+    }
 }
 
 /// The parsers of `terraform`, `aws`, `curl`, `wget` and `dig` give a text only after
-/// they proved it. Else they give the text of the tool.
+/// they proved it. Else they give the text of the tool. The view of JSON has each token,
+/// and the other views name the lines that they leave out.
 impl RunView for String {
     fn may_replace_raw(&self, _failed: bool) -> bool {
         true
@@ -89,6 +109,10 @@ impl RunView for String {
 
     fn stands_for_stderr(&self) -> bool {
         false
+    }
+
+    fn discloses_omissions(&self) -> bool {
+        true
     }
 }
 
@@ -1082,6 +1106,11 @@ impl ReportsFailure for InfraResult {
         self
     }
 
+    /// The view of a log counts the lines that it merged, and names the way to them.
+    fn discloses_omissions(&self) -> bool {
+        true
+    }
+
     fn knows_stderr(&self) -> bool {
         self.knows_stderr
     }
@@ -1186,6 +1215,11 @@ impl ReportsFailure for DbResult {
     fn complete_if(mut self, proof: bool) -> Self {
         self.complete = proof;
         self
+    }
+
+    /// The view of a table has each value.
+    fn discloses_omissions(&self) -> bool {
+        true
     }
 }
 

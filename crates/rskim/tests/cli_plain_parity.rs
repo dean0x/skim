@@ -235,7 +235,7 @@ fn cargo_test_shows_the_compiler_warnings_one_time() {
 }
 
 #[test]
-fn cargo_test_without_warnings_prints_no_notice() {
+fn cargo_test_view_without_warnings_prints_one_notice() {
     let tools = Tools::new();
     let out = libtest(20, 0);
     let progress = "   Compiling demo v0.1.0 (/tmp/demo)\n    \
@@ -245,7 +245,7 @@ fn cargo_test_without_warnings_prints_no_notice() {
     let run = tools.skim(&["cargo", "test"]);
 
     assert!(run.stdout.starts_with("pass: 20"));
-    assert_eq!(run.stderr, "");
+    assert_eq!(run.stderr, common::PASSED_VIEW_NOTICE);
 }
 
 // ============================================================================
@@ -357,7 +357,7 @@ fn a_good_cargo_build_keeps_the_warnings_of_cargo() {
         run.stdout,
         "OK warnings: 0 errors: 0\n warning: unused manifest key: package.nme\n"
     );
-    assert_eq!(run.stderr, "");
+    assert_eq!(run.stderr, common::PASSED_VIEW_NOTICE);
 }
 
 /// With `--all-targets`, cargo gives the JSON of a message for the library and for its
@@ -580,7 +580,12 @@ fn go_test_of_one_package_is_not_longer_than_go() {
 #[test]
 fn go_test_shows_the_coverage_of_each_package() {
     let tools = Tools::new();
-    let (json, text) = (read("go_cover.json"), read("go_cover.stdout"));
+    let (mut json, mut text) = (read("go_cover.json"), read("go_cover.stdout"));
+    let (extra_json, extra_text) = (json.clone(), text.clone());
+    for shop in ["billing", "sales", "returns"] {
+        json += &extra_json.replace("/shop/", &format!("/{shop}/"));
+        text += &extra_text.replace("/shop/", &format!("/{shop}/"));
+    }
     tools.stub("go", "-json", (&json, ""), (&text, ""), 0);
     let argv = ["go", "test", "-cover", "./..."];
     let run = tools.skim(&argv);
@@ -589,8 +594,18 @@ fn go_test_shows_the_coverage_of_each_package() {
                 example.com/shop/ledger\tcoverage: 25.0% of statements\n\
                 example.com/shop/onlytest\tcoverage: [no statements]\n\
                 example.com/shop/notest\tcoverage: 0.0% of statements\n";
-    assert_eq!(run.stdout, format!("pass: 3 fail: 0 skip: 0 66ms\n{view}"));
-    assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+    let coverage: String = ["shop", "billing", "sales", "returns"]
+        .into_iter()
+        .map(|shop| view.replace("/shop/", &format!("/{shop}/")))
+        .collect();
+    assert_eq!(
+        run.stdout,
+        format!("pass: 12 fail: 0 skip: 0 264ms\n{coverage}")
+    );
+    assert_eq!(
+        (run.stderr.as_str(), run.code),
+        (common::PASSED_VIEW_NOTICE, Some(0))
+    );
     assert_not_longer(&run, &tools.plain(&argv));
 }
 
@@ -604,7 +619,7 @@ fn go_test_of_the_current_folder_shows_the_coverage() {
     tools.stub("go", "-json", (&json, ""), (&plain, ""), 0);
     let run = tools.skim(&["go", "test", "-cover"]);
 
-    assert_eq!(run.stdout, format!("coverage: 25.0% of statements\n{ok}"));
+    assert_eq!(run.stdout, plain);
     assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
 }
 
@@ -659,7 +674,7 @@ fn a_vitest_run_that_passes_shows_its_counts_only() {
 
         assert_eq!(run.code, Some(0));
         assert_eq!(run.stdout, "pass: 1 fail: 0 skip: 1\n");
-        assert_eq!(run.stderr, "");
+        assert_eq!(run.stderr, common::PASSED_VIEW_NOTICE);
     }
 }
 
@@ -859,7 +874,18 @@ fn a_linter_run_that_passes_shows_its_count_and_no_json() {
         ),
     ];
     for (argv, stdout, view) in cases {
-        assert_shows(argv, (stdout, ""), (view, ""));
+        assert_shows(
+            argv,
+            (stdout, ""),
+            (
+                view,
+                if *stdout == convention {
+                    common::PASSED_VIEW_NOTICE
+                } else {
+                    ""
+                },
+            ),
+        );
     }
 
     // SwiftLint writes its progress to stderr, and the view stands for it.
@@ -868,7 +894,7 @@ fn a_linter_run_that_passes_shows_its_count_and_no_json() {
     assert_shows(
         &["swiftlint"],
         ("", progress),
-        ("swiftlint OK 0 issues\n", ""),
+        ("swiftlint OK 0 issues\n", common::PASSED_VIEW_NOTICE),
     );
     let empty = ("[\n\n]", "");
     assert_shows(&["swiftlint", "--reporter", "json"], empty, empty);
@@ -963,25 +989,40 @@ fn a_failed_linter_with_an_empty_report_is_not_silent() {
     assert!(data.stderr.ends_with(error), "{}", data.stderr);
 }
 
+fn eslint_clean_files() -> String {
+    let files: Vec<_> = (1..=8)
+        .map(|n| {
+            serde_json::json!({
+                "filePath": format!("/project/src/file{n}.js"), "messages": [],
+                "errorCount": 0, "warningCount": 0
+            })
+        })
+        .collect();
+    serde_json::to_string(&files).unwrap()
+}
+
+const GOLANGCI_CLEAN_TYPED: &str = r#"{"Issues":[],"Report":{"Linters":[{"Name":"errcheck","Enabled":true,"EnabledByDefault":true},{"Name":"govet","Enabled":true,"EnabledByDefault":true},{"Name":"staticcheck","Enabled":true,"EnabledByDefault":true}]}}"#;
+
 /// The caller sees a line for a report that the caller asked for: typed, or in the
 /// pipe, where no exit code proves a pass.
 #[test]
 fn a_clean_lint_report_that_the_caller_asked_for_gets_a_line() {
+    let eslint = eslint_clean_files();
     for (typed, piped, report, view) in [
         (
             &["eslint", "--format", "json", "a.js"][..],
             &["eslint"][..],
-            ESLINT_CLEAN,
+            eslint.as_str(),
             "eslint OK 0 issues\n",
         ),
         (
             &["golangci-lint", "run", "--out-format", "json"],
             &["golangci-lint"],
-            GOLANGCI_CLEAN,
+            GOLANGCI_CLEAN_TYPED,
             "golangci-lint OK 0 issues\n",
         ),
     ] {
-        assert_shows(typed, (report, ""), (view, ""));
+        assert_shows(typed, (report, ""), (view, common::PASSED_VIEW_NOTICE));
 
         let folder = TempDir::new().unwrap();
         let output = common::skim_sandboxed(folder.path())
@@ -989,7 +1030,8 @@ fn a_clean_lint_report_that_the_caller_asked_for_gets_a_line() {
             .write_stdin(report)
             .output()
             .unwrap();
-        assert_eq!(Run::from(output).all(), view, "{piped:?}");
+        let expected = (view, common::PASSED_VIEW_NOTICE, 0);
+        assert_eq!(outcome(&Run::from(output)), expected, "{piped:?}");
     }
 }
 
@@ -1231,19 +1273,20 @@ fn a_vitest_run_that_passes_shows_a_warning_of_its_stderr() {
         run.stdout,
         "pass: 1 fail: 0 skip: 1\nwarning: a timer is open\n"
     );
-    assert_eq!(run.stderr, "");
+    assert_eq!(run.stderr, common::PASSED_VIEW_NOTICE);
 }
 
 /// The stderr of each tool shows as it is, next to its view.
 #[test]
 fn a_run_that_passes_shows_the_warnings_of_its_stderr() {
-    let npm = "\nadded 5 packages, removed 1 package, and audited 60 packages in 1s\n\n\
+    let eslint = eslint_clean_files();
+    let npm = "\nadded 5 packages, removed 1 package, changed 3 packages, and audited 60 packages in 1s\n\n\
                12 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
     for (argv, tool, view) in [
         (
             &["golangci-lint", "run", "--out-format", "json"][..],
             (
-                GOLANGCI_CLEAN,
+                GOLANGCI_CLEAN_TYPED,
                 "level=warning msg=\"[runner] The linter 'scopelint' is deprecated\"\n\
                  level=info msg=\"[runner] level=warning hides nothing here\"\n",
             ),
@@ -1253,7 +1296,7 @@ fn a_run_that_passes_shows_the_warnings_of_its_stderr() {
         (
             &["eslint", "--format", "json", "."],
             (
-                ESLINT_CLEAN,
+                eslint.as_str(),
                 "(node:4711) ESLintIgnoreWarning: The \".eslintignore\" file is no longer supported.\n\
                  (Use `node --trace-warnings ...` to show where the warning was created)\n",
             ),
@@ -1265,15 +1308,22 @@ fn a_run_that_passes_shows_the_warnings_of_its_stderr() {
                 npm,
                 "npm warn deprecated glob@7.2.3: old\nnpm warn deprecated rimraf@3.0.2: old\n",
             ),
-            "npm install added: 5 removed: 1 changed: 0 warning lines: 2\n",
+            "npm install added: 5 removed: 1 changed: 3 warning lines: 2\n",
         ),
         (
             &["pytest"],
-            ("5 passed in 0.10s\n", "warning: a plugin is old\n"),
-            "pass: 5 fail: 0 skip: 0 100ms\n",
+            (
+                include_str!("fixtures/cmd/test/pytest_pass.txt"),
+                "warning: a plugin is old\n",
+            ),
+            "pass: 5 fail: 0 skip: 0 120ms\n",
         ),
     ] {
-        assert_shows(argv, tool, (view, tool.1));
+        assert_shows(
+            argv,
+            tool,
+            (view, &format!("{}{}", common::PASSED_VIEW_NOTICE, tool.1)),
+        );
     }
 }
 
@@ -1947,6 +1997,34 @@ fn passthrough_gives_piped_text_back_and_starts_no_tool() {
     }
 }
 
+/// The line in the view of piped text names `SKIM_PASSTHROUGH=1`, so that command must give
+/// the text back. An install must not start. Without piped text, the typed command starts.
+#[test]
+fn passthrough_gives_piped_text_of_a_subcommand_back_and_starts_no_tool() {
+    for (tool, words) in [
+        ("npm", "install i ci audit outdated ls list test t"),
+        ("pnpm", "install i audit outdated"),
+        ("pip", "install check list"),
+        ("yarn", "install add remove i audit outdated"),
+        ("ruff", "check format"),
+        ("dprint", "check fmt"),
+    ] {
+        for word in words.split(' ') {
+            let tools = logged(tool, "*", ("typed\n", "", 0), ("typed\n", "", 0));
+            let pipe = tools.0.path().join("pipe");
+            for (text, shown, started) in [("a line\n", "a line\n", false), ("", "typed\n", true)] {
+                std::fs::write(&pipe, text).unwrap();
+                let stdin = std::fs::File::open(&pipe).unwrap();
+                let run = tools.skim_with_stdin(&[tool, word], &PASSTHROUGH, stdin);
+                assert_eq!(outcome(&run), (shown, "", 0), "{tool} {word}");
+                let starts = starts(&tools);
+                assert_eq!(!starts.is_empty(), started, "{tool} {word}: {starts:?}");
+                assert!(starts.iter().all(|args| args.trim() == word), "{starts:?}");
+            }
+        }
+    }
+}
+
 // ============================================================================
 // biome and oxlint: the JSON report of the current versions
 // ============================================================================
@@ -2103,30 +2181,23 @@ fn a_biome_run_that_checked_no_file_says_so_and_keeps_its_exit_code() {
     }
 }
 
-/// Recorded runs with exit code 0. biome 2.4.4 and 2.5.14 print the line on stdout, 2.6.9
-/// on stderr.
+/// The count of fixed files stays in a short report on either stream.
 #[test]
-fn biome_format_shows_how_many_files_it_fixed() {
+fn short_biome_format_reports_stay_raw() {
     let warning = "biome.json:1:11 deserialize  DEPRECATED  \u{2501}\u{2501}\n\n  \
                    ! The property experimentalScannerIgnores is deprecated.\n\n\
                    Formatted 1 file in 1169\u{b5}s. Fixed 1 file.\n";
     let checked = "Checked 1 file in 921\u{b5}s. No fixes applied.\n";
+    for text in [
+        "Formatted 2 files in 914\u{b5}s. Fixed 2 files.\n",
+        "Formatted 3 files in 1s. Fixed 1 file.\n",
+        "Formatted 1 file in 825\u{b5}s. No fixes applied.\n",
+    ] {
+        for tool in [(text, ""), ("", text)] {
+            assert_shows(&["biome", "format", "--write", "src"], tool, tool);
+        }
+    }
     for (option, text, view) in [
-        (
-            "--write",
-            "Formatted 2 files in 914\u{b5}s. Fixed 2 files.\n",
-            "biome OK (2 files formatted, 2 fixed)\n",
-        ),
-        (
-            "--write",
-            "Formatted 3 files in 1s. Fixed 1 file.\n",
-            "biome OK (3 files formatted, 1 fixed)\n",
-        ),
-        (
-            "--write",
-            "Formatted 1 file in 825\u{b5}s. No fixes applied.\n",
-            "biome OK (1 files formatted, 0 fixed)\n",
-        ),
         (
             "--write",
             "Formatted 0 files in 597\u{b5}s. No fixes applied.\n",
@@ -2211,7 +2282,18 @@ fn a_biome_run_that_passes_shows_its_warnings_and_no_json() {
             "biome 0 errors, 1 warnings\n suppressions/unused (1 warning):\n  src/a.ts:2\n",
         ),
     ] {
-        assert_shows(argv, (&report, note), (view, ""));
+        assert_shows(
+            argv,
+            (&report, note),
+            (
+                view,
+                if view == "biome OK 0 issues\n" {
+                    ""
+                } else {
+                    common::PASSED_VIEW_NOTICE
+                },
+            ),
+        );
     }
 
     // biome skipped this file, and only the message tells why. So the JSON report shows.
@@ -2260,8 +2342,11 @@ fn a_line_with_the_warning_mark_of_biome_shows() {
     let eslint = "  ! 3 plugins loaded\n";
     assert_shows(
         &["eslint", "--format", "json", "."],
-        (ESLINT_CLEAN, eslint),
-        ("eslint OK 0 issues\n", eslint),
+        (&eslint_clean_files(), eslint),
+        (
+            "eslint OK 0 issues\n",
+            &format!("{}{eslint}", common::PASSED_VIEW_NOTICE),
+        ),
     );
 }
 
@@ -2287,7 +2372,18 @@ fn an_oxlint_run_that_passes_shows_its_warnings_and_no_json() {
         ),
         (no_rule.clone(), no_rule.as_str()),
     ] {
-        assert_shows(&["oxlint", "test.js"], (&report, ""), (view, ""));
+        assert_shows(
+            &["oxlint", "test.js"],
+            (&report, ""),
+            (
+                view,
+                if view.starts_with("oxlint 0 errors") {
+                    common::PASSED_VIEW_NOTICE
+                } else {
+                    ""
+                },
+            ),
+        );
     }
 }
 

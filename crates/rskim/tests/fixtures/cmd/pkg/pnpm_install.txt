@@ -1,5 +1,7 @@
 Packages: +127 -3
 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Progress: resolved 58, reused 52, downloaded 6, added 29
+Progress: resolved 132, reused 120, downloaded 12, added 95
 Progress: resolved 245, reused 230, downloaded 15, added 127, done
 
 dependencies:

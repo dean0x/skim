@@ -644,6 +644,12 @@ fn a_failed_test_runner_never_looks_like_a_success() {
     use Text::{File, Inline};
     let vitest_pass = File("test/vitest_pass.json");
     let vitest_fail = File("test/vitest_fail.json");
+    let go_pass = format!(
+        "{GO_PASS}{}{}",
+        GO_PASS.replace(".com/", ".net/"),
+        GO_PASS.replace(".com/", ".org/")
+    )
+    .leak();
     check(&[
         row(&["cargo", "test"], File("test/cargo_pass.json"))
             .failing(File("test/cargo_fail.json"), "test_b")
@@ -655,7 +661,7 @@ fn a_failed_test_runner_never_looks_like_a_success() {
         .failing(File("test/cargo_nextest_fail.txt"), "test_b")
         .code(101)
         .forwarded(),
-        row(&["go", "test", "./..."], Inline(GO_PASS))
+        row(&["go", "test", "./..."], Inline(go_pass))
             .failing(File("test/go_test_fail.json"), "expected 0, got 1"),
         // A test that passes can print `FAIL`.
         row(
@@ -1202,7 +1208,7 @@ fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
         let (code, stdout, stderr) = run_fake(argv, report, "", "exit 0");
         assert_eq!(
             (code, stdout.as_str(), stderr.as_str()),
-            (Some(0), *summary, ""),
+            (Some(0), *summary, common::PASSED_VIEW_NOTICE),
             "{argv:?}"
         );
     }
@@ -1258,7 +1264,7 @@ fn a_failed_build_never_looks_like_a_success() {
             .code(2),
         row(
             &["gradle", "build"],
-            Inline("> Task :compileJava\n\nBUILD SUCCESSFUL in 2s\n3 actionable tasks: 3 executed\n"),
+            Inline("> Task :compileJava\n> Task :processResources\n> Task :classes\n> Task :jar\n> Task :assemble\n> Task :build\n\nBUILD SUCCESSFUL in 2s\n3 actionable tasks: 3 executed\n"),
         )
         .failing(
             Inline(
@@ -1269,7 +1275,7 @@ fn a_failed_build_never_looks_like_a_success() {
         ),
         row(
             &["mvn", "package"],
-            Inline("[INFO] Scanning for projects...\n[INFO] BUILD SUCCESS\n[INFO] Total time:  1.2 s\n"),
+            Inline("[INFO] Scanning for projects...\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ app ---\n[INFO] Compiling 5 source files with javac [debug target 17] to target/classes\n[INFO] BUILD SUCCESS\n[INFO] Total time:  1.2 s\n"),
         )
         .failing(
             Inline(
@@ -1288,12 +1294,25 @@ fn a_failed_build_never_looks_like_a_success() {
 #[test]
 fn a_failed_linter_never_looks_like_a_success() {
     use Text::{File, Inline};
-    let biome_pass = Inline("{\"summary\":{},\"diagnostics\":[],\"command\":\"check\"}");
+    let biome_pass = Inline(
+        "{\"summary\":{\"changed\":0,\"unchanged\":42,\"warnings\":0,\"errors\":0,\"infos\":0,\"skipped\":0,\"suggestedFixesSkipped\":0,\"diagnosticsNotPrinted\":0,\"duration\":2000345,\"scannerDuration\":1212323},\"diagnostics\":[],\"command\":\"check\"}",
+    );
     let biome_fail = File("lint/biome_check_fail.json");
     let eslint_fail = File("lint/eslint_fail.json");
     let eslint_text = File("lint/eslint_text.txt");
     let oxlint_fail = File("lint/oxlint_fail.json");
     let prettier_fail = File("lint/prettier_check_fail.txt");
+    // The clean text is shorter than the view and notice. The JSON view proves the parser knows it.
+    let black = File("lint/black_check_pass.txt");
+    let (code, json, _) = run_fake(
+        &["black", "--check", ".", "--json"],
+        &black.read(),
+        "",
+        "exit 0",
+    );
+    assert_eq!(code, Some(0));
+    let view: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(view["errors"], 0);
     check(&[
         row(&["biome", "check"], biome_pass)
             .failing(biome_fail, "noDoubleEquals")
@@ -1305,12 +1324,10 @@ fn a_failed_linter_never_looks_like_a_success() {
                 "src/components/Header.tsx",
             )
             .json(JsonFlag::View),
-        row(
-            &["black", "--check", "."],
-            File("lint/black_check_pass.txt"),
-        )
-        .failing(File("lint/black_check_fail.txt"), "src/utils.py")
-        .json(JsonFlag::View),
+        row(&["black", "--check", "."], black)
+            .raw_when_passed()
+            .failing(File("lint/black_check_fail.txt"), "src/utils.py")
+            .json(JsonFlag::View),
         row(&["dprint", "check"], Inline(""))
             .raw_when_passed()
             .failing(File("lint/dprint_check_fail.txt"), "src/utils.ts")
@@ -1416,7 +1433,22 @@ fn a_failed_linter_never_looks_like_a_success() {
 #[test]
 fn a_failed_package_tool_never_looks_like_a_success() {
     use Text::{File, Inline};
+    let npm_ls = (1..=24)
+        .map(|n| format!("├── part-{n}@1.0.0\n"))
+        .collect::<String>();
+    let npm_ls = format!("demo@1.0.0 /project\n{npm_ls}└── ms@2.1.3\n").leak();
+    let pnpm_audit = serde_json::to_string_pretty(&serde_json::json!({
+        "actions": [], "advisories": {}, "muted": [],
+        "metadata": {
+            "vulnerabilities": {"info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0},
+            "dependencies": 145, "devDependencies": 21, "optionalDependencies": 0,
+            "totalDependencies": 166
+        }
+    }))
+    .unwrap()
+    .leak();
     check(&[
+
         row(&["cargo", "audit"], File("pkg/cargo_audit_clean.json"))
             .failing(File("pkg/cargo_audit.json"), "RUSTSEC-2024-0001")
             .json(JsonFlag::Tool),
@@ -1430,7 +1462,7 @@ fn a_failed_package_tool_never_looks_like_a_success() {
             .json(JsonFlag::Tool),
         row(
             &["npm", "ls"],
-            Inline("{\"name\":\"a\",\"dependencies\":{\"b\":{\"version\":\"1.0.0\"}}}"),
+            Inline(npm_ls),
         )
         .failing(File("pkg/npm_ls.json"), "invalid: debug@4.3.4")
         .json(JsonFlag::Tool),
@@ -1442,9 +1474,7 @@ fn a_failed_package_tool_never_looks_like_a_success() {
         row(&["pnpm", "install"], File("pkg/pnpm_install.txt")),
         row(
             &["pnpm", "audit"],
-            Inline(
-                "{\"advisories\":{},\"metadata\":{\"vulnerabilities\":{\"critical\":0,\"high\":0,\"moderate\":0,\"low\":0}}}",
-            ),
+            Inline(pnpm_audit),
         )
         .failing(File("pkg/pnpm_audit.json"), "minimist")
         .json(JsonFlag::Tool),
@@ -1454,13 +1484,19 @@ fn a_failed_package_tool_never_looks_like_a_success() {
         row(&["yarn", "install"], File("pkg/yarn_install.txt")),
         row(
             &["yarn", "audit"],
-            Inline("yarn audit v1.22.19\n0 vulnerabilities found - Packages audited: 10\nDone in 0.50s.\n"),
+            Inline(concat!(
+    r#"{ "type": "auditSummary", "data": { "vulnerabilities": { "info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0 }, "dependencies": 145, "devDependencies": 21, "optionalDependencies": 0, "totalDependencies": 166 } }"#,
+    "\n",
+)),
         )
         .failing(File("pkg/yarn_audit.ndjson"), "minimist"),
         row(
             &["yarn", "outdated"],
             Inline(
-                "{\"type\":\"table\",\"data\":{\"head\":[\"Package\",\"Current\",\"Wanted\",\"Latest\"],\"body\":[]}}\n",
+                concat!(
+    r#"{ "type": "table", "data": { "head": [ "Package", "Current", "Wanted", "Latest", "Workspace", "Package Type", "URL" ], "body": [] } }"#,
+    "\n",
+),
             ),
         )
         .failing(File("pkg/yarn_outdated.ndjson"), "typescript"),

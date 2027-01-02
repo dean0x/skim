@@ -95,11 +95,12 @@ pub(crate) fn run(
     // `pytest --color=yes`) do not interfere with string matching.
     let cleaned = shared::text_to_parse(&output);
     // The stderr of a run that passed shows as it is, so the view holds none of it.
-    let parsed = if matches!(exit_source, ExitSource::Process(Some(0))) {
-        parse(&crate::output::strip_ansi(&output.stdout), exit_source)
+    let text = if matches!(exit_source, ExitSource::Process(Some(0))) {
+        crate::output::strip_ansi(&output.stdout)
     } else {
-        parse(&cleaned, exit_source)
+        cleaned.clone()
     };
+    let parsed = parse(&text, exit_source);
     // Piped text that is not pytest output says nothing about the run, so it is
     // no success.
     let failed = exit_source.failed(|| {
@@ -108,10 +109,11 @@ pub(crate) fn run(
     let mut result = raw_unless_view_is_proven(parsed, failed, || cleaned.clone());
 
     let code = exit_source.code(failed);
-    let hint = failed.then(|| crate::output::compressed_output_hint(code.into()));
+    let hint = crate::output::compressed_output_hint(code.into());
     let context = failed.then(|| failure_context_body(&cleaned)).flatten();
     let view = View::new(result.content(), hint, context.as_deref());
-    if exit_source.child_failed() && !view.is_smaller_than(&cleaned) {
+    // Failed piped text has no plain command, so its view stays.
+    if (exit_source.child_failed() || !failed) && !view.is_smaller_than(&text) {
         result = ParseResult::Passthrough(cleaned.clone());
     }
 

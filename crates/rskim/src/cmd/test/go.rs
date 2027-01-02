@@ -74,10 +74,10 @@ pub(crate) fn run(
 
     let covered = !spawned || asks_for_coverage(args);
     let shows = shows_of(args, spawned);
-    let events = read_events(&text, covered, shows != Shows::Summary);
+    let events = read_events(&text, covered, shows);
     // What the reader gets in place of a summary. The events are a format that
     // skim asked for, so they go out as the text of plain `go test`.
-    let raw: &str = match &events {
+    let mut raw: &str = match &events {
         Some(run) if !(spawned && go_has_flag(args, "-json")) => &run.text,
         _ => &text,
     };
@@ -149,7 +149,7 @@ pub(crate) fn run(
     result = result.map(|report| report.with_lines(&added.join("\n")));
 
     let code = exit_source.code(failed);
-    let notice = failed.then(|| crate::output::compressed_output_hint(code.into()));
+    let notice = crate::output::compressed_output_hint(code.into());
     let context = Some(rest.trim_end()).filter(|rest| failed && !rest.is_empty());
     let view = View::new(result.content(), notice, context);
     // The text of plain `go test` does not name the skipped tests of a run that
@@ -158,11 +158,17 @@ pub(crate) fn run(
     let only_summary_counts_skips = !failed
         && coverage.is_empty()
         && matches!(&result, ParseResult::Full(report) if report.summary.skip > 0);
-    if spawned
-        && (events.is_some() || failed)
-        && !only_summary_counts_skips
-        && !view.is_smaller_than(raw)
-    {
+    // The events of a passed run that someone piped are the original. They show if the view
+    // is not smaller, or if the run has no text.
+    let original = if spawned || failed { raw } else { &text };
+    let shows_original = match result.is_passthrough() {
+        true => raw.is_empty(),
+        false => {
+            (spawned || !failed) && !only_summary_counts_skips && !view.is_smaller_than(original)
+        }
+    };
+    if shows_original {
+        raw = original;
         result = ParseResult::Passthrough(raw.to_string());
     }
 
@@ -471,9 +477,11 @@ impl PackageRun {
     /// Add the text of a package that passed: its last line, and the coverage before it if
     /// that line has none. `covered` says that the run has a coverage.
     ///
-    /// With `shows_printed` also what the tests print. Plain `go test` shows it for the
-    /// package of the local folder, without the framing lines and the `t.Log` lines.
-    fn passed(&self, run: &mut EventRun, covered: bool, shows_printed: bool) {
+    /// Without [`Shows::Summary`] also what the tests print. Plain `go test` shows it for the
+    /// package of the local folder, without the framing lines and the `t.Log` lines, and with
+    /// the last `PASS`.
+    fn passed(&self, run: &mut EventRun, covered: bool, shows: Shows) {
+        let shows_printed = shows != Shows::Summary;
         let own = || {
             let own = self.output.iter().filter(|(test, _)| test.is_none());
             own.map(|(_, text)| text.as_str())
@@ -493,6 +501,7 @@ impl PackageRun {
             let is_printed =
                 shows_printed && !(RE_NO_CAUSE.is_match(text) || LOG_LINE_RE.is_match(text));
             if is_printed
+                || (shows == Shows::Local && test.is_none() && text == "PASS\n")
                 || (test.is_none() && names_the_package(text))
                 || text.starts_with("ok  \t")
                 || text.starts_with("?   \t")
@@ -538,9 +547,9 @@ impl PackageRun {
 ///
 /// Events of packages that run at the same time are mixed, and plain `go test`
 /// prints one package at a time. So the text of a package goes out at its last
-/// event. `covered` says that the run has a coverage, and `shows_printed` that the
-/// reader gets what a passed test printed.
-fn read_events(output: &str, covered: bool, shows_printed: bool) -> Option<EventRun> {
+/// event. `covered` says that the run has a coverage, and `shows` how much the reader
+/// gets of a package that passed.
+fn read_events(output: &str, covered: bool, shows: Shows) -> Option<EventRun> {
     let mut run = EventRun::default();
     let mut found = false;
     let mut open: BTreeMap<String, PackageRun> = BTreeMap::new();
@@ -579,7 +588,7 @@ fn read_events(output: &str, covered: bool, shows_printed: bool) -> Option<Event
             }
             ("pass" | "skip", None) => {
                 if let Some(package) = open.remove(&event.package) {
-                    package.passed(&mut run, covered, shows_printed);
+                    package.passed(&mut run, covered, shows);
                 }
             }
             ("fail", None) => {
@@ -982,7 +991,7 @@ mod tests {
 
     /// The events of a run without coverage.
     fn read_events(output: &str) -> Option<EventRun> {
-        super::read_events(output, false, false)
+        super::read_events(output, false, Shows::Summary)
     }
 
     /// Events of package `p`, one for each `(action, test, output)`.

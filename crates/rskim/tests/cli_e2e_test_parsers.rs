@@ -8,8 +8,8 @@
 //!      `skim vitest` instead of `skim test vitest`,
 //!      `skim pytest` instead of `skim test pytest`.
 //!
-//! Tier behavior reference (from emit_markers in output/mod.rs):
-//! - Full: no stderr markers
+//! Debug markers are separate from the notice before a short view.
+//! - Full: no debug marker
 //! - Degraded: "[skim:warning] ..." on stderr (only with --debug)
 //! - Passthrough: "[skim:notice] output passed through without parsing" on stderr (only with --debug)
 
@@ -100,14 +100,17 @@ fn test_cargo_tier2_regex_degraded() {
     // Plain text cargo test output triggers tier 2 regex parsing.
     // The run_parsed_command_with_mode sets exit_code to Some(0) for stdin,
     // so the process exits 0 when tests pass.
-    let text_input = "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured";
+    let text_input = "running 5 tests\ntest add ... ok\ntest sub ... ok\ntest mul ... ok\ntest div ... ok\ntest total ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured\n";
     skim_cmd()
         .args(["--debug", "cargo", "test"])
         .write_stdin(text_input)
         .assert()
         .success()
         .stdout(predicate::str::contains("pass: 5"))
-        .stderr(predicate::str::contains("[skim:warning]"));
+        .stderr(
+            predicate::str::contains("[skim:warning]")
+                .and(predicate::str::contains(common::PASSED_VIEW_NOTICE)),
+        );
 }
 
 // ============================================================================
@@ -185,7 +188,7 @@ fn test_vitest_tier1_pnpm_prefix() {
 #[test]
 fn test_vitest_tier2_regex_pipe_format() {
     // Pipe-format summary triggers tier 2 regex
-    let input = "Tests  3 passed | 0 failed | 3 total\n";
+    let input = " RUN  v4.1.0 /project\n\n ✓ tests/add.test.js (1 test) 2ms\n ✓ tests/parse.test.js (2 tests) 3ms\n\n Test Files  2 passed (2)\n      Tests  3 passed | 0 failed | 3 total\n    Duration  203ms\n";
     skim_cmd()
         .args(["--debug", "vitest", "run"])
         .write_stdin(input)
@@ -233,7 +236,8 @@ fn test_pytest_tier1_pass() {
         .assert()
         .success()
         .stdout(predicate::str::contains("pass: 5"))
-        .stdout(predicate::str::contains("fail: 0"));
+        .stdout(predicate::str::contains("fail: 0"))
+        .stderr(common::PASSED_VIEW_NOTICE);
 }
 
 #[test]
@@ -290,21 +294,17 @@ fn test_pytest_passthrough_preserves_raw() {
 // Silent stderr without --debug
 // ============================================================================
 
-/// Verify that degraded/passthrough output produces NO stderr markers when
-/// --debug is not set (the default). This is a subprocess-isolated test so
-/// AtomicBool state from other tests does not interfere.
+/// The view has a notice, but no debug marker.
 #[test]
-fn test_vitest_degraded_silent_without_debug() {
-    let input = "Tests  3 passed | 0 failed | 3 total\n";
+fn test_vitest_degraded_shows_only_the_notice_without_debug() {
+    let input = " RUN  v4.1.0 /project\n\n ✓ tests/add.test.js (1 test) 2ms\n ✓ tests/parse.test.js (2 tests) 3ms\n\n Test Files  2 passed (2)\n      Tests  3 passed | 0 failed | 3 total\n    Duration  203ms\n";
     skim_cmd()
         .args(["vitest", "run"])
         .write_stdin(input)
         .assert()
         .success()
         .stdout(predicate::str::contains("pass: 3"))
-        // No --debug flag: stderr must contain no skim markers
-        .stderr(predicate::str::contains("[skim:warning]").not())
-        .stderr(predicate::str::contains("[skim:notice]").not());
+        .stderr(common::PASSED_VIEW_NOTICE);
 }
 
 #[test]
@@ -336,17 +336,16 @@ fn test_stderr_hint_on_compressed_failure() {
         .stderr(predicate::str::contains("[skim] compressed output"));
 }
 
-/// Pipe a passing vitest JSON fixture through stdin, capture stderr, verify
-/// it does NOT contain `[skim]` (hint must only fire on non-zero exit codes).
+/// A passed run with a view has one notice.
 #[test]
-fn test_no_stderr_hint_on_success() {
+fn a_passed_vitest_view_has_one_notice() {
     let fixture = include_str!("fixtures/cmd/test/vitest_pass.json");
     skim_cmd()
         .args(["vitest", "run"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stderr(predicate::str::contains("[skim]").not());
+        .stderr(common::PASSED_VIEW_NOTICE);
 }
 
 /// Pipe unparseable output through stdin (triggers Passthrough tier), capture

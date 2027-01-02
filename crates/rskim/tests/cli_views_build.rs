@@ -44,12 +44,17 @@ fn assert_raw(run: &Output, stdout: &str, stderr: &str) {
     assert_eq!(text(&run.stderr), stderr);
 }
 
-/// The run gave only the view `view` on stdout, and nothing on stderr.
+/// The run gave the view and one notice.
 #[track_caller]
 fn assert_view(run: &Output, view: &str) {
     assert_eq!(run.status.code(), Some(0));
     assert_eq!(text(&run.stdout), view);
-    assert_eq!(text(&run.stderr), "");
+    assert_eq!(text(&run.stderr), common::PASSED_VIEW_NOTICE);
+}
+
+#[track_caller]
+fn assert_view_without_notice(run: &Output, view: &str) {
+    assert_raw(run, view, "");
 }
 
 /// The run gave a view that starts with `summary`, holds `line` and is shorter
@@ -227,7 +232,10 @@ fn an_unknown_stderr_line_of_a_passed_cargo_test_stays() {
     let run = skim_with_stub("cargo", &stdout, &stderr, &["cargo", "test"]);
 
     assert_eq!(run.status.code(), Some(0));
-    assert_eq!(text(&run.stderr), stderr);
+    assert_eq!(
+        text(&run.stderr),
+        format!("{}{stderr}", common::PASSED_VIEW_NOTICE)
+    );
     assert_eq!(text(&run.stdout), "pass: 9 fail: 0 skip: 0\n");
 }
 
@@ -565,10 +573,15 @@ fn go_events(printed: &str) -> String {
 
 #[test]
 fn a_passed_go_test_is_short() {
-    for args in [["go", "test"].as_slice(), &["go", "test", "./..."]] {
+    // Without a package, plain go also prints `PASS`.
+    for (args, last) in [
+        (["go", "test"].as_slice(), "PASS\n"),
+        (&["go", "test", "./..."], ""),
+    ] {
         let run = skim_with_stub("go", &go_events(""), "", args);
 
-        assert_view(&run, "ok  \texample.com/demo\t0.20s\n");
+        let text = format!("{last}ok  \texample.com/demo\t0.20s\n");
+        assert_view_without_notice(&run, &text);
     }
 }
 
@@ -719,7 +732,7 @@ fn a_passed_make_with_many_other_lines_keeps_the_text() {
     assert_raw(&run, &stdout, "");
 }
 
-const NPM_INSTALLED: &str = "\nadded 12 packages, and audited 13 packages in 2s\n\n2 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
+const NPM_INSTALLED: &str = "\nadded 12 packages, removed 4 packages, changed 3 packages, and audited 132 packages in 2s\n\n2 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
 
 #[test]
 fn a_quiet_npm_install_is_short() {
@@ -779,7 +792,7 @@ fn the_summary_of_an_install_counts_only_the_lines_of_a_warning() {
     let pip_script = "  WARNING: The script demo is installed in '/w/bin' which is not on PATH.\n";
 
     for (tool, stdout, stderr, count) in [
-        ("npm", NPM_INSTALLED, peer, "changed: 0 warning lines: 5\n"),
+        ("npm", NPM_INSTALLED, peer, "changed: 3 warning lines: 5\n"),
         ("pip", &pip, "", "changed: 0 warnings: 0\n"),
         ("pip", &pip, pip_script, "changed: 0 warning lines: 1\n"),
         ("pnpm", &pnpm, "", "changed: 0 warnings: 0\n"),
@@ -793,7 +806,10 @@ fn the_summary_of_an_install_counts_only_the_lines_of_a_warning() {
         let run = skim_with_stub(tool, stdout, stderr, &[tool, "install"]);
 
         assert!(text(&run.stdout).contains(count), "{tool}: {}", both(&run));
-        assert_eq!(text(&run.stderr), stderr);
+        assert_eq!(
+            text(&run.stderr),
+            format!("{}{stderr}", common::PASSED_VIEW_NOTICE)
+        );
     }
 }
 
@@ -830,15 +846,25 @@ fn a_yarn_outdated_view_shows_each_cell() {
     let head = r#""Package","Current","Wanted","Latest","Workspace","Package Type","URL""#;
     let row =
         r#"["lodash","4.17.15","4.17.21","4.17.22","web","dependencies","https://lodash.com"]"#;
-    let report = yarn_outdated(head, row);
+    let second = r#"["react","17.0.2","17.0.2","18.2.0","app","devDependencies",""]"#;
+    let rows: String = (1..=6).map(|n| format!(r#",["part-{n}","1.0.0","1.1.0","2.0.0","app","dependencies","https://example.com/{n}"]"#)).collect();
+    let report = yarn_outdated(head, &format!("{row},{second}{rows}"));
 
     let run = skim_with_stub("yarn", &report, "", &["yarn", "outdated", "--json"]);
 
     assert_view(
         &run,
-        "yarn outdated 1 packages\n \
+        &format!(
+            "yarn outdated 8 packages\n \
          Package Current Wanted Latest Workspace Type URL\n \
-         lodash 4.17.15 4.17.21 4.17.22 web dependencies https://lodash.com\n",
+         lodash 4.17.15 4.17.21 4.17.22 web dependencies https://lodash.com\n \
+         react 17.0.2 17.0.2 18.2.0 app devDependencies\n{}",
+            (1..=6)
+                .map(|n| format!(
+                    " part-{n} 1.0.0 1.1.0 2.0.0 app dependencies https://example.com/{n}\n"
+                ))
+                .collect::<String>()
+        ),
     );
 }
 
@@ -909,7 +935,12 @@ fn a_warning_of_npm_shows_next_to_the_view() {
 
     let run = skim_with_stub("npm", NPM_INSTALLED, &warning, &["npm", "install"]);
 
-    assert_eq!(text(&run.stderr), warning, "{}", both(&run));
+    assert_eq!(
+        text(&run.stderr),
+        format!("{}{warning}", common::PASSED_VIEW_NOTICE),
+        "{}",
+        both(&run)
+    );
 }
 
 /// Run `skim <argv>` on piped `input`, with no program to start.
@@ -930,15 +961,16 @@ fn skim_on_pipe(argv: &[&str], input: &str) -> Output {
 fn a_clean_eslint_run_prints_nothing() {
     let run = skim_with_stub("eslint", "", "", &["eslint", "src"]);
 
-    assert_view(&run, "");
+    assert_view_without_notice(&run, "");
 }
 
 #[test]
 fn the_warnings_of_a_passed_eslint_run_show_in_the_view() {
+    let message = |line: u32| serde_json::json!({"ruleId": CAUSE, "severity": 1, "message": "unused", "line": line, "column": 1});
     let report = serde_json::json!([{
         "filePath": "/w/a.js",
-        "messages": [{"ruleId": CAUSE, "severity": 1, "message": "unused", "line": 3, "column": 1}],
-        "errorCount": 0, "warningCount": 1
+        "messages": (1..=8).map(message).collect::<Vec<_>>(),
+        "errorCount": 0, "warningCount": 8
     }])
     .to_string();
 
@@ -971,10 +1003,10 @@ fn another_line_of_a_passed_eslint_text_stays() {
 const MYPY_SUCCESS: &str = "Success: no issues found in 5 source files\n";
 
 #[test]
-fn a_passed_mypy_run_is_one_line() {
+fn a_short_passed_mypy_text_stays_raw() {
     let run = skim_on_pipe(&["mypy"], MYPY_SUCCESS);
 
-    assert_view(&run, "mypy OK 0 issues\n");
+    assert_raw(&run, MYPY_SUCCESS, "");
 }
 
 #[test]
@@ -993,9 +1025,12 @@ const RUBOCOP_CLEAN: &str =
     "Inspecting 5 files\n.....\n\n5 files inspected, no offenses detected\n";
 
 #[test]
-fn a_passed_rubocop_run_is_one_line() {
+fn a_passed_rubocop_run_is_one_line_if_that_is_shorter() {
     let run = skim_on_pipe(&["rubocop"], RUBOCOP_CLEAN);
+    assert_raw(&run, RUBOCOP_CLEAN, "");
 
+    let long = RUBOCOP_CLEAN.replace(".....", &"....................\n".repeat(20));
+    let run = skim_on_pipe(&["rubocop"], &long);
     assert_view(&run, "rubocop OK 0 issues\n");
 }
 
@@ -1019,7 +1054,7 @@ fn a_passed_golangci_lint_run_is_short() {
     // The text of golangci-lint 2 is one short line.
     let text_run = skim_on_pipe(&["golangci-lint"], "0 issues.\n");
 
-    assert_view(&run, "");
+    assert_view_without_notice(&run, "");
     assert_eq!(text(&text_run.stdout), "0 issues.\n");
 }
 
@@ -1065,16 +1100,23 @@ fn the_warnings_and_other_lines_of_a_passed_swiftlint_run_stay() {
     let view = text(&run.stdout);
     assert!(view.contains("line_length"), "{}", both(&run));
     assert!(view.contains(CAUSE), "{}", both(&run));
-    assert_eq!(text(&run.stderr), "");
+    // The view leaves the column out.
+    assert_eq!(text(&run.stderr), common::PASSED_VIEW_NOTICE);
 }
 
 const BLACK_UNCHANGED: &str = "All done! ✨ 🍰 ✨\n3 files would be left unchanged.\n";
 
 #[test]
-fn a_passed_black_check_is_one_line() {
+fn a_short_black_check_stays_raw_and_its_json_view_has_no_issues() {
     let run = skim_with_stub("black", "", BLACK_UNCHANGED, &["black", "--check", "."]);
+    assert_raw(&run, "", BLACK_UNCHANGED);
 
-    assert_view(&run, "black OK 0 issues\n");
+    let json = skim_on_pipe(&["black", "--json"], BLACK_UNCHANGED);
+    assert_eq!(json.status.code(), Some(0));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&json.stdout).unwrap(),
+        serde_json::json!({"tool":"black", "errors":0, "warnings":0, "groups":[]}),
+    );
 }
 
 #[test]
@@ -1090,7 +1132,7 @@ fn a_warning_of_a_passed_black_check_stays() {
 }
 
 #[test]
-fn a_passed_oxlint_and_biome_text_is_one_line() {
+fn a_short_passed_oxlint_or_biome_text_stays_raw() {
     let oxlint = "Found 0 warnings and 0 errors.\nFinished in 3ms on 3 files with 93 rules using 8 threads.\n";
     let biome = "Checked 3 files in 4ms. No fixes applied.\n";
 
@@ -1102,7 +1144,7 @@ fn a_passed_oxlint_and_biome_text_is_one_line() {
         let few_run = skim_on_pipe(&[tool], &few);
         let many_run = skim_on_pipe(&[tool], &many);
 
-        assert_view(&run, &format!("{tool} OK 0 issues\n"));
+        assert_raw(&run, clean, "");
         assert!(text(&few_run.stdout).contains(CAUSE), "{}", both(&few_run));
         assert_eq!(text(&many_run.stdout), many);
     }
@@ -1246,8 +1288,8 @@ fn a_warning_of_a_passed_jvm_build_stays() {
         let view = text(&few_run.stdout);
         assert!(view.contains("OK warnings: 1"), "{}", both(&few_run));
         assert!(view.contains(CAUSE), "{}", both(&few_run));
-        // The view holds the whole warning, so no line says that it is a summary.
-        assert_eq!(text(&few_run.stderr), "");
+        // The view holds the warning but omits the build steps.
+        assert_eq!(text(&few_run.stderr), common::PASSED_VIEW_NOTICE);
         assert_eq!(
             text(&many_run.stdout).matches(CAUSE).count(),
             11,
@@ -1290,7 +1332,7 @@ Collecting part\n  Using cached part-2.0-py3-none-any.whl (5 kB)\n\
 Installing collected packages: part, demo\nSuccessfully installed demo-1.0 part-2.0\n";
 
 const PNPM_PASSED: &str = "Lockfile is up to date, resolution step is skipped\nPackages: +2\n++\n\
-Progress: resolved 2, reused 2, downloaded 0, added 2, done\n\ndependencies:\n+ react 18.2.0\n\nDone in 2.3s\n";
+Progress: resolved 1, reused 1, downloaded 0, added 1\nProgress: resolved 2, reused 2, downloaded 0, added 2, done\n\ndependencies:\n+ react 18.2.0\n\nDone in 2.3s\n";
 
 const YARN_PASSED: &str = "yarn install v1.22.19\n[1/4] Resolving packages...\n\
 [2/4] Fetching packages...\n[3/4] Linking dependencies...\n[4/4] Building fresh packages...\n\
@@ -1386,7 +1428,12 @@ fn a_warning_of_a_passed_install_stays() {
         };
         assert!(view.contains(summary), "{}", both(&few_run));
         assert!(view.contains(CAUSE), "{}", both(&few_run));
-        assert_eq!(text(&stderr_run.stderr), stderr, "{}", both(&stderr_run));
+        assert_eq!(
+            text(&stderr_run.stderr),
+            format!("{}{stderr}", common::PASSED_VIEW_NOTICE),
+            "{}",
+            both(&stderr_run)
+        );
     }
 }
 
@@ -1397,16 +1444,27 @@ const PIP_OUTDATED: &str =
 
 #[test]
 fn a_passed_list_is_short() {
-    let ls = skim_with_stub("npm", NPM_LS_PASSED, "", &["npm", "ls"]);
-    let outdated = skim_with_stub("pip", PIP_OUTDATED, "", &["pip", "list", "--outdated"]);
+    let packages: String = (1..=24).map(|n| format!("├── part-{n}@1.0.0\n")).collect();
+    let tree = NPM_LS_PASSED.replace("└──", &format!("{packages}└──"));
+    let ls = skim_with_stub("npm", &tree, "", &["npm", "ls"]);
+    let report = include_str!("fixtures/cmd/pkg/pip_outdated.json");
+    let outdated = skim_with_stub(
+        "pip",
+        report,
+        "",
+        &["pip", "list", "--outdated", "--format=json"],
+    );
 
     assert_view(
         &ls,
-        "npm list 2 total 0 flagged\n left-pad@1.3.0\n ms@2.1.3\n",
+        &format!(
+            "npm list 26 total 0 flagged\n left-pad@1.3.0\n{} ms@2.1.3\n",
+            packages.replace("├──", "")
+        ),
     );
     assert_view(
         &outdated,
-        "pip outdated 1 packages\n six     1.15.0  1.16.0 wheel\n",
+        "pip outdated 2 packages\n flask 2.3.0 -> 3.0.0\n requests 2.28.0 -> 2.31.0\n",
     );
 }
 

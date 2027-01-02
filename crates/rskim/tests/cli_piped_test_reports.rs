@@ -250,10 +250,11 @@ fn a_piped_npm_script_that_runs_tests_fails_with_its_report() {
 /// A count of warnings does not hide the counts of the tests.
 #[test]
 fn piped_pytest_text_with_warnings_keeps_them() {
-    let good = "tests/test_a.py .....                                [100%]\n\
+    let good = "======================= test session starts =======================\nplatform linux -- Python 3.13.1, pytest-9.0.2, pluggy-1.6.0\nrootdir: /project\ncollected 5 items\n\ntests/test_a.py .....                                [100%]\n\
                 ======================== 5 passed, 2 warnings in 0.10s ========================\n";
     let shown = pipe(PYTEST, good);
     assert_eq!(shown.code, Some(0));
+    assert_eq!(shown.stderr, common::PASSED_VIEW_NOTICE);
     // The line with the count of the warnings stays below the summary.
     assert!(
         shown.stdout.starts_with("pass: 5 fail: 0"),

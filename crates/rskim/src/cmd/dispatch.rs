@@ -937,14 +937,58 @@ const MULTI_LEVEL_DISPATCHERS: &[&str] = &["cargo", "dotnet", "go", "swift"];
 ///
 /// An end-to-end test for each row pipes text with `SKIM_PASSTHROUGH=1` and gets it back
 /// (`tests/cli_e2e_new_parsers.rs`, `tests/cli_passthrough_coverage.rs`,
-/// `tests/cli_plain_parity.rs`).  No test finds a family that is missing.  The handlers of
-/// `ruff`, `dprint`, `npm`, `pnpm`, `yarn`, `pip` and `gh` remove a word too and have no row: with
-/// that word and piped text, `SKIM_PASSTHROUGH=1` starts the tool.
+/// `tests/cli_plain_parity.rs`).  No test finds a family that is missing.  The families of
+/// [`PIPED_TEXT_WORDS`] remove a word too.  `gh api` has no row: with piped text,
+/// `SKIM_PASSTHROUGH=1` starts the tool.
 const HANDLER_CONSUMED_TOKENS: &[(&str, &[&str])] = &[
     ("biome", lint::biome::PARSED_SUBCOMMANDS),
     ("cypress", &["run"]),
     ("playwright", &["test"]),
 ];
+
+/// `(tool, words)` pairs where the gate itself gives piped text back. Their handlers add
+/// flags before they read stdin, so without a text only the gate starts the typed command.
+const PIPED_TEXT_WORDS: &[(&str, &[&str])] = &[
+    ("dprint", lint::dprint::PARSED_SUBCOMMANDS),
+    (
+        "npm",
+        &[
+            "install", "i", "ci", "audit", "outdated", "ls", "list", "test", "t",
+        ],
+    ),
+    ("pip", &["install", "check", "list"]),
+    ("pnpm", &["install", "i", "audit", "outdated"]),
+    ("ruff", lint::ruff::PARSED_SUBCOMMANDS),
+    (
+        "yarn",
+        &["install", "add", "remove", "i", "audit", "outdated"],
+    ),
+];
+
+/// The queries of [`PIPED_TEXT_WORDS`] whose handler waits a short time for the text.
+const QUERY_WORDS: &[&str] = &["list", "ls", "outdated"];
+
+/// The piped text of a command in [`PIPED_TEXT_WORDS`]. The view of such a text names
+/// `SKIM_PASSTHROUGH=1`, and an install must not start for the reader of that line.
+fn piped_text_of(subcommand: &str, args: &[String]) -> anyhow::Result<Option<String>> {
+    use super::stdin_wait::{ResolvedStdin, StdinRead};
+
+    let [word] = args else {
+        return Ok(None);
+    };
+    let has_row = PIPED_TEXT_WORDS
+        .iter()
+        .any(|(tool, words)| *tool == subcommand && words.contains(&word.as_str()));
+    let policy = match QUERY_WORDS.contains(&word.as_str()) {
+        true => StdinRead::IfReady,
+        false => StdinRead::ToEof,
+    };
+    if has_row && ResolvedStdin::from(policy.for_args(&[])).reads_stdin() {
+        super::read_stdin_text()
+    } else {
+        Ok(None)
+    }
+}
 
 /// Would the handler for `subcommand` read PIPED STDIN rather than spawn the tool?
 ///
@@ -1317,6 +1361,16 @@ fn dispatch_inner(
         && !redaction_is_mandatory(subcommand)
         && !handler_reads_stdin(subcommand, args)
     {
+        // A wrapper stands for the tool in a script, where stdin can belong to a loop.
+        if surface == Surface::Explicit
+            && let Some(text) = piped_text_of(subcommand, args)?
+        {
+            let (_, status) = super::execution::emit_raw_passthrough_exact(&text)?;
+            return Ok(match status {
+                StdoutStatus::PipeClosed => pipe_closed_exit(),
+                StdoutStatus::Written => ExitCode::SUCCESS,
+            });
+        }
         // C1 (ADR-011): strip skim-only flags (e.g. `--json`, `--mode`,
         // `--show-stats`, `--passthrough`) before exec so the real tool
         // never sees flags it does not understand.  `strip_skim_flags`
