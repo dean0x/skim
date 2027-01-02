@@ -70,7 +70,7 @@ crossbeam-channel = "0.5"
 static_assertions = "1.1"
 trybuild = "1.0"
 gix = { version = "0.90", default-features = false, features = ["max-performance", "index", "sha1"] }
-quick-xml = "0.37"
+quick-xml = "0.42"
 # Optional synchronous HTTP client for rskim-tokens net-anthropic feature.
 # Uses rustls for TLS (transitive via ureq 3.x); json feature not needed — net.rs uses serde_json directly.
 ureq = { version = "3.3", default-features = false, features = ["rustls"] }
