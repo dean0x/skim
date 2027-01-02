@@ -452,7 +452,9 @@ ExitDisposition::UnexpectedFailure — all other non-zero, or signal kill → fo
 - Expected failure at `Passthrough` tier → silent (matches raw tool behavior, e.g. grep no-match silence)
 - Expected failure at `Full`/`Degraded` tier for `BENIGN_EXIT1_PROGRAMS` (`grep`, `rg`, `diff`) at exit 1 → silent (exit 1 = "no match"/"differs", a normal informational result; exit ≥ 2 for these tools is still a real error and shows the hint)
 - Expected failure at `Full`/`Degraded` tier for all other tools → `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` (stderr)
-- Passed run of eslint, `ruff check` or swiftlint whose text view hides lines (`Omission::KnownLines`) → the same line, with `exit 0`. In practice this is ruff, with its source lines and `help:`
+- Passed run with a view → the same line, with `exit 0` (`omission_of_passed_run`). Not if `RunView::discloses_omissions` is true: the view names its own gaps (`tree`, logs, `dig`, `terraform`) or leaves out only whitespace and borders (`aws`, `curl`, `psql`). Not for `--json`: `emit_json_envelope` has its own marker. Not for a linter with JSON that skim added and no finding, and not for a list with each fact (`Omission::Nothing`)
+- The line costs about 24 tokens and counts as a part of the view. So a short run of `make`, `npm ls` or `pip list` shows the text of the tool
+- A new summary type gets the line by default. Set `discloses_omissions` only if one of the two reasons above is true. `git status` has no line: it hides only the fixed advice of git
 
 `BENIGN_EXIT1_PROGRAMS = &["grep", "rg", "diff"]` is a constant in `cmd/execution.rs`. The decision lives in `should_emit_compressed_hint` so it is unit-tested against the same code path, and call sites do not inline the decision.
 
@@ -545,7 +547,7 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored
 
 `View` is all that the reader gets of a run with a summary: a notice, the summary, and the failure context below the banner `--- failure context ---`. `run_test_runner` (vitest, jest, playwright, cypress, dotnet, swift), pytest and go use it.
 
-- **The notice** of a failed run is the hint `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` A view of a passed run goes out only with a proof, so it has no notice. One exception: a linter view with `Omission::KnownLines` (the source lines of ruff).
+- **The notice** is the hint `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.`, for a failed run and for a run that passed. The proof of a passed run says that no problem is hidden, not that nothing is hidden.
 - **`View::write`** writes the notice to stderr BEFORE the body, so a harness that shows only the start of a large output still shows it.
 - **`View::is_smaller_than`** compares the whole view with the text of the tool: the notice, the summary and the failure context count together. If the view is not smaller, only the text of the tool shows, one time, without a notice and without an added line end.
 
@@ -553,9 +555,9 @@ A run that passed, and a run with the own text of the tool, have no failure cont
 
 The size comparison has these exceptions:
 
-- **Piped text** has no plain command. In `run_test_runner` only the summary counts there. go and pytest do not compare it.
-- **pytest** compares only a failed run. Skim adds only `--tb=short`. Do not add `-q`: the child then prints less than the typed command, and that shorter text becomes the raw size in `skim stats`. The recorded size of a failed run is a little low, because its tracebacks are short.
-- **go** compares a run that passed only if skim has its events (`-json`), and not if the summary counts a skipped test and has no coverage lines. Plain `go test` does not name that test.
+- **Piped text of a failed run** has no plain command. In `run_test_runner` only the summary counts there. go and pytest do not compare it.
+- **pytest**: skim adds only `--tb=short`. Do not add `-q`: the child then prints less than the typed command, and that shorter text becomes the raw size in `skim stats`. The recorded size of a failed run is a little low, because its tracebacks are short.
+- **go** does not compare a run that passed if the summary counts a skipped test and has no coverage lines. Plain `go test` does not name that test.
 
 go builds its context from the output that belongs to no failed test (`unexplained`). Go gives a text to the test that printed last, so a panic can be a text of a passed test, and only a failed test explains its text. If a test has more than one result (`-count=2`), the event summary is not complete and the text of go shows.
 
@@ -922,7 +924,7 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 
 - **`offset_in` uses pointer arithmetic to slice from the marker line**: `part.as_ptr() as usize - text.as_ptr() as usize`. This is valid because `failure_section` passes a `lines()` element that borrows from the same text. Do not replicate this pattern without confirming the lifetime guarantee.
 
-- **`View::write` uses both streams**: the `[skim] compressed output` hint, or the line about hidden warnings of a run that passed, goes to stderr first; the `--- failure context ---` banner and body, if due, go to stdout after the summary. The stderr of the failed child comes last, on stderr.
+- **`View::write` uses both streams**: the `[skim] compressed output` hint goes to stderr first; the `--- failure context ---` banner and body, if due, go to stdout after the summary. The stderr of the failed child comes last, on stderr.
 
 - **A parser verdict never changes the exit code of a child**: in `run_parsed_command_with_exit` the `bool` of the closure sets the exit code only for `ExitSource::Stdin`. A child that exits 0 with failure words in its text gives exit 0.
 
