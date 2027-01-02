@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `skim search -l` now accepts several words: `skim search 'archive package' -l` lists the files that hold all the words, in path order.
   A line on stderr counts the files that hold only some of them. If no file holds all the words, the exit code is 1. `-c` still takes one pattern.
+- `skim search` for several words with `--tokens N` now counts each file that holds all the words and is not listed.
+  The `not listed:` line left out the files that the token limit cut. It now gives the full count, and the flag that lists them.
 - `skim src/` now prints the `// path` header also if the folder has only one file. A glob with one match does the same. Use `--no-header` to leave it out.
   The header now also shows hidden characters of a file name, such as a change of the text direction, as `\u{...}`.
 - `skim heatmap --insights` and `--detail modules` no longer blame a folder for its tests and docs.
