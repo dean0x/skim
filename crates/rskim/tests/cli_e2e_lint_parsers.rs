@@ -607,10 +607,9 @@ fn piped_biome_text_that_is_not_whole_shows_as_it_is() {
             .success()
             .stdout(text.to_string());
     }
-    // This line says that biome checked a file and found nothing.
-    piped_biome("check", "Checked 1 file in 1931µs. No fixes applied.\n")
-        .success()
-        .stdout("biome OK 0 issues\n");
+    // A view of this line has no file count, and with its notice it is not smaller.
+    let clean = "Checked 1 file in 1931µs. No fixes applied.\n";
+    piped_biome("check", clean).success().stdout(clean);
 }
 
 /// The JSON report has the same facts: an error is a failed run.

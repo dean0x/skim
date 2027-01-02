@@ -619,7 +619,7 @@ fn go_test_of_the_current_folder_shows_the_coverage() {
     tools.stub("go", "-json", (&json, ""), (&plain, ""), 0);
     let run = tools.skim(&["go", "test", "-cover"]);
 
-    assert_eq!(run.stdout, format!("coverage: 25.0% of statements\n{ok}"));
+    assert_eq!(run.stdout, plain);
     assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
 }
 
@@ -1030,12 +1030,8 @@ fn a_clean_lint_report_that_the_caller_asked_for_gets_a_line() {
             .write_stdin(report)
             .output()
             .unwrap();
-        let notice = if piped[0] == "eslint" {
-            common::PASSED_VIEW_NOTICE
-        } else {
-            ""
-        };
-        assert_eq!(outcome(&Run::from(output)), (view, notice, 0), "{piped:?}");
+        let expected = (view, common::PASSED_VIEW_NOTICE, 0);
+        assert_eq!(outcome(&Run::from(output)), expected, "{piped:?}");
     }
 }
 

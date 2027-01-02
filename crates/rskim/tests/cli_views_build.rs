@@ -573,10 +573,15 @@ fn go_events(printed: &str) -> String {
 
 #[test]
 fn a_passed_go_test_is_short() {
-    for args in [["go", "test"].as_slice(), &["go", "test", "./..."]] {
+    // Without a package, plain go also prints `PASS`.
+    for (args, last) in [
+        (["go", "test"].as_slice(), "PASS\n"),
+        (&["go", "test", "./..."], ""),
+    ] {
         let run = skim_with_stub("go", &go_events(""), "", args);
 
-        assert_view_without_notice(&run, "ok  \texample.com/demo\t0.20s\n");
+        let text = format!("{last}ok  \texample.com/demo\t0.20s\n");
+        assert_view_without_notice(&run, &text);
     }
 }
 
@@ -961,10 +966,11 @@ fn a_clean_eslint_run_prints_nothing() {
 
 #[test]
 fn the_warnings_of_a_passed_eslint_run_show_in_the_view() {
+    let message = |line: u32| serde_json::json!({"ruleId": CAUSE, "severity": 1, "message": "unused", "line": line, "column": 1});
     let report = serde_json::json!([{
         "filePath": "/w/a.js",
-        "messages": [{"ruleId": CAUSE, "severity": 1, "message": "unused", "line": 3, "column": 1}],
-        "errorCount": 0, "warningCount": 1
+        "messages": (1..=8).map(message).collect::<Vec<_>>(),
+        "errorCount": 0, "warningCount": 8
     }])
     .to_string();
 
@@ -997,10 +1003,10 @@ fn another_line_of_a_passed_eslint_text_stays() {
 const MYPY_SUCCESS: &str = "Success: no issues found in 5 source files\n";
 
 #[test]
-fn a_passed_mypy_run_is_one_line() {
+fn a_short_passed_mypy_text_stays_raw() {
     let run = skim_on_pipe(&["mypy"], MYPY_SUCCESS);
 
-    assert_view_without_notice(&run, "mypy OK 0 issues\n");
+    assert_raw(&run, MYPY_SUCCESS, "");
 }
 
 #[test]
@@ -1019,10 +1025,13 @@ const RUBOCOP_CLEAN: &str =
     "Inspecting 5 files\n.....\n\n5 files inspected, no offenses detected\n";
 
 #[test]
-fn a_passed_rubocop_run_is_one_line() {
+fn a_passed_rubocop_run_is_one_line_if_that_is_shorter() {
     let run = skim_on_pipe(&["rubocop"], RUBOCOP_CLEAN);
+    assert_raw(&run, RUBOCOP_CLEAN, "");
 
-    assert_view_without_notice(&run, "rubocop OK 0 issues\n");
+    let long = RUBOCOP_CLEAN.replace(".....", &"....................\n".repeat(20));
+    let run = skim_on_pipe(&["rubocop"], &long);
+    assert_view(&run, "rubocop OK 0 issues\n");
 }
 
 #[test]
@@ -1091,7 +1100,8 @@ fn the_warnings_and_other_lines_of_a_passed_swiftlint_run_stay() {
     let view = text(&run.stdout);
     assert!(view.contains("line_length"), "{}", both(&run));
     assert!(view.contains(CAUSE), "{}", both(&run));
-    assert_eq!(text(&run.stderr), "");
+    // The view leaves the column out.
+    assert_eq!(text(&run.stderr), common::PASSED_VIEW_NOTICE);
 }
 
 const BLACK_UNCHANGED: &str = "All done! ✨ 🍰 ✨\n3 files would be left unchanged.\n";
@@ -1122,7 +1132,7 @@ fn a_warning_of_a_passed_black_check_stays() {
 }
 
 #[test]
-fn a_passed_oxlint_and_biome_text_is_one_line() {
+fn a_short_passed_oxlint_or_biome_text_stays_raw() {
     let oxlint = "Found 0 warnings and 0 errors.\nFinished in 3ms on 3 files with 93 rules using 8 threads.\n";
     let biome = "Checked 3 files in 4ms. No fixes applied.\n";
 
@@ -1134,7 +1144,7 @@ fn a_passed_oxlint_and_biome_text_is_one_line() {
         let few_run = skim_on_pipe(&[tool], &few);
         let many_run = skim_on_pipe(&[tool], &many);
 
-        assert_view_without_notice(&run, &format!("{tool} OK 0 issues\n"));
+        assert_raw(&run, clean, "");
         assert!(text(&few_run.stdout).contains(CAUSE), "{}", both(&few_run));
         assert_eq!(text(&many_run.stdout), many);
     }

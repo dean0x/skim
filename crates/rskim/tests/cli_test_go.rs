@@ -140,7 +140,7 @@ fn arguments_of_the_test_binary_get_no_flag_of_skim() {
             .timeout(std::time::Duration::from_secs(120))
             .assert()
             .code(0)
-            .stdout(predicate::str::starts_with("ok  \tex.com/a\t"));
+            .stdout(predicate::str::starts_with("PASS\nok  \tex.com/a\t"));
     }
 }
 
@@ -526,7 +526,7 @@ fn a_coverage_line_that_a_test_prints_is_not_the_coverage_of_go() {
     // Without a package argument, plain go shows what the test prints.
     for args in [&[][..], &["-cover=false"], &["-args", "-cover"]] {
         let run = run_fake_go(args, &one, "", "", 0);
-        assert_eq!(run.stdout, format!("{printed}\n{ok}"), "{args:?}");
+        assert_eq!(run.stdout, format!("PASS\n{printed}\n{ok}"), "{args:?}");
     }
 }
 
@@ -567,7 +567,7 @@ fn a_run_of_the_folder_shows_the_coverage_that_go_prints() {
                  ex.com/a\t{coverage}\n"
             )
         } else {
-            format!("{other}\n{coverage}\n{other}\nteardown\n{ok}\n")
+            format!("{other}\nPASS\n{coverage}\n{other}\nteardown\n{ok}\n")
         };
         assert_eq!(run.stdout, expected, "{args:?}");
         assert_eq!(
@@ -593,9 +593,9 @@ fn the_coverage_of_a_folder_shows_for_goflags_and_for_piped_text() {
     let ok = "ok  \tex.com/a\t0.150s";
     let events = passed_package("ex.com/a", &[("TestAdd", "pass")], &["PASS", coverage, ok]);
     let run = |go_flags| run_fake_go_with(go_flags, &[], &events, "", "", 0).stdout;
-    assert_eq!(run("-count=1 -cover"), format!("{coverage}\n{ok}\n"));
+    assert_eq!(run("-count=1 -cover"), format!("PASS\n{coverage}\n{ok}\n"));
     // Without coverage, a test printed the line, and plain go shows it.
-    assert_eq!(run("-count=1"), format!("{coverage}\n{ok}\n"));
+    assert_eq!(run("-count=1"), format!("PASS\n{coverage}\n{ok}\n"));
 
     let home = tempfile::TempDir::new().unwrap();
     let passed: String = (0..9)
