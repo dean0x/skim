@@ -32,6 +32,7 @@ Run it again in these cases, with the same `--agent` and `--project` options as 
   A line on stderr counts the files that hold only some of them. If no file holds all the words, the exit code is 1. `-c` still takes one pattern.
 - `skim search` for several words with `--tokens N` now counts each file that holds all the words and is not listed.
   The `not listed:` line left out the files that the token limit cut. It now gives the full count, and the flag that lists them.
+  This line can be longer than before, so an answer with a small limit can list one file fewer.
 - `skim src/` now prints the `// path` header also if the folder has only one file. A glob with one match does the same. Use `--no-header` to leave it out.
   If a file name holds a control character or a character that changes the text direction, the header shows it as an escape, such as `\u{202e}`.
 - `skim heatmap --insights` and `--detail modules` no longer blame a folder for its tests and docs.
