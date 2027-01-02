@@ -213,7 +213,7 @@ fn wrapper_flag_zone(pre_sep: &[String]) -> &[String] {
     &pre_sep[..0]
 }
 
-/// Pre-parse `std::env::args()` to decide whether to route to a subcommand
+/// Pre-parse the arguments after the program name to decide whether to route to a subcommand
 /// or fall through to the existing file operation path.
 ///
 /// Disambiguation rules (priority-ordered, first match wins):
@@ -228,11 +228,7 @@ fn wrapper_flag_zone(pre_sep: &[String]) -> &[String] {
 /// | Contains `*`, `?`, `[`, or `{`                  | FileOperation |
 /// | Is known subcommand                           | Subcommand    |
 /// | Everything else                               | FileOperation |
-fn resolve_invocation() -> anyhow::Result<Invocation> {
-    let raw_args: Vec<String> = std::env::args().collect();
-    // Skip argv[0] (the binary name)
-    let args = &raw_args[1..];
-
+fn resolve_invocation(args: &[String]) -> anyhow::Result<Invocation> {
     // Shared with the skim-flag zone in `main()` so the two cannot drift.
     let Some(pos_idx) = first_positional(args) else {
         return Ok(Invocation::FileOperation);
@@ -759,7 +755,7 @@ fn validate_symbol_args(args: &Args, mode_given: bool) -> anyhow::Result<()> {
 /// - stem is a meta subcommand (`init`, `stats`, etc.) — those should not be symlinked
 ///
 /// This function is `pub(crate)` only for testability. `main()` calls it via
-/// the `detect_argv0_dispatch()` wrapper that reads real `std::env::args()`.
+/// [`wrapper_tool_from_argv0`], which reads the real program name.
 ///
 /// DESIGN: passthrough mode (`SKIM_PASSTHROUGH=1`) is intentionally NOT checked
 /// here. The handler dispatched from `cmd::dispatch()` already checks it
@@ -792,9 +788,9 @@ pub(crate) fn detect_argv0_for(name: &str) -> bool {
 /// - `"rskim"` → `Some("rskim")`
 ///
 /// Extracted as a pure function so it can be unit-tested independently of
-/// `std::env::args()`.
-fn extract_argv0_stem(argv0: &str) -> Option<String> {
-    std::path::Path::new(argv0)
+/// the process arguments.
+fn extract_argv0_stem(argv0: impl AsRef<std::ffi::OsStr>) -> Option<String> {
+    std::path::Path::new(argv0.as_ref())
         .file_stem()?
         .to_str()
         .map(str::to_string)
@@ -804,20 +800,33 @@ fn extract_argv0_stem(argv0: &str) -> Option<String> {
 ///
 /// `Some("git")` when invoked as `~/.skim/bin/git`; `None` for a `skim`-typed
 /// invocation.  Sole composition of [`extract_argv0_stem`] + [`detect_argv0_for`]
-/// — both [`detect_argv0_dispatch`] and the skim-flag zone in `main()` go through
-/// it, so the two cannot disagree about which surface is live.
+/// — both the dispatch and the skim-flag zone in `main()` go through it, so the
+/// two cannot disagree about which surface is live.
 fn wrapper_tool_from_argv0() -> Option<String> {
-    let stem = extract_argv0_stem(&std::env::args().next()?)?;
+    let stem = extract_argv0_stem(std::env::args_os().next()?)?;
     detect_argv0_for(&stem).then_some(stem)
 }
 
-/// Detect argv[0]-based dispatch for symlink invocations.
+/// Run a command line that holds an argument that is not valid UTF-8.
 ///
-/// When the binary is invoked as `~/.skim/bin/git`, this returns
-/// `Some(("git", remaining_args))`. Returns `None` for normal invocations.
-fn detect_argv0_dispatch() -> Option<(String, Vec<String>)> {
-    let tool = wrapper_tool_from_argv0()?;
-    Some((tool, std::env::args().skip(1).collect()))
+/// Skim reads its arguments as text, so it cannot read this one. The words
+/// before it still name the command: [`cmd::dispatch_non_utf8`] gives the
+/// arguments to a tool, or ends with a usage error.
+fn run_non_utf8(argv: &[std::ffi::OsString]) -> ExitCode {
+    if let Some(tool) = wrapper_tool_from_argv0() {
+        return cmd::dispatch_non_utf8(cmd::Surface::Wrapper, Some(&tool), argv, 0);
+    }
+    let words: Vec<String> = argv
+        .iter()
+        .map_while(|a| a.to_str().map(str::to_string))
+        .collect();
+    let command = first_positional(&words).filter(|&at| is_subcommand_token(&words[at]));
+    cmd::dispatch_non_utf8(
+        cmd::Surface::Explicit,
+        command.map(|at| words[at].as_str()),
+        argv,
+        command.map_or(0, |at| at + 1),
+    )
 }
 
 /// Extract and validate `--session-id=VALUE` from a command-line argument iterator.
@@ -837,7 +846,7 @@ fn detect_argv0_dispatch() -> Option<(String, Vec<String>)> {
 /// is not silently dropped. New code should attribute via sidecar or env var.
 ///
 /// This is a pure function over an iterator so it can be unit-tested without
-/// mutating `std::env::args()`.
+/// the process arguments.
 fn parse_session_id<I, S>(args: I) -> Option<String>
 where
     I: IntoIterator<Item = S>,
@@ -1408,9 +1417,9 @@ fn main() -> ExitCode {
         let line = match wrapper_tool_from_argv0() {
             Some(tool) => refusal.line(&tool),
             None => refusal.plain_line(
-                &std::env::args()
+                &std::env::args_os()
                     .next()
-                    .and_then(|argv0| extract_argv0_stem(&argv0))
+                    .and_then(extract_argv0_stem)
                     .unwrap_or_else(|| "skim".to_string()),
             ),
         };
@@ -1422,9 +1431,20 @@ fn main() -> ExitCode {
     // are spawned. After this call, is_debug_enabled() is a pure atomic load.
     debug::init_debug_from_env();
 
+    // The one read of the arguments. `std::env::args()` panics on an argument
+    // that is not valid UTF-8, so nothing below may call it.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let Some(args) = argv
+        .iter()
+        .map(|a| a.to_str().map(str::to_string))
+        .collect::<Option<Vec<String>>>()
+    else {
+        return run_non_utf8(&argv);
+    };
+
     // security-5: anchor the pre-routing flag scan to skim's own flag positions.
     //
-    // The old `std::env::args().any(|a| a == "--passthrough")` matched the token
+    // An `any(|a| a == "--passthrough")` over all arguments matched the token
     // anywhere in argv, including inside a tool's data arguments:
     //   `skim grep -e --passthrough file`
     // would enable passthrough AND strip_skim_flags would drop the token, so
@@ -1448,12 +1468,8 @@ fn main() -> ExitCode {
     // skim's, while under a `~/.skim/bin/<tool>` symlink every arg is the tool's
     // and the zone is empty.  See `wrapper_flag_zone` for the measured shapes
     // that keep them apart.
-    let argv_for_flags: Vec<String> = std::env::args().skip(1).collect();
-    let sep_pos = argv_for_flags
-        .iter()
-        .position(|a| a == "--")
-        .unwrap_or(argv_for_flags.len());
-    let pre_sep = &argv_for_flags[..sep_pos];
+    let sep_pos = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let pre_sep = &args[..sep_pos];
     // Borrow the slice for each flag check without allocation.
     let flag_zone = if wrapper_tool_from_argv0().is_some() {
         wrapper_flag_zone(pre_sep)
@@ -1510,7 +1526,7 @@ fn main() -> ExitCode {
     // `current_exe()` and `id()` are never evaluated when debug is disabled —
     // they are inside the `if` branch, not eagerly computed before it.
     if debug::is_debug_enabled() {
-        let in_hook_mode = std::env::args().any(|a| a == "--hook");
+        let in_hook_mode = args.iter().any(|a| a == "--hook");
         let pid = std::process::id();
         let exe = std::env::current_exe()
             .ok()
@@ -1527,7 +1543,7 @@ fn main() -> ExitCode {
 
     // Read analytics config from env + CLI flag once at the system boundary.
     // Thread the struct down to all callers — no per-call env reads.
-    let cli_disable_analytics = std::env::args().any(|a| a == "--disable-analytics");
+    let cli_disable_analytics = args.iter().any(|a| a == "--disable-analytics");
     // Resolution priority (skew-proof, #1.1):
     //   1. Sidecar (out-of-band, written by the hook) — preferred path.
     //      Resolves via ancestry walk so even a child two levels deep finds it.
@@ -1547,7 +1563,7 @@ fn main() -> ExitCode {
             .ok()
             .filter(|s| analytics::is_safe_session_id(s))
     })
-    .or_else(|| parse_session_id(std::env::args()));
+    .or_else(|| parse_session_id(&args));
     let analytics = analytics::AnalyticsConfig::from_process(cli_disable_analytics, session_id);
 
     // Mark the thread-spawn boundary.  Any code below this line may spawn
@@ -1558,7 +1574,7 @@ fn main() -> ExitCode {
     // argv[0] dispatch: when invoked as ~/.skim/bin/git, bypass normal clap
     // parsing and route directly to the appropriate handler. PATH stripping
     // above ensures the handler won't find the symlink again (no recursion).
-    let result: anyhow::Result<ExitCode> = if let Some((name, args)) = detect_argv0_dispatch() {
+    let result: anyhow::Result<ExitCode> = if let Some(name) = wrapper_tool_from_argv0() {
         // D2b (#370): when stdout is going somewhere that needs an exact
         // capture, the shell has already wired fd 1 up before exec-ing us. Run
         // the real tool with inherited stdio so its raw bytes reach that
@@ -1575,7 +1591,7 @@ fn main() -> ExitCode {
         // and FileOperation branches below are intentionally NOT guarded:
         // `skim file.ts > out.txt` and `skim grep … > out.txt` are explicit skim
         // invocations where the user wants skim's output saved — hoisting this
-        // guard above detect_argv0_dispatch() would break that workflow. See the
+        // guard above the wrapper branch would break that workflow. See the
         // case-8 rationale on `stdout_redirected_to_file` in cmd/rewrite/compound.rs.
         if stdout_should_serve_raw() || force_raw_requested(&name) {
             if cmd::redaction_is_mandatory(&name) {
@@ -1610,7 +1626,7 @@ fn main() -> ExitCode {
             cmd::dispatch_for_wrapper(&name, &args, &analytics)
         }
     } else {
-        match resolve_invocation() {
+        match resolve_invocation(&args) {
             Ok(Invocation::FileOperation) => {
                 run_file_operation(&analytics).map(|()| ExitCode::SUCCESS)
             }

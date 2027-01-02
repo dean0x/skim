@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An argument that is not valid UTF-8 no longer stops skim with an internal error and exit code 101.
+  A command of skim ends with a usage error and exit code 2. `skim search --json` and `skim graph --json` also print the error object.
+  If skim runs in place of a tool, for example `git`, the tool gets its arguments unchanged, and you get the output of the tool.
+  `env` and `printenv` do not run with such an argument, because skim must mask their output. The same is true for `skim <tool>` with a flag of skim.
+  `skim rewrite --hook` ends with exit code 0 and no output, so the command of the agent runs as typed.
+- Skim also starts from a folder whose name is not valid UTF-8.
+
 ## [3.21.1] - 2027-01-02
 
 `skim search -l` now accepts several words, and a search with a token limit counts each file that it does not list.

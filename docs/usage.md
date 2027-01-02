@@ -754,7 +754,7 @@ skim src/ --mode signatures > api-docs.txt
 
 - `0` - Success
 - `1` - General error (invalid arguments, file not found, etc.)
-- `2` - Parse error (invalid syntax in source file)
+- `2` - Parse error (invalid syntax in source file), or an argument that is not valid UTF-8 (a wrapped tool gets such an argument unchanged, and gives its own exit code)
 - `3` - Unsupported language
 
 ## Tips and Best Practices
