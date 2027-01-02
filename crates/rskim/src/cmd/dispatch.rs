@@ -4,10 +4,14 @@
 //! by multi-category dispatchers: argument extraction, subcommand scaffolding,
 //! raw passthrough, and per-family help printers.
 
+use std::ffi::OsString;
 use std::io;
 use std::process::{Command, ExitCode};
 
-use super::execution::{is_broken_pipe, pipe_closed_exit};
+use super::execution::{
+    StdoutStatus, is_broken_pipe, pipe_closed_exit, write_line_to_stderr, write_line_to_stdout,
+};
+use super::search::args::{USAGE_EXIT_CODE, wants_json};
 use super::stream_pump::{PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail};
 use crate::runner::{Launch, NpxTool, VIA_NPX_FLAG};
 
@@ -463,17 +467,27 @@ pub(crate) fn run_inherited_passthrough(program: &str, args: &[String]) -> ExitC
         Ok(launch) => launch,
         Err(gone) => return gone.report(),
     };
-    let result = Command::new(&launch.spawn).args(&launch.argv).status();
+    run_inherited(&launch.spawn, &launch.argv, || match launch.via {
+        Some(_) => launch.spawn_error_line(),
+        None => format!("error: {program} not found on PATH"),
+    })
+}
+
+/// Start `program` with the stdio of this process, and map its end to an exit
+/// code. `not_found` is the line for a program that is not there.
+fn run_inherited(
+    program: &str,
+    args: &[impl AsRef<std::ffi::OsStr>],
+    not_found: impl FnOnce() -> String,
+) -> ExitCode {
+    let result = Command::new(program).args(args).status();
     if let Err(ref e) = result {
         if e.kind() == std::io::ErrorKind::NotFound {
-            match launch.via {
-                Some(_) => eprintln!("{}", launch.spawn_error_line()),
-                None => eprintln!("error: {program} not found on PATH"),
-            }
+            eprintln!("{}", not_found());
         } else {
             // Fail loud: report the actual spawn error rather than silently
             // returning a failure exit code (avoids PF-003).
-            eprintln!("error: failed to spawn {}: {e}", launch.spawn);
+            eprintln!("error: failed to spawn {program}: {e}");
         }
     }
     ExitCode::from(spawn_status_to_code(result))
@@ -1011,7 +1025,7 @@ fn handler_visible_args<'a>(subcommand: &str, args: &'a [String]) -> &'a [String
 ///
 /// - **`Wrapper`** — `~/.skim/bin/<tool>` is a symlink whose `argv[0]` is the
 ///   tool name.  The OS runs the skim binary directly; `main.rs` detects the
-///   non-`skim` `argv[0]` via `detect_argv0_dispatch()` and calls
+///   non-`skim` `argv[0]` via `wrapper_tool_from_argv0()` and calls
 ///   `dispatch_for_wrapper`, which is now a thin tag that delegates to the
 ///   private `dispatch_inner` with `Surface::Wrapper`.
 ///
@@ -1069,7 +1083,7 @@ pub(crate) fn redaction_is_mandatory(name: &str) -> bool {
 ///
 /// When skim is invoked via a symlink (`~/.skim/bin/grep`), the OS calls the
 /// skim binary with `argv[0]` set to the tool name.  `main.rs` detects this
-/// via `detect_argv0_dispatch()` and routes here.
+/// via `wrapper_tool_from_argv0()` and routes here.
 ///
 /// This function is now a **thin tag**: it stamps the call as
 /// [`Surface::Wrapper`] and delegates to [`dispatch_inner`], which applies the
@@ -1441,6 +1455,69 @@ pub(crate) fn dispatch_explicit(
         return dispatch_inner(Surface::Explicit, subcommand, &rest, analytics);
     }
     dispatch_inner(Surface::Explicit, subcommand, args, analytics)
+}
+
+/// Handle a command line that holds an argument that is not valid UTF-8.
+///
+/// `argv` is the command line after the program name. `name` is the command that
+/// it names before that argument, if there is one, and `argv[from..]` are the
+/// arguments of that command.
+///
+/// A tool gets its arguments byte for byte, with the stdio of this process and
+/// no view: nothing is lost, so there is only a debug notice. All else is a usage
+/// error: a command of skim, a file read, a tool whose output skim must mask,
+/// and a typed tool with a flag of skim, which the tool does not know.
+pub(crate) fn dispatch_non_utf8(
+    surface: Surface,
+    name: Option<&str>,
+    argv: &[OsString],
+    from: usize,
+) -> ExitCode {
+    let raw = &argv[from..];
+    let args: Vec<String> = raw
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+
+    let has_skim_flag = |tool: &str| {
+        surface == Surface::Explicit
+            && (strip_session_id_flag(&args).is_some()
+                || strip_skim_flags(tool, &args).is_some()
+                || take_via_npx(tool, &args).is_some())
+    };
+    if let Some(tool) = name
+        && !super::registry::is_meta_subcommand(tool)
+        && !redaction_is_mandatory(tool)
+        && !has_skim_flag(tool)
+    {
+        crate::debug_log!("[skim] {tool}: an argument is not valid UTF-8; serving raw");
+        return run_inherited(tool, raw, || format!("error: {tool} not found on PATH"));
+    }
+
+    let at = argv
+        .iter()
+        .position(|a| a.to_str().is_none())
+        .unwrap_or_default();
+    let mut message = format!("argument {} is not valid UTF-8", at + 1);
+    // The output of these tools is masked, so a message must not show a value.
+    if !name.is_some_and(redaction_is_mandatory) {
+        message.push_str(&format!(": {:?}", argv[at]));
+    }
+    // In hook mode, exit 2 blocks the command of the agent, and a line on stderr
+    // shows as an error.
+    if name == Some("rewrite") && args.iter().any(|a| a == "--hook") {
+        super::hook_log::log_hook_warning(&message);
+        return ExitCode::SUCCESS;
+    }
+    if matches!(name, Some("search" | "graph")) && wants_json(&args) {
+        let object = serde_json::json!({ "error": message }).to_string();
+        if matches!(write_line_to_stdout(&object), Ok(StdoutStatus::PipeClosed)) {
+            return pipe_closed_exit();
+        }
+    }
+    let prefix = name.map_or_else(|| "skim".to_string(), |n| format!("skim {n}"));
+    let _ = write_line_to_stderr(&format!("{prefix}: {message}"));
+    ExitCode::from(USAGE_EXIT_CODE)
 }
 
 /// Split the `--via-npx` flag off the arguments of an explicit `skim <tool>`.

@@ -1715,7 +1715,7 @@ fn directory_and_glob_passthrough_fail_if_no_file_is_readable() {
 // ============================================================================
 // security-5: --passthrough as a wrapped-tool data arg must not be consumed
 //
-// Pre-fix: `std::env::args().any(|a| a == "--passthrough")` matched the token
+// Pre-fix: an `any(|a| a == "--passthrough")` over all arguments matched the token
 // anywhere in argv, including data arguments to wrapped tools:
 //   `skim grep -e --passthrough file`
 // would enable passthrough mode AND strip_skim_flags would drop the token,
