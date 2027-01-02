@@ -1466,7 +1466,8 @@ pub(crate) fn dispatch_explicit(
 /// A tool gets its arguments byte for byte, with the stdio of this process and
 /// no view: nothing is lost, so there is only a debug notice. All else is a usage
 /// error: a command of skim, a file read, a tool whose output skim must mask,
-/// and a typed tool with a flag of skim, which the tool does not know.
+/// and a typed tool with a flag of skim, before or after its name, which the
+/// tool does not know. After `--`, each word is data of the tool.
 pub(crate) fn dispatch_non_utf8(
     surface: Surface,
     name: Option<&str>,
@@ -1481,7 +1482,8 @@ pub(crate) fn dispatch_non_utf8(
 
     let has_skim_flag = |tool: &str| {
         surface == Surface::Explicit
-            && (strip_session_id_flag(&args).is_some()
+            && (from > 1
+                || strip_session_id_flag(rewrite::args_before_separator(&args)).is_some()
                 || strip_skim_flags(tool, &args).is_some()
                 || take_via_npx(tool, &args).is_some())
     };
@@ -1499,8 +1501,9 @@ pub(crate) fn dispatch_non_utf8(
         .position(|a| a.to_str().is_none())
         .unwrap_or_default();
     let mut message = format!("argument {} is not valid UTF-8", at + 1);
-    // The output of these tools is masked, so a message must not show a value.
-    if !name.is_some_and(redaction_is_mandatory) {
+    // An argument of a tool can hold a credential, so the message shows only an
+    // argument of skim itself.
+    if name.is_none_or(super::registry::is_meta_subcommand) {
         message.push_str(&format!(": {:?}", argv[at]));
     }
     // In hook mode, exit 2 blocks the command of the agent, and a line on stderr

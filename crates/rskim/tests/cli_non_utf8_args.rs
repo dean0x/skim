@@ -56,7 +56,7 @@ fn argument_stub(dir: &Path, tool: &str) -> String {
 
 fn lines(args: &[OsString]) -> Vec<u8> {
     args.iter()
-        .flat_map(|a| a.as_bytes().iter().copied().chain([b'\n']))
+        .flat_map(|a| a.as_bytes().iter().copied().chain(*b"\n"))
         .collect()
 }
 
@@ -135,6 +135,10 @@ fn the_hook_stays_silent_and_lets_the_command_run() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    let log_path = home.path().join(".cache/skim/hook.log");
+    let log = std::fs::read_to_string(log_path).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("argument 3 is not valid UTF-8"), "{log}");
 }
 
 #[test]
@@ -183,6 +187,15 @@ fn a_typed_tool_with_a_flag_of_skim_is_a_usage_error() {
         assert_usage_error(&output, flag);
         assert!(output.stdout.is_empty(), "{flag}: the tool ran");
     }
+    for flag in ["--show-stats", "--commit", "--passthrough"] {
+        let output = skim(home.path())
+            .args(with_bad(&[flag, "git", "log"]))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert_usage_error(&output, flag);
+        assert!(output.stdout.is_empty(), "{flag} before git: the tool ran");
+    }
     let path = argument_stub(stubs.path(), "prettier");
     let output = skim(home.path())
         .args(with_bad(&["prettier", "--check", "--via-npx"]))
@@ -191,6 +204,36 @@ fn a_typed_tool_with_a_flag_of_skim_is_a_usage_error() {
         .unwrap();
     assert_usage_error(&output, "--via-npx");
     assert!(output.stdout.is_empty(), "--via-npx: the tool ran");
+}
+
+/// After `--`, each word is data of the tool.
+#[test]
+fn a_flag_of_skim_after_the_separator_goes_to_the_tool() {
+    let home = tempfile::tempdir().unwrap();
+    let stubs = tempfile::tempdir().unwrap();
+    let path = argument_stub(stubs.path(), "git");
+    let args = with_bad(&["log", "--", "--session-id=a", "--show-stats"]);
+    let output = skim(home.path())
+        .arg("git")
+        .args(&args)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    assert_eq!(output.stdout, lines(&args));
+}
+
+/// An argument of a tool can hold a credential, for example in a URL.
+#[test]
+fn the_message_for_a_tool_does_not_show_the_argument() {
+    let home = tempfile::tempdir().unwrap();
+    let output = skim(home.path())
+        .args(["git", "fetch", "--show-stats"])
+        .arg(os(b"https://user:hunter2@example.invalid/\xff"))
+        .output()
+        .unwrap();
+    assert_usage_error(&output, "git");
+    assert!(!stderr(&output).contains("hunter2"), "{}", stderr(&output));
 }
 
 /// Skim masks the output of these two tools, so they never run without it. The
