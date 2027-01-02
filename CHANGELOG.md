@@ -7,14 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.21.1] - 2027-01-02
+
+`skim search -l` now accepts several words, and a search with a token limit counts each file that it does not list.
+`skim heatmap --insights` no longer blames a package for its tests, its docs or a release.
+
+**If you ran `skim init` with 3.21.0, you do not need to run it again.** Apart from the version, the text of the hook and of the guidance is the same, and the old hook works with this version.
+Run it again in these cases, with the same `--agent` and `--project` options as the first time:
+
+- You come from a version before 3.21.0.
+- `skim doctor` must pass: it reports the old hook with exit code 1 until you do this.
+- You have a global npm install on macOS or Linux, and `skim` must start without Node: an npm update brings the Node script back.
+- You have a Homebrew install and use the PATH wrappers: run `skim init --wrappers`, because the links name the folder of the old version.
+
+**Read this before you upgrade:**
+
+- **`skim src/` and `skim 'src/*.ts'` now print a `// path` line also if there is only one file.** A script that needs the old output adds `--no-header`.
+- **`skim heatmap --insights` and `--detail modules` can show other percents and other findings than 3.21.0** for the same repository.
+  A package with many commits that change only its `Cargo.toml` or `package.json` can get a lower percent and a new finding.
+
 ### Fixed
 
 - `skim search -l` now accepts several words: `skim search 'archive package' -l` lists the files that hold all the words, in path order.
   A line on stderr counts the files that hold only some of them. If no file holds all the words, the exit code is 1. `-c` still takes one pattern.
 - `skim search` for several words with `--tokens N` now counts each file that holds all the words and is not listed.
   The `not listed:` line left out the files that the token limit cut. It now gives the full count, and the flag that lists them.
+  This line can be longer than before, so an answer with a small limit can list one file fewer.
 - `skim src/` now prints the `// path` header also if the folder has only one file. A glob with one match does the same. Use `--no-header` to leave it out.
-  The header now also shows hidden characters of a file name, such as a change of the text direction, as `\u{...}`.
+  If a file name holds a control character or a character that changes the text direction, the header shows it as an escape, such as `\u{202e}`.
 - `skim heatmap --insights` and `--detail modules` no longer blame a folder for its tests and docs.
   A commit that changes the code of one module, and tests, docs, `.github` or `.devflow` in another folder, now counts as a commit of that one module.
   Two modules whose code changes together still show as before.
