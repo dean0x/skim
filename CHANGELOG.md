@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.21.1] - 2027-01-02
+
+`skim search -l` now accepts several words, and a search with a token limit counts each file that it does not list.
+`skim heatmap --insights` no longer blames a package for its tests, its docs or a release.
+
+**You do not need to run `skim init` again.** The text of the hook and of the guidance is the same as in 3.21.0, and the old hook works with this version.
+There are two reasons to run it all the same. Use the same `--agent` and `--project` options as the first time.
+
+- Until you do this, `skim doctor` reports the old hook with exit code 1.
+- After a global npm update on macOS or Linux, the `skim` command starts with Node again. `skim init` puts the native program back.
+
+**Read this before you upgrade:**
+
+- **`skim src/` and `skim 'src/*.ts'` now print a `// path` line also if there is only one file.** A script that needs the old output adds `--no-header`.
+- **`skim heatmap --insights` and `--detail modules` can show other percents and fewer findings than 3.21.0** for the same repository.
+
 ### Fixed
 
 - `skim search -l` now accepts several words: `skim search 'archive package' -l` lists the files that hold all the words, in path order.
