@@ -710,6 +710,100 @@ fn views_with_each_fact_need_no_notice() {
     }
 }
 
+/// Piped text of a passed run is the original: it shows if the view with the line is not
+/// smaller, and a view that leaves a part of it out has the line.
+#[test]
+fn a_view_of_piped_text_is_smaller_and_names_the_full_text() {
+    let go_pass = include_str!("fixtures/cmd/test/go_test_pass.json");
+    let notes = (1..=6)
+        .map(|n| {
+            format!(
+                "{{\"file\":\"x.py\",\"line\":{n},\"column\":2,\"message\":\"Revealed type is int\",\"hint\":null,\"code\":null,\"severity\":\"note\"}}\n"
+            )
+        })
+        .collect::<String>();
+    let note = notes.lines().next().unwrap().to_string() + "\n";
+    let changed =
+        "{\"summary\":{\"changed\":1,\"unchanged\":3},\"diagnostics\":[],\"command\":\"check\"}\n";
+    let warning = "{\"diagnostics\":[{\"severity\":\"warning\",\"category\":\"lint/a\",\"location\":{\"file\":\"a\"}}]}\n";
+    // `Some` is the start of the view, and `None` the text as it is.
+    let cases: &[(&[&str], &str, Option<&str>)] = &[
+        (&["go", "test"], go_pass, Some("pass: 2")),
+        (
+            &["go", "test"],
+            "{\"Action\":\"pass\",\"Package\":\"p\",\"Test\":\"TestA\"}\n",
+            None,
+        ),
+        (&["biome", "check"], changed, None),
+        (&["biome"], warning, None),
+        (
+            &["mypy"],
+            "Success: no issues found in 37 source files\n",
+            None,
+        ),
+        (&["mypy"], &note, None),
+        (&["mypy"], &notes, Some("mypy 0 errors, 6 notes")),
+    ];
+    for &(args, text, view) in cases {
+        let dir = TempDir::new().unwrap();
+        let runs = run_both_ways(
+            dir.path(),
+            Call {
+                args,
+                envs: &[],
+                stdin: Some(text.as_bytes()),
+            },
+        );
+        assert_eq!(runs.code, Some(0), "{args:?}");
+        match view {
+            Some(start) => {
+                assert!(runs.stdout.starts_with(start), "{args:?}: {}", runs.stdout);
+                assert_eq!(runs.stderr, common::PASSED_VIEW_NOTICE, "{args:?}");
+                assert!(runs.stdout.len() + runs.stderr.len() < text.len());
+            }
+            None => assert_eq!(
+                (runs.stdout.as_str(), runs.stderr.as_str()),
+                (text, ""),
+                "{args:?}"
+            ),
+        }
+    }
+}
+
+/// Plain `go test` of the local folder prints `PASS` before the line of the package.
+#[test]
+fn a_short_local_go_run_prints_each_line_of_plain_go() {
+    let events = r#"{"Action":"run","Package":"ex.com/p","Test":"TestA"}
+{"Action":"output","Package":"ex.com/p","Test":"TestA","Output":"=== RUN   TestA\n"}
+{"Action":"output","Package":"ex.com/p","Test":"TestA","Output":"--- PASS: TestA (0.00s)\n"}
+{"Action":"pass","Package":"ex.com/p","Test":"TestA","Elapsed":0}
+{"Action":"output","Package":"ex.com/p","Output":"PASS\n"}
+{"Action":"output","Package":"ex.com/p","Output":"ok  \tex.com/p\t0.129s\n"}
+{"Action":"pass","Package":"ex.com/p","Elapsed":0.129}
+"#;
+    for (args, expected) in [
+        (&["go", "test"][..], "PASS\nok  \tex.com/p\t0.129s\n"),
+        (&["go", "test", "./..."], "ok  \tex.com/p\t0.129s\n"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        common::make_stub(dir.path(), "go", events, "", 0);
+        let path = common::stub_path(dir.path());
+        let runs = run_both_ways(
+            dir.path(),
+            Call {
+                args,
+                envs: &[("PATH", &path)],
+                stdin: None,
+            },
+        );
+        assert_eq!(
+            (runs.code, runs.stdout.as_str(), runs.stderr.as_str()),
+            (Some(0), expected, ""),
+            "{args:?}"
+        );
+    }
+}
+
 #[test]
 fn git_log_json_marker_comes_before_the_envelope() {
     let dir = TempDir::new().unwrap();

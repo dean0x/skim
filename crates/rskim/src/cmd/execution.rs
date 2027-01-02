@@ -1703,12 +1703,17 @@ where
     // Exemptions:
     // - JSON output: must never be rewritten to non-JSON.
     // - Passthrough and RawPassthrough: the body is the text of the tool already.
+    // - `skip_net_savings_guard`, but not for the piped text of a run that passed: that is
+    //   what the reader sent, and no flag of skim changed it.
     //
     // "raw" baseline for this sink = post-ANSI-strip stdout (`output.stdout`).
     // This is the correct baseline because ANSI stripping is already applied
     // above; the user's terminal would see the same stripped bytes.
+    let is_original = matches!(source, ExitSource::Stdin) && code == 0 && !never_passthrough;
     let guarded = match view {
-        Some(_) if output_format == OutputFormat::Text && !skip_net_savings_guard => {
+        Some(_)
+            if output_format == OutputFormat::Text && (!skip_net_savings_guard || is_original) =>
+        {
             Some(serialize_output(&result, output_format)?)
         }
         _ => None,

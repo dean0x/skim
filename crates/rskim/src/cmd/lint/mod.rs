@@ -160,9 +160,11 @@ fn run_linter_on(
         };
         let clean = matches!(&parsed, ParseResult::Full(report) if report.is_proven_clean());
         let no_files = matches!(&parsed, ParseResult::Full(report) if report.checked_no_files());
-        // The reader never sees the JSON that skim added. Without a finding it has nothing more.
-        let hides_nothing =
-            json_added && matches!(&parsed, ParseResult::Full(report) if report.groups.is_empty());
+        // The reader never sees the JSON that skim asked for. Piped text is the reader's own.
+        let json_of_skim = json_added && matches!(source, ExitSource::Process(_));
+        // Without a finding the JSON has nothing more.
+        let hides_nothing = json_of_skim
+            && matches!(&parsed, ParseResult::Full(report) if report.groups.is_empty());
         let gives_reason = may_give_reason && !output.stderr.trim().is_empty();
         let parsed = parsed.map(|report| {
             if may_be_silent && clean {
@@ -181,8 +183,6 @@ fn run_linter_on(
             if gives_reason && (clean || no_files) {
                 String::new()
             } else {
-                // Piped text is what the reader sent, so no part of it goes away.
-                let json_of_skim = json_added && matches!(source, ExitSource::Process(_));
                 own_failure_text(output, json_of_skim)
             }
         });
@@ -190,6 +190,9 @@ fn run_linter_on(
         let hint = usize::from(failed) * (compressed_output_hint(1).len() + 1);
         // With these options the plain text of mypy has columns or source lines too.
         let shows_more = |arg: &String| arg == "--pretty" || arg.starts_with("--show-");
+        // The JSON of the reader has the columns, and the list has none.
+        let hides_columns =
+            !failed && !json_of_skim && output.stdout.trim_start().starts_with(['{', '[']);
         // The data for `--json` has no text of the tool, and less than the list.
         let mut omission = match hides_nothing && !ctx.json_output {
             true => Omission::Nothing,
@@ -197,7 +200,7 @@ fn run_linter_on(
         };
         let shown = shown.map(|mut report| {
             let (list, whole) = report.list.take().unwrap_or_default();
-            let whole = whole && !args.iter().any(shows_more);
+            let whole = whole && !hides_columns && !args.iter().any(shows_more);
             let list_hint = if whole { 0 } else { hint };
             if list.is_empty() || list.len() + list_hint > report.as_ref().len() + hint {
                 return report;

@@ -2001,6 +2001,34 @@ fn passthrough_gives_piped_text_back_and_starts_no_tool() {
     }
 }
 
+/// The line in the view of piped text names `SKIM_PASSTHROUGH=1`, so that command must give
+/// the text back. An install must not start. Without piped text, the typed command starts.
+#[test]
+fn passthrough_gives_piped_text_of_a_subcommand_back_and_starts_no_tool() {
+    for (tool, words) in [
+        ("npm", "install i ci audit outdated ls list test t"),
+        ("pnpm", "install i audit outdated"),
+        ("pip", "install check list"),
+        ("yarn", "install add remove i audit outdated"),
+        ("ruff", "check format"),
+        ("dprint", "check fmt"),
+    ] {
+        for word in words.split(' ') {
+            let tools = logged(tool, "*", ("typed\n", "", 0), ("typed\n", "", 0));
+            let pipe = tools.0.path().join("pipe");
+            for (text, shown, started) in [("a line\n", "a line\n", false), ("", "typed\n", true)] {
+                std::fs::write(&pipe, text).unwrap();
+                let stdin = std::fs::File::open(&pipe).unwrap();
+                let run = tools.skim_with_stdin(&[tool, word], &PASSTHROUGH, stdin);
+                assert_eq!(outcome(&run), (shown, "", 0), "{tool} {word}");
+                let starts = starts(&tools);
+                assert_eq!(!starts.is_empty(), started, "{tool} {word}: {starts:?}");
+                assert!(starts.iter().all(|args| args.trim() == word), "{starts:?}");
+            }
+        }
+    }
+}
+
 // ============================================================================
 // biome and oxlint: the JSON report of the current versions
 // ============================================================================
