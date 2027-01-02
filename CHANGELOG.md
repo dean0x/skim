@@ -9,7 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.22.0] - 2027-01-02
 
-**Run `skim init` again after the upgrade.** Claude Code then gets a new guide that is about half as long.
+The guide that `skim init` writes for Claude Code is now about half as long, so each session starts with less text.
+Each short output that leaves text out now tells you how to get the full text.
+
+**After the upgrade, run `skim init` again to get the short guide.** Use the same `--agent` and `--project` options as the first time.
+If you use the PATH wrappers, add `--wrappers`. After an npm update on macOS or Linux, this also lets the `skim` command start without Node again.
+
+If you do not run it, the hook and the guide of 3.21.1 go on to work with this version. `skim doctor` then reports the old global hook with exit code 1.
+In a file that only Claude Code reads, `skim init` replaces the guide and keeps your own text. In the hook file, only the version, the commit and the checksum change.
+All other agents keep the guide that they have; only its version line changes. This is also true if Claude Code shares the file with another agent, for example if `CLAUDE.md` is a link to `AGENTS.md`.
+
+**Read this before you upgrade:**
+
+- **A short `git log`, `git diff` or `git show` now prints a `[skim]` line on stderr that names what is hidden.** If the short form and this line are not smaller than the text of Git, you get the text of Git.
+- **`git log` gives the exact text of Git if your Git config sets `format.pretty` or `log.abbrevCommit`.**
+- **A search or graph answer with a cut code line has one line more.**
 
 ### Changed
 
