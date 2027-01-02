@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.22.0] - 2027-01-02
+
+**Run `skim init` again after the upgrade.** Claude Code then gets a new guide that is about half as long.
+
 ### Changed
 
 - The guide that `skim init` writes for Claude Code is about half as long. Run `skim init` again to get it.
