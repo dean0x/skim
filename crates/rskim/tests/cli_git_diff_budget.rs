@@ -174,7 +174,14 @@ fn two_commit_repo(
 fn raw_diff(repo: &std::path::Path, name: &str) -> String {
     let spec = format!("src/{name}");
     let out = hermetic_git()
-        .args(["diff", "--no-color", "HEAD~1..HEAD", "--", &spec])
+        .args([
+            "diff",
+            "--no-color",
+            "--full-index",
+            "HEAD~1..HEAD",
+            "--",
+            &spec,
+        ])
         .current_dir(repo)
         .output()
         .expect("raw git diff must run");
@@ -183,7 +190,7 @@ fn raw_diff(repo: &std::path::Path, name: &str) -> String {
 }
 
 /// What skim actually serves for the same range.
-fn served_diff(repo: &std::path::Path, name: &str) -> String {
+fn served_diff(repo: &std::path::Path, name: &str) -> (String, usize) {
     let spec = format!("src/{name}");
     let mut cmd = common::skim();
     // PF-026: the escape hatch would make the served view identical to raw and
@@ -202,10 +209,14 @@ fn served_diff(repo: &std::path::Path, name: &str) -> String {
     }
     let out = cmd
         .current_dir(repo)
-        .args(["git", "diff", "HEAD~1..HEAD", "--", &spec])
+        .args(["git", "diff", "--full-index", "HEAD~1..HEAD", "--", &spec])
         .output()
         .expect("skim git diff must run");
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    assert!(out.status.success(), "skim git diff must exit 0");
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        out.stderr.len(),
+    )
 }
 
 /// Count the `@@` hunk headers in a unified diff or in skim's rendered view.
@@ -377,7 +388,7 @@ pub(super) fn scan_extended_headers(lines: &[&str], start: usize) -> (FileMetada
 fn headers_fit_the_raw_budget() {
     let (_dir, repo) = two_commit_repo("lib.rs", BEFORE_RS, AFTER_RS);
     let raw = raw_diff(&repo, "lib.rs");
-    let served = served_diff(&repo, "lib.rs");
+    let (served, notice_bytes) = served_diff(&repo, "lib.rs");
 
     // Non-vacuity first: an assertion about the enriched view is worthless if
     // the guard already elected raw and `served` IS the raw diff.
@@ -386,7 +397,7 @@ fn headers_fit_the_raw_budget() {
         "expected the AST view, got the raw-diff fallback:\n{served}"
     );
 
-    let (raw_len, served_len) = (raw.len(), served.len());
+    let (raw_len, served_len) = (raw.len(), served.len() + notice_bytes);
     assert!(
         served_len < raw_len,
         "ADR-001: the enriched view must stay inside the raw budget, \
@@ -424,7 +435,7 @@ fn a_single_hunk_diff_spends_nothing_on_a_header() {
 
     let (_dir, repo) = two_commit_repo("lib.rs", BEFORE_RS, &after_one_edit);
     let raw = raw_diff(&repo, "lib.rs");
-    let served = served_diff(&repo, "lib.rs");
+    let (served, _) = served_diff(&repo, "lib.rs");
 
     assert_eq!(
         hunk_headers(&raw).len(),
@@ -450,7 +461,7 @@ fn a_single_hunk_diff_spends_nothing_on_a_header() {
 fn every_hunk_is_opened_by_its_own_header() {
     let (_dir, repo) = two_commit_repo("lib.rs", BEFORE_RS, AFTER_RS);
     let raw = raw_diff(&repo, "lib.rs");
-    let served = served_diff(&repo, "lib.rs");
+    let (served, _) = served_diff(&repo, "lib.rs");
 
     let raw_hunks = hunk_headers(&raw).len();
     assert_eq!(raw_hunks, 2, "fixture must produce two hunks:\n{raw}");
@@ -474,7 +485,7 @@ fn every_hunk_is_opened_by_its_own_header() {
 #[test]
 fn breadcrumbs_are_marked_distinctly_from_source_lines() {
     let (_dir, repo) = two_commit_repo("lib.rs", BEFORE_RS, AFTER_RS);
-    let served = served_diff(&repo, "lib.rs");
+    let (served, _) = served_diff(&repo, "lib.rs");
 
     // `scan_extended_headers` is the enclosing declaration for the second hunk
     // and sits outside every hunk window, so skim pulls it in as a breadcrumb.
@@ -533,7 +544,7 @@ The gamma section body.
 fn markdown_omits_the_h1_breadcrumb() {
     let (_dir, repo) = two_commit_repo("lib.md", BEFORE_MD, AFTER_MD);
     let raw = raw_diff(&repo, "lib.md");
-    let served = served_diff(&repo, "lib.md");
+    let (served, notice_bytes) = served_diff(&repo, "lib.md");
 
     assert!(
         !served.starts_with("diff --git"),
@@ -557,7 +568,7 @@ fn markdown_omits_the_h1_breadcrumb() {
         "the changed line must still reach the reader (#317):\n{served}"
     );
     assert!(
-        served.len() < raw.len(),
+        served.len() + notice_bytes < raw.len(),
         "served {} B against raw {} B",
         served.len(),
         raw.len()

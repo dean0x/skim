@@ -178,7 +178,7 @@ For token runs, the remedies are a larger `--tokens`, fewer files and `SKIM_PASS
 - `crates/rskim/src/cascade.rs`: `CascadeLines`, `walk_rungs`, `serde_rungs`.
 - `crates/rskim/src/process.rs`: `run_budget_applies`, the `run_transform` choice of `Quiet` or `Print`.
 - `crates/rskim/src/main.rs`: `--tokens` help text, `MAX_TOKEN_BUDGET`, the explicit-list passthrough gate, `multi_options`.
-- `crates/rskim/src/cmd/init/helpers.rs`: the `skim init` guidance line for `--tokens`.
+- `crates/rskim/src/cmd/init/helpers.rs`: the guidance for `--tokens` in the guide for agents without a hook.
 
 ## Related
 

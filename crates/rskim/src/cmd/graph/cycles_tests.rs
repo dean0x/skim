@@ -556,7 +556,9 @@ fn shuffled_sites_leave_the_report_unchanged() {
             },
         );
         let mut bytes = Vec::new();
-        report.write(&mut bytes, &mut UsageRead::new(read)).unwrap();
+        report
+            .write(&mut bytes, &mut UsageRead::new(read), |_| {})
+            .unwrap();
         bytes
     };
     let mut graph = graph(&paths, read, Limits::default());

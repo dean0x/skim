@@ -593,7 +593,7 @@ fn test_rewrite_cat_keeps_declaration_prose_and_data_reads() {
             "SKIM_REWRITTEN_FROM=cat skim types.d.ts --mode=structure\n",
         ),
         (
-            "cat -s b.md a.json",
+            "cat b.md a.json",
             "SKIM_REWRITTEN_FROM=cat skim b.md a.json --mode=pseudo\n",
         ),
     ] {

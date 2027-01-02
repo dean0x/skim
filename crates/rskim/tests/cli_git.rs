@@ -799,8 +799,8 @@ fn test_skim_git_unknown_subcommand() {
 
 #[test]
 fn test_skim_git_log_contains_hashes() {
-    // Log output must contain commit hashes (short 7-char hex).
-    // On small outputs the net-savings guard may passthrough (no "log " prefix);
+    // Log output must contain a commit hash, short or full.
+    // A small log can be the exact text of git ("commit <hash>");
     // we verify the hash is present regardless of whether skim-format is used.
     let output = common::skim()
         .args(["git", "log", "-n", "1"])
@@ -808,11 +808,11 @@ fn test_skim_git_log_contains_hashes() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    // git log format is "%h %s (%cr) <%an>" — first word is the short hash.
-    // In skim-format the hash appears on lines after "log N commits"; in raw
-    // passthrough the hash is the first word on the first line.
+    // In the short view, the first word of a commit line is the short hash.
     let has_hash = stdout.lines().any(|l| {
-        l.split_whitespace()
+        l.strip_prefix("commit ")
+            .unwrap_or(l)
+            .split_whitespace()
             .next()
             .is_some_and(|w| w.len() >= 7 && w.chars().all(|c| c.is_ascii_hexdigit()))
     });
@@ -906,8 +906,8 @@ fn test_git_log_says_that_commit_bodies_are_hidden() {
     let (stdout, stderr) = skim_log(&repo, &[]);
     assert_eq!(
         stderr,
-        "[skim] git log: commit bodies are hidden (2 of 3 commits have one) \
-         — SKIM_PASSTHROUGH=1 for full output\n"
+        "[skim] git log: full hashes, exact dates and email addresses are hidden, \
+         commit bodies are hidden (2 of 3 commits have one) — SKIM_PASSTHROUGH=1 for full output\n"
     );
     for subject in ["first subject", "second subject", "third subject"] {
         assert!(stdout.contains(subject), "{stdout}");
@@ -918,9 +918,10 @@ fn test_git_log_says_that_commit_bodies_are_hidden() {
     );
     assert!(!stdout.contains("reason"), "{stdout}");
 
-    // The notice covers the listed commits only.
-    let (_, stderr) = skim_log(&repo, &["-n", "1", "--skip", "2"]);
+    // For one short commit, the notice costs more than the view saves.
+    let (stdout, stderr) = skim_log(&repo, &["-n", "1", "--skip", "2"]);
     assert_eq!(stderr, "");
+    assert!(stdout.starts_with("commit "), "{stdout}");
     // `--oneline` asks for subjects only.
     let (_, stderr) = skim_log(&repo, &["--oneline"]);
     assert_eq!(stderr, "");
@@ -936,10 +937,24 @@ fn test_git_log_says_that_commit_bodies_are_hidden() {
 }
 
 #[test]
-fn test_git_log_without_bodies_has_no_notice() {
-    let repo = repo_with_messages(&["first subject", "second subject"]);
-    let (stdout, stderr) = skim_log(&repo, &[]);
-    assert_eq!(stderr, "");
+fn test_git_log_without_bodies_discloses_hidden_metadata() {
+    let repo = repo_with_messages(&[
+        "first subject",
+        "second subject",
+        "third subject",
+        "fourth subject",
+    ]);
+    for (args, hidden) in [
+        (&[][..], "full hashes, exact dates and email addresses"),
+        (&["--abbrev-commit"][..], "exact dates and email addresses"),
+    ] {
+        let (_, stderr) = skim_log(&repo, args);
+        assert_eq!(
+            stderr,
+            format!("[skim] git log: {hidden} are hidden — SKIM_PASSTHROUGH=1 for full output\n")
+        );
+    }
+    let (stdout, _) = skim_log(&repo, &[]);
     assert!(stdout.contains("first subject") && stdout.contains("second subject"));
     assert!(!stdout.contains('\0'), "{stdout:?}");
 }
@@ -979,7 +994,11 @@ fn test_git_log_counts_the_text_of_the_typed_command() {
     git(&["checkout", "-b", "side"]);
     std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
     git(&["add", "a.txt"]);
-    git(&["commit", "-m", "add a file\n\nWith a body."]);
+    let file_commit = format!(
+        "add a file\n\n{}",
+        "A line of the commit body.\n".repeat(12)
+    );
+    git(&["commit", "-m", &file_commit]);
     git(&["checkout", "main"]);
     git(&["merge", "--no-ff", "-m", "merge the side", "side"]);
 
@@ -1004,13 +1023,31 @@ fn test_git_log_counts_the_text_of_the_typed_command() {
     );
 }
 
-/// With another default format in the git config, skim does not know the typed
-/// text and claims no saving.
+/// A config format streams Git's bytes without a token savings record.
 #[test]
 fn test_git_log_claims_no_saving_for_a_format_of_the_config() {
     let repo = repo_with_messages(&["a subject\n\nA long body that the format does not show."]);
-    let (raw, served) = recorded_tokens(&repo, &["git", "-c", "format.pretty=oneline", "log"]);
-    assert_eq!(raw, served);
+    let cache = tempfile::tempdir().unwrap();
+    let db = cache.path().join("analytics.db");
+    let args = ["-c", "format.pretty=oneline", "log"];
+    let raw = hermetic_git()
+        .current_dir(repo.path())
+        .args(args)
+        .output()
+        .unwrap();
+    let skim = hermetic_skim()
+        .current_dir(repo.path())
+        .args(["--show-stats", "git"])
+        .args(args)
+        .env_remove("SKIM_DISABLE_ANALYTICS")
+        .env("SKIM_CACHE_DIR", cache.path())
+        .env("SKIM_ANALYTICS_DB", &db)
+        .output()
+        .unwrap();
+    assert!(raw.status.success() && skim.status.success());
+    assert_eq!(skim.stdout, raw.stdout);
+    assert_eq!(skim.stderr, raw.stderr);
+    assert!(!db.exists(), "the streamed log must not record savings");
 }
 
 /// Fix 4 regression: `skim git log --oneline` on a repo with 25 commits shows
@@ -1141,62 +1178,35 @@ fn test_skim_git_show_head_commit_mode() {
     //   2. Output contains em-dash (U+2014) — only present in ShowCommitResult::render.
     //   3. A 7-char hex token appears on any line.
     //
-    // Raw git show HEAD starts with "commit <full-hash>\nAuthor:" which never
-    // contains U+2014, and is always larger than the compressed one-liner.
+    // The test has its own repo: HEAD of this clone can be a merge commit, and its
+    // combined diff has no such view.
+    let (_dir, repo) = make_hermetic_repo_with_commits(1);
 
-    // Collect raw git show HEAD for byte-count comparison.
-    let raw_output = std::process::Command::new("git")
+    let raw_output = hermetic_git()
         .args(["show", "HEAD"])
+        .current_dir(&repo)
         .output()
         .expect("git must be available");
+    assert!(raw_output.status.success(), "git show HEAD should succeed");
     let raw_bytes = raw_output.stdout.len();
 
-    let output = common::skim()
-        .env("SKIM_DEBUG", "1")
+    let output = hermetic_skim()
+        .current_dir(&repo)
         .args(["git", "show", "HEAD"])
         .output()
         .unwrap();
     assert!(output.status.success(), "skim git show HEAD should succeed");
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let stderr = String::from_utf8(output.stderr).unwrap();
 
-    // Detectable because SKIM_DEBUG=1 is set above.
-    let guardrail_triggered = stderr.contains("[skim:guardrail]");
-    let has_emdash = stdout.contains('\u{2014}');
-
-    if guardrail_triggered {
-        // Guardrail passthrough: compressed was larger than raw, so skim
-        // emitted raw git output.  This is correct behaviour — verify the
-        // output looks like raw `git show` (starts with "commit <hash>").
-        assert!(
-            stdout.starts_with("commit "),
-            "Guardrail passthrough should emit raw git show output; got: {stdout}"
-        );
-    } else {
-        // Compressed path: em-dash separator must be present.
-        assert!(
-            has_emdash,
-            "Expected em-dash separator (U+2014) in compressed show output; got: {stdout}"
-        );
-
-        // Compressed output must not exceed raw by more than annotation overhead.
-        // Line numbers add ~8 bytes/line (prefix char + up to 5 digits + space).
-        let skim_line_count = stdout.lines().count();
-        let annotation_overhead = skim_line_count * 8;
-        let max_allowed = raw_bytes + annotation_overhead;
-        assert!(
-            stdout.len() <= max_allowed,
-            "Expected compressed output ({} bytes) to be at most raw ({raw_bytes}) + \
-             annotation_overhead ({annotation_overhead} = {skim_line_count} lines × 8 bytes); \
-             got: {}",
-            stdout.len(),
-            stdout.len()
-        );
-    }
-
-    // Both paths must contain a commit hash (7+ hex chars).
-    // Compressed: "<hash> Author — Subject" (hash is first word).
-    // Raw: "commit <full-hash>" (hash is second word).
+    assert!(
+        stdout.contains('\u{2014}'),
+        "Expected em-dash separator (U+2014) in compressed show output; got: {stdout}"
+    );
+    assert!(
+        stdout.len() < raw_bytes,
+        "Expected compressed output ({} bytes) to be shorter than raw ({raw_bytes}); got: {stdout}",
+        stdout.len()
+    );
     let has_hash = stdout.lines().any(|l| {
         l.split_whitespace()
             .any(|w| w.len() >= 7 && w.chars().all(|c| c.is_ascii_hexdigit()))

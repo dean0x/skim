@@ -203,8 +203,9 @@ pub(super) fn config_changes_default_text(global_flags: &[String]) -> bool {
         "--get-regexp",
         r"^(format\.pretty|log\.abbrevcommit)$",
     ]);
+    // `GIT_CONFIG` changes `git config`, not `git log`.
     CommandRunner::new()
-        .run("git", &args)
+        .run_without_env("git", &args, "GIT_CONFIG")
         .map_or(true, |output| output.exit_code != Some(NOT_SET))
 }
 

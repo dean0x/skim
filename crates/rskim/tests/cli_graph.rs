@@ -1004,6 +1004,26 @@ const HIT: &str = "fn caller() { target(); }";
 const COVERAGE: &str = "skim graph: coverage: complete false; parse_cap: 1 file, 1 matched — use --root to narrow the graph\n";
 
 #[test]
+fn callers_name_the_way_to_read_cut_lines_in_text_only() {
+    let repo = SearchRepo::new();
+    let padding = "x".repeat(350);
+    repo.write(
+        "a.rs",
+        format!("fn target() {{}}\nfn run() {{ target(); /* {padding} */ }}\n"),
+    );
+    let notice = "skim graph: cut lines: skim FILE --mode full";
+    let run = repo.graph(&["callers", "target"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("…[+"), "{run:?}");
+    assert_eq!(run.stderr.lines().filter(|line| *line == notice).count(), 1);
+    let json = repo.graph(&["callers", "target", "--json"]);
+    let value = json.json(0);
+    assert_eq!(value["edges"][0]["holder"]["name"], "run");
+    assert!(!json.stderr.contains(notice));
+    assert!(!json.stdout.contains(notice));
+}
+
+#[test]
 fn callers_list_each_edge_with_its_kind_and_source_line() {
     let repo = SearchRepo::new();
     repo.write("a.rs", format!("fn target() {{}}\n{HIT}\n"));

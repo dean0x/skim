@@ -202,6 +202,8 @@ The 5 s watchdog (`HOOK_TIMEOUT_SECS`) can stop the process before the write.
 ### `cat`, `head` and `tail` Rewrites (`handlers.rs`)
 
 - `cat` of a code file stays as typed, also beside other files. A reader who runs `cat` on code wants its exact bytes.
+- Any `cat` option keeps the command as typed before the run. The after-run hook uses the same check and keeps its output.
+  This includes `-s`, `-sn` and `--squeeze-blank`. The PATH wrapper list does not include `cat`.
 - `cat` of declaration files only (`.d.ts`, `.d.mts`, `.d.cts`, `.pyi`) becomes `--mode=structure`.
 - `cat` of Markdown, JSON, YAML or TOML files only becomes `--mode=pseudo`, which does not change those bodies.
 - `head -N` and `tail -N` become `--mode=full --max-lines N` and `--mode=full --last-lines N`. A line slice must have the exact bytes, so do not use another mode.
@@ -384,6 +386,8 @@ An uninstall also deletes a Claude Code or Codex record that matches nothing. If
 **Path policy (`KB-INV-4`).** `GuidanceScope` is `Global` or `Project { root }` (the current folder). Global: `require_absolute_global` runs first and calls `DetectionEnv::checked_override`, so a relative `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CRUSH_GLOBAL_CONFIG`, `XDG_CONFIG_HOME`, `GEMINI_CLI_HOME`, `CURSOR_CONFIG_DIR` or `COPILOT_HOME` is refused by variable name; an empty value counts as unset. That refusal is `TargetRefusal::Stop` (an error). The deepest existing folder above a project file is canonicalized and must lie inside the root; a `..` step is refused outright because it could climb out in a part that does not exist yet. Those refusals are `TargetRefusal::Skip` (one `Note:` line, file untouched, command goes on). The folder check happens before the open, not at it: a folder swapped for a link after the check is followed.
 
 **Block format (`KB-INV-5`).** A block runs from `<!-- skim-start vX.Y.Z -->` to the first `<!-- skim-end -->` after it. `BlockStatus` is `Absent`, `Current`, `Stale { marker }` (another version, or a marker that is not `digits.digits.digits` with an optional ASCII tag, shown as unrecognized and cut), `Changed` (same version, different text: replaced with a "review the diff" note) or `Broken` (start without end: left alone, warned on stderr). A file skim owns (Cursor `.mdc`, every guidance-only file) starts with fixed frontmatter; a skim-shaped owned file (only frontmatter copies, one block, blank lines) is compared and rewritten whole, and deleted on removal. An owned file with other text gets only its block replaced, and an owned file with no markers is never filled in.
+
+**Raw output in the hook guide.** Do not name `SKIM_PASSTHROUGH` in the hook guide. Each output that hides text tells the reader how to get the full text. The no-hook guide keeps its own instructions.
 
 **Hook text follows readers, not installs.** `hooks_for_file` gives the no-hook text (`GuidanceHooks::NoHook`) when `HookProtocol::changes_commands` is false for any agent whose guidance file resolves to the same path (all agents but Claude Code). So Codex and Crush share the project `AGENTS.md` and never rewrite each other's block, whatever is installed.
 

@@ -280,7 +280,9 @@ fn context<'a>(paths: &'a [&'a Path]) -> Context<'a> {
 
 fn collect(report: &Report<'_>, read: impl FnMut(usize) -> Read) -> (String, Vec<String>) {
     let mut out = Vec::new();
-    let notices = report.write(&mut out, &mut UsageRead::new(read)).unwrap();
+    let notices = report
+        .write(&mut out, &mut UsageRead::new(read), |_| {})
+        .unwrap();
     (String::from_utf8(out).unwrap(), notices)
 }
 

@@ -488,9 +488,97 @@ fn source_fixture() -> Repo {
 #[test]
 fn a_normal_diff_stays_short() {
     let repo = source_fixture();
-    let out = text(&repo.skim(&["diff"]).stdout);
+    let args = ["diff", "--full-index"];
+    let skim = repo.skim(&args);
+    let out = text(&skim.stdout);
+    assert!(skim.stdout.len() + skim.stderr.len() < repo.raw(&args).stdout.len());
     assert_has(&out, "a.rs (modified)");
     assert_has(&out, "let x = 100;");
+}
+
+#[test]
+fn plain_diff_serves_raw_when_only_the_notice_exceeds_the_budget() {
+    let repo = source_fixture();
+    assert_notice_cost_selects_raw(&repo, "diff");
+}
+
+#[test]
+fn plain_show_serves_raw_when_only_the_notice_exceeds_the_budget() {
+    let repo = source_fixture();
+    repo.commit_all("change x");
+    assert_notice_cost_selects_raw(&repo, "show");
+}
+
+fn assert_notice_cost_selects_raw(repo: &Repo, tool: &str) {
+    let raw = repo.raw(&[tool]);
+    // A full index changes the raw patch, not the short view.
+    let wide = repo.skim(&[tool, "--full-index"]);
+    assert!(raw.status.success() && wide.status.success());
+    let raw_text = text(&raw.stdout);
+    let view = text(&wide.stdout);
+    let notice = text(&wide.stderr);
+    assert_has(&view, "a.rs (modified)");
+    assert_has(&notice, "index lines");
+    let raw_text = raw_text.trim();
+    let view = view.trim();
+    let counter = rskim_tokens::counter_for_model("gpt-4").unwrap();
+    assert!(view.len() < raw_text.len() && counter.count(view) < counter.count(raw_text));
+    assert!(view.len() + notice.trim_end().len() >= raw_text.len());
+    let skim = repo.skim(&[tool]);
+    assert_eq!(skim.stdout, raw.stdout, "{tool} stdout");
+    assert_eq!(skim.stderr, raw.stderr, "{tool} stderr");
+    assert_eq!(skim.status, raw.status, "{tool} status");
+}
+
+#[test]
+fn diff_notice_does_not_claim_kept_text_hunk_headers() {
+    let repo = Repo::new();
+    let path = format!("{}.txt", "long-file-name-".repeat(8));
+    let old: String = (1..=25).map(|n| format!("line {n}\n")).collect();
+    repo.write(&path, &old);
+    repo.commit_all("base");
+    repo.write(
+        &path,
+        &old.replace("line 3\n", "@@ content\n")
+            .replace("line 23\n", "index content\n"),
+    );
+
+    let raw = repo.raw(&["diff"]);
+    let skim = repo.skim(&["diff"]);
+    assert!(raw.status.success() && skim.status.success());
+    let raw_text = text(&raw.stdout);
+    let hunks: Vec<_> = raw_text
+        .lines()
+        .filter(|line| line.starts_with("@@ "))
+        .collect();
+    assert_eq!(hunks.len(), 2);
+    let view = text(&skim.stdout);
+    for hunk in hunks {
+        assert!(view.lines().any(|line| line == hunk), "missing {hunk:?}");
+    }
+    let notice = text(&skim.stderr);
+    assert_has(&notice, "index lines");
+    assert!(!notice.contains("original hunk headers"), "{notice}");
+}
+
+#[test]
+fn diff_pure_rename_discloses_similarity_or_serves_raw() {
+    let repo = Repo::new();
+    repo.write("old.txt", "same content\n");
+    repo.commit_all("base");
+    repo.git(&["mv", "old.txt", "new.txt"]);
+
+    let args = ["diff", "--cached", "-M"];
+    let raw = repo.raw(&args);
+    let skim = repo.skim(&args);
+    assert!(raw.status.success() && skim.status.success());
+    assert_has(&text(&raw.stdout), "similarity index 100%");
+    if skim.stdout == raw.stdout {
+        assert_raw(&skim, &raw);
+    } else {
+        assert_has(&text(&skim.stderr), "similarity lines");
+        assert!(skim.stdout.len() + skim.stderr.len() <= raw.stdout.len());
+    }
 }
 
 #[cfg(unix)]
@@ -536,10 +624,12 @@ fn diff_shows_the_warning_of_git_byte_for_byte() {
     let repo = source_fixture();
     repo.git(&["config", "core.autocrlf", "true"]);
 
-    let raw = repo.raw(&["diff"]);
-    let skim = repo.skim(&["diff"]);
+    let args = ["diff", "--full-index"];
+    let raw = repo.raw(&args);
+    let skim = repo.skim(&args);
     assert_has(&text(&raw.stderr), "warning:");
-    assert_eq!(text(&skim.stderr), text(&raw.stderr));
+    let notice = skim.stderr.strip_prefix(raw.stderr.as_slice()).unwrap();
+    assert_has(&text(notice), "[skim] git diff:");
     assert_has(&text(&skim.stdout), "a.rs (modified)");
 }
 
@@ -552,10 +642,14 @@ fn a_normal_show_stays_short_and_keeps_the_date() {
     let repo = source_fixture();
     repo.commit_all("change x");
 
-    let raw = repo.raw(&["show"]);
-    let skim = repo.skim(&["show"]);
+    let args = ["show", "--full-index"];
+    let raw = repo.raw(&args);
+    let skim = repo.skim(&args);
     let out = text(&skim.stdout);
-    assert!(skim.stdout.len() < raw.stdout.len(), "{out}");
+    assert!(
+        skim.stdout.len() + skim.stderr.len() < raw.stdout.len(),
+        "{out}"
+    );
     assert_has(&out, "a.rs (modified)");
     assert_has(&out, "Thu Jan 2 03:04:05 2020");
 }

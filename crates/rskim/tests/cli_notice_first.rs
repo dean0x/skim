@@ -33,7 +33,8 @@ struct Call<'a> {
 
 fn base_command(dir: &Path, call: Call<'_>) -> Command {
     let mut cmd = Command::new(common::skim_bin());
-    cmd.current_dir(dir)
+    common::search_repo::isolate_git(&mut cmd)
+        .current_dir(dir)
         .args(call.args)
         .env("SKIM_DISABLE_ANALYTICS", "1")
         .env("NO_COLOR", "1")
@@ -290,39 +291,41 @@ fn unbounded_file_list_puts_the_aggregate_notice_first() {
 // Wrapped commands
 // ============================================================================
 
-/// Seed a git repo with one commit of `files`. Raw git runs by absolute path
-/// (PF-026), so a live rewrite hook cannot intercept the setup.
+/// Run Git by absolute path so a live rewrite hook cannot intercept the setup.
+fn fixture_git(dir: &Path, args: &[&str]) {
+    let mut cmd = Command::new("/usr/bin/git");
+    let output = common::search_repo::isolate_git(&mut cmd)
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        // An old commit has the same relative date in both runs.
+        .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+        .env_remove("SKIM_PASSTHROUGH")
+        .output()
+        .expect("/usr/bin/git must be available");
+    assert!(output.status.success(), "git {args:?}: {:?}", output.stderr);
+}
+
+/// Seed a Git repo with one commit of `files`.
 fn git_repo(dir: &Path, files: &[(&str, String)]) {
-    let git = |args: &[&str]| {
-        let ok = Command::new("/usr/bin/git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            // `git log` shows the age of a commit. The age of an old commit is the same
-            // in both runs of a test.
-            .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
-            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
-            .env_remove("SKIM_PASSTHROUGH")
-            .output()
-            .expect("/usr/bin/git must be available")
-            .status
-            .success();
-        assert!(ok, "git {args:?} failed");
-    };
-    git(&["init", "-q", "-b", "main"]);
+    fixture_git(dir, &["init", "-q", "-b", "main"]);
     for (name, text) in files {
         fs::write(dir.join(name), text).unwrap();
     }
     fs::write(dir.join(".gitignore"), ".skim-cache/\n.joined-output\n").unwrap();
-    git(&["add", "."]);
-    git(&[
-        "commit",
-        "-qm",
-        "seed commit with a reasonably long subject line",
-    ]);
+    fixture_git(dir, &["add", "."]);
+    fixture_git(
+        dir,
+        &[
+            "commit",
+            "-qm",
+            "seed commit with a reasonably long subject line",
+        ],
+    );
 }
 
 /// The view of ESLint does not say that `--fix` can change the finding, so it has the hint.
@@ -487,6 +490,34 @@ fn git_log_json_marker_comes_before_the_envelope() {
 }
 
 #[test]
+fn git_log_text_notice_comes_before_the_first_commit() {
+    let dir = TempDir::new().unwrap();
+    git_repo(dir.path(), &[]);
+    fixture_git(
+        dir.path(),
+        &[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "first result",
+            "-m",
+            &"body text ".repeat(40),
+        ],
+    );
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["git", "log"],
+            ..Call::default()
+        },
+    );
+    assert_eq!(runs.code, Some(0));
+    assert!(runs.stdout.lines().next().unwrap().contains("first result"));
+    assert!(runs.stderr.contains("commit bodies are hidden"));
+    assert_notice_first(&runs);
+}
+
+#[test]
 fn git_show_blob_view_marker_comes_before_the_view() {
     let dir = TempDir::new().unwrap();
     git_repo(dir.path(), &[("big.rs", rust_source(900))]);
@@ -505,6 +536,87 @@ fn git_show_blob_view_marker_comes_before_the_view() {
         runs.stdout.len()
     );
     assert_line_first(&runs, "[skim] structure view");
+}
+
+#[test]
+fn git_patch_view_notice_comes_before_the_view() {
+    let dir = TempDir::new().unwrap();
+    let names: Vec<String> = (0..12).map(|i| format!("file_{i:02}.txt")).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), "old\n".into()))
+        .collect();
+    git_repo(dir.path(), &files);
+    for name in &names {
+        fs::write(dir.path().join(name), "new\n").unwrap();
+    }
+    for (tool, parts) in [
+        (
+            "show",
+            "full commit hash, index lines and original hunk headers",
+        ),
+        ("diff", "index lines and original hunk headers"),
+    ] {
+        let runs = run_both_ways(
+            dir.path(),
+            Call {
+                args: &["git", tool],
+                envs: &[],
+                stdin: None,
+            },
+        );
+        assert_eq!(runs.code, Some(0));
+        let notice =
+            format!("[skim] git {tool}: {parts} are hidden — SKIM_PASSTHROUGH=1 for full output");
+        assert_line_first(&runs, &notice);
+        assert_eq!(runs.stderr.trim_end(), notice);
+    }
+}
+
+#[test]
+fn graph_cut_line_notice_comes_before_the_first_caller() {
+    let dir = TempDir::new().unwrap();
+    let source = format!(
+        "fn target() {{}}\nfn caller() {{ target(); /* {} */ }}\n",
+        "x".repeat(350)
+    );
+    git_repo(dir.path(), &[("src.rs", source)]);
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["graph", "callers", "target"],
+            ..Call::default()
+        },
+    );
+    assert_eq!(runs.code, Some(0));
+    assert!(runs.stdout.contains("src.rs:2: [caller]") && runs.stdout.contains("…[+"));
+    assert_line_first(&runs, "skim graph: cut lines: skim FILE --mode full");
+}
+
+#[test]
+fn search_cut_line_notice_comes_before_the_first_hit() {
+    let dir = TempDir::new().unwrap();
+    git_repo(
+        dir.path(),
+        &[(
+            "src.rs",
+            format!("fn run() {{ needle(); /* {} */ }}\n", "x".repeat(350)),
+        )],
+    );
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["search", "--all", "needle"],
+            ..Call::default()
+        },
+    );
+    assert_eq!(runs.code, Some(0));
+    assert!(
+        runs.stdout.contains("src.rs:1:") && runs.stdout.contains("…[+"),
+        "{:?}",
+        runs.stdout
+    );
+    assert_line_first(&runs, "skim search: cut lines: skim FILE --mode full");
 }
 
 #[test]

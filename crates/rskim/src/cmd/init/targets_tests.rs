@@ -339,7 +339,7 @@ fn install_writes_each_installed_agent_a_file_with_its_frontmatter() {
         );
         assert_eq!(text, expected, "{}", agent.name);
         assert!(
-            !text.contains("### Command wrapping"),
+            !text.to_ascii_lowercase().contains("hook"),
             "{}: a hook claim in a file of an agent with no hook",
             agent.name
         );

@@ -742,6 +742,26 @@ fn cat_compresses_the_given_text_not_the_file_and_keeps_escape_bytes() {
     assert!(post(&call("cat a.d.ts b.d.ts", &declaration_source())).is_none());
 }
 
+#[test]
+fn cat_squeeze_flags_leave_both_hook_surfaces_raw() {
+    let before = |command: &str| {
+        let mut input = common::claude_hook_input(command);
+        input["permission_mode"] = json!("default");
+        bounded_hook_for(&input)
+    };
+    let source = declaration_source();
+    assert!(before("cat lib.d.ts").is_some());
+    assert!(post(&call("cat lib.d.ts", &source)).is_some());
+    for flag in ["-s", "-sn", "--squeeze-blank"] {
+        let command = format!("cat {flag} lib.d.ts");
+        assert!(before(&command).is_none(), "pre-run: {command}");
+        assert!(
+            post(&call(&command, &source)).is_none(),
+            "after-run: {command}"
+        );
+    }
+}
+
 /// #757: the text that `cat` of a code file printed stays as it is.
 #[test]
 fn cat_of_a_code_file_stays_raw() {

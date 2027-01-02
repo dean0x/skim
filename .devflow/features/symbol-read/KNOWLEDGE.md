@@ -117,6 +117,8 @@ For `Language::TypeScript` and the extension `tsx` (any case) it loads the TSX g
 
 For an unknown language, the error suggests `--language`. For the Markdown nesting limit, `process_symbol_file` maps only the complexity error tagged `MARKDOWN_NESTING_WHAT` to `Unsupported`. It prints no file text. The message names the limit and gives the remedy: `omit --symbol, or use --max-lines`.
 
+If a regular file is too large or is not UTF-8, the read gives the full-output hint. Passthrough gives the whole file, not the symbol.
+
 `SymbolRead` is not a `ProcessResult`. `ProcessResult` feeds the analytics row, and that row would count the selection as a token saving. `run_symbol_read` records no row.
 
 ### Selection and rendering (`symbol.rs`)

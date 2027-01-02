@@ -91,14 +91,48 @@ fn file_and_symbol_reads_reject_invalid_sources_after_a_cached_read() {
 
     fs::write(&path, b"fn value() {\xff}\n").unwrap();
     set_mtime(&path, modified);
-    assert_read_errors(home.path(), &path, &modes, "valid UTF-8");
+    assert_read_errors(
+        home.path(),
+        &path,
+        &modes,
+        "stream did not contain valid UTF-8; SKIM_PASSTHROUGH=1 for full output",
+    );
+    for args in modes {
+        let raw = common::skim_sandboxed(home.path())
+            .env("SKIM_PASSTHROUGH", "1")
+            .arg(&path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(raw.status.success());
+        assert!(raw.stderr.is_empty());
+        assert_eq!(raw.stdout, b"fn value() {\xff}\n");
+    }
 
     fs::File::create(&path)
         .unwrap()
         .set_len(50 * 1024 * 1024 + 1)
         .unwrap();
     set_mtime(&path, modified);
-    assert_read_errors(home.path(), &path, &modes, "File too large");
+    assert_read_errors(
+        home.path(),
+        &path,
+        &modes,
+        "File too large: 52428801 bytes exceeds maximum of 52428800 bytes (50MB); SKIM_PASSTHROUGH=1 for full output",
+    );
+    let output_path = home.path().join("raw.bin");
+    let raw = common::skim_sandboxed_std(home.path(), &common::skim_bin())
+        .env("SKIM_PASSTHROUGH", "1")
+        .arg(&path)
+        .stdout(fs::File::create(&output_path).unwrap())
+        .output()
+        .unwrap();
+    assert!(raw.status.success());
+    assert!(raw.stderr.is_empty());
+    assert_eq!(
+        fs::metadata(output_path).unwrap().len(),
+        50 * 1024 * 1024 + 1
+    );
 
     fs::remove_file(&path).unwrap();
     let missing = fs::File::open(&path).unwrap_err();

@@ -1603,29 +1603,12 @@ fn test_init_creates_guidance() {
         "CLAUDE.md should be created with guidance"
     );
     let content = fs::read_to_string(&claude_md).unwrap();
-    assert!(
-        content.contains("<!-- skim-start"),
-        "CLAUDE.md should contain skim guidance section"
+    let expected = include_str!("fixtures/cmd/init/hook-guide.md").replacen(
+        "<!-- skim-start v3.21.0 -->",
+        concat!("<!-- skim-start v", env!("CARGO_PKG_VERSION"), " -->"),
+        1,
     );
-    assert!(
-        content.contains("<!-- skim-end -->"),
-        "CLAUDE.md should have closing marker"
-    );
-    assert!(
-        content.contains("skim") || content.contains("rskim"),
-        "Guidance should reference skim or rskim"
-    );
-    for fact in [
-        "below 29,000",
-        "`--symbol NAME`",
-        "`--max-lines N`",
-        "`SKIM_PASSTHROUGH=1` for raw output",
-    ] {
-        assert!(
-            content.contains(fact),
-            "installed guidance must say {fact:?}"
-        );
-    }
+    assert_eq!(content, expected);
 }
 
 #[test]
@@ -2938,7 +2921,7 @@ fn test_project_claude_link_uses_the_shared_agents_file_and_stays_current_in_bot
     let current = fs::read_to_string(&agents).unwrap();
     assert!(current.starts_with("user instructions\n"));
     assert_eq!(current.matches("<!-- skim-start").count(), 1);
-    assert!(!current.contains("## Command wrapping"));
+    assert!(!current.to_ascii_lowercase().contains("hook"));
     let before = snapshot_tree(&project);
 
     for agent in ["claude-code", "codex"] {
@@ -3013,29 +2996,11 @@ fn test_init_guidance_upgrade_updates_stale_version() {
         "CLAUDE.md should exist after initial install"
     );
 
-    // Step 2: manually overwrite the guidance section with an old version marker
     let content = fs::read_to_string(&claude_md).unwrap();
-    assert!(
-        content.contains("<!-- skim-start"),
-        "Initial install should have created a skim-start marker"
-    );
-    // Replace the versioned marker with an obviously stale one
-    let stale_content = {
-        let start = content
-            .find("<!-- skim-start")
-            .expect("start marker must exist");
-        let marker_end = content[start..]
-            .find(" -->")
-            .expect("marker closing must exist");
-        let mut s = content.clone();
-        s.replace_range(start..start + marker_end + 4, "<!-- skim-start v0.0.1 -->");
-        s
-    };
-    fs::write(&claude_md, &stale_content).unwrap();
-    assert!(
-        stale_content.contains("<!-- skim-start v0.0.1 -->"),
-        "Stale marker should be present after manual overwrite"
-    );
+    let before = "# User instructions\n\n";
+    let after = "\n# More user instructions\n";
+    let stale = "<!-- skim-start v0.0.1 -->\n### Command wrapping\n<!-- skim-end -->\n";
+    fs::write(&claude_md, format!("{before}{stale}{after}")).unwrap();
 
     // Step 3: re-run init --yes — should NOT say "Claude Code: no change"
     let output = sandbox
@@ -3054,22 +3019,9 @@ fn test_init_guidance_upgrade_updates_stale_version() {
         "Should not say 'Claude Code: no change' when guidance version is stale; got:\n{stdout}"
     );
 
-    // Step 4: verify the guidance was updated to the current version
     let updated = fs::read_to_string(&claude_md).unwrap();
-    assert!(
-        !updated.contains("v0.0.1"),
-        "Stale version marker should have been replaced"
-    );
-    assert!(
-        updated.contains("<!-- skim-start v"),
-        "Updated file should have a versioned skim-start marker"
-    );
-    // The new marker should not be the old stale version
-    let current_version = env!("CARGO_PKG_VERSION");
-    assert!(
-        updated.contains(&format!("<!-- skim-start v{current_version} -->")),
-        "Updated marker should reference the current binary version ({current_version})"
-    );
+    assert!(content.contains("\n**Search**\n"), "{content}");
+    assert_eq!(updated, format!("{before}{content}{after}"));
 }
 
 #[test]
@@ -5031,7 +4983,7 @@ fn assert_guidance_only_files_written(sandbox: &Sandbox) {
         );
         assert!(text.contains("### Search and read"), "{name}");
         assert!(
-            !text.contains("### Command wrapping"),
+            !text.to_ascii_lowercase().contains("hook"),
             "{name}: hook text in the file of an agent with no hook"
         );
         assert!(text.ends_with("<!-- skim-end -->\n"), "{name}");

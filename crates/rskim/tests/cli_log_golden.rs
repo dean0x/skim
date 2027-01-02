@@ -52,7 +52,7 @@ const STABLE_INPUT: &str = include_str!("fixtures/cmd/log/plaintext_mixed.txt");
 /// Captured from `./target/debug/skim log < plaintext_mixed.txt`. Each line of
 /// the input has a time, so the first line says that the view left them out.
 const GOLDEN_STABLE: &str = "12 lines \u{2192} 7 unique (3 duplicates removed); \
-times left out (--keep-timestamps keeps them)\n\
+times left out (--keep-timestamps keeps them); SKIM_PASSTHROUGH=1 for full output\n\
 2 debug lines hidden (skim log --debug-only)\n \
 INFO: server starting on port 8080\n \
 INFO: database connected to localhost:5432\n \
@@ -117,7 +117,8 @@ const COUNTERFIX_INPUT: &str =
 /// create enough savings (~22% byte reduction) to pass the #317 net-savings guard,
 /// so skim log emits the annotated compressed form (not passthrough). The P1.1
 /// invariant holds: X − Z − D = Y: 19 − 11 − 2 = 6.
-const GOLDEN_COUNTERFIX: &str = "19 lines \u{2192} 6 unique (11 duplicates removed)\n\
+const GOLDEN_COUNTERFIX: &str = "19 lines \u{2192} 6 unique (11 duplicates removed); \
+SKIM_PASSTHROUGH=1 for full output\n\
 2 debug lines hidden (skim log --debug-only)\n \
 ERROR: Operation failed\n\
 Traceback (most recent call last):\n\

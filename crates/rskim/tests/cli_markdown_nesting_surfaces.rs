@@ -111,17 +111,25 @@ fn git_diff_full_prints_only_the_hunk_at_the_markdown_limit() {
     commit(&repo, "Add report");
     repo.write("report.md", report("New notes"));
 
+    // The full index pays for the notice, so skim serves its view.
     // With no hunk context, only a successful parse can add the heading and fence.
     let working = run(skim_git(
         &mut repo.skim(),
         &repo,
-        &["diff", "--mode=full", "-U0"],
+        &["diff", "--mode=full", "--full-index", "-U0"],
     ));
     commit(&repo, "Update report");
     let revision = run(skim_git(
         &mut repo.skim(),
         &repo,
-        &["diff", "--mode=full", "-U0", "HEAD~1", "HEAD"],
+        &[
+            "diff",
+            "--mode=full",
+            "--full-index",
+            "-U0",
+            "HEAD~1",
+            "HEAD",
+        ],
     ));
     let expected = format!("report.md (modified)\n-4 {indent}Old notes\n+4 {indent}New notes\n");
     for output in [working, revision] {

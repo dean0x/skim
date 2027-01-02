@@ -754,12 +754,14 @@ fn test_line_numbers_multifile_headers_no_prefix() {
 
 #[test]
 fn test_guidance_content_mentions_line_numbers_flag() {
-    // The guidance content should mention -n or --line-numbers
-    // We test via the library helper (not the CLI) for simplicity
-    // This is an integration test that the content was updated
-    let output = skim_cmd().arg("init").arg("--help").output().unwrap();
-    // Just verify the command exists and works — guidance content is tested in unit tests
-    assert!(output.status.success() || !output.stdout.is_empty() || !output.stderr.is_empty());
+    let home = TempDir::new().unwrap();
+    common::skim_sandboxed(home.path())
+        .args(["init", "--agent", "claude-code", "--yes"])
+        .assert()
+        .success();
+
+    let guide = std::fs::read_to_string(home.path().join(".claude/CLAUDE.md")).unwrap();
+    assert!(guide.contains("Use `-n` / `--line-numbers` for source line numbers."));
 }
 
 // ============================================================================

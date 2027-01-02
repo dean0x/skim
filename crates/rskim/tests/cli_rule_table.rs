@@ -247,12 +247,22 @@ fn matches_with_flags(typed: &[&str], actual: &[&str]) -> bool {
 fn exact_call(typed: &[&str], calls: &[Vec<String>]) -> bool {
     let mut typed = typed.to_vec();
     typed[0] = typed[0].strip_prefix("./").unwrap_or(typed[0]);
-    // `git log` asks the config whether the typed command shows ref names.
-    let query = ["git", "config", "--get", "log.decorate"];
+    // `git log` asks the config for ref names and for a changed default format.
+    let queries: [&[&str]; 2] = [
+        &["git", "config", "--get", "log.decorate"],
+        &[
+            "git",
+            "config",
+            "--get-regexp",
+            r"^(format\.pretty|log\.abbrevcommit)$",
+        ],
+    ];
     let runs: Vec<Vec<&str>> = calls
         .iter()
         .map(|call| call.iter().map(String::as_str).collect())
-        .filter(|call: &Vec<&str>| !(typed.starts_with(&["git", "log"]) && call[..] == query))
+        .filter(|call: &Vec<&str>| {
+            !(typed.starts_with(&["git", "log"]) && queries.contains(&&call[..]))
+        })
         .collect();
     let [actual] = runs.as_slice() else {
         return false;

@@ -102,6 +102,7 @@ pub(crate) fn run(
     let mut result = compress_log(raw_input, &flags);
     if let ParseResult::Full(log) | ParseResult::Degraded(log, _) = &mut result {
         log.name_left_out_times("--keep-timestamps keeps them");
+        log.name_left_out_log_lines();
     }
 
     // Net-savings guard (Cluster C / #317):

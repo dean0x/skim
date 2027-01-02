@@ -193,6 +193,7 @@ struct Served {
     by_hop: Vec<usize>,
     changed: usize,
     text_hidden: usize,
+    has_cut_line: bool,
 }
 
 impl<'a> Report<'a> {
@@ -312,6 +313,7 @@ impl<'a> Report<'a> {
         &self,
         out: &mut dyn Write,
         reader: &mut UsageRead<impl FnMut(usize) -> Read>,
+        pre_notice: impl FnOnce(&str),
     ) -> io::Result<Vec<String>> {
         match &self.payload {
             Payload::Walk { view, walk, page } => WalkRender {
@@ -320,7 +322,7 @@ impl<'a> Report<'a> {
                 walk,
                 page,
             }
-            .write(out, reader),
+            .write(out, reader, pre_notice),
             Payload::Cycles { json, result } => CycleRender {
                 report: self,
                 result,
@@ -712,6 +714,7 @@ impl WalkRender<'_, '_> {
         &self,
         out: &mut dyn Write,
         reader: &mut UsageRead<impl FnMut(usize) -> Read>,
+        pre_notice: impl FnOnce(&str),
     ) -> io::Result<Vec<String>> {
         let mut served = Served {
             by_hop: vec![0; self.walk.hops.len()],
@@ -726,6 +729,9 @@ impl WalkRender<'_, '_> {
             self.write_json(out, reader, &mut served)
         } else {
             let text = self.text(reader, &mut served, MAX_STDOUT_CHARS);
+            if served.has_cut_line {
+                pre_notice(crate::output::CUT_LINE_NOTICE);
+            }
             out.write_all(text.as_bytes())?;
             Ok(self.notices(&served))
         }
@@ -799,6 +805,7 @@ impl WalkRender<'_, '_> {
             shown += 1;
             served.by_hop[n] += 1;
             served.changed += usize::from(usage.is_none());
+            served.has_cut_line |= usage.is_some_and(|(_, cut)| cut > 0);
         }
         served.text_hidden = page_count - shown;
         if let Some(marker) = self.text_cut(shown, page_count) {

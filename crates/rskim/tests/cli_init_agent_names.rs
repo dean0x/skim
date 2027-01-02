@@ -192,7 +192,7 @@ fn grok_build_gets_a_block_after_the_text_of_the_user() {
     assert!(!stdout.contains("Cursor"), "{stdout}");
     let text = read(home.path(), GROK_GUIDE);
     assert!(text.starts_with(&format!("{USER_TEXT}\n{START}")), "{text}");
-    assert!(!text.contains("### Command wrapping"), "{text}");
+    assert!(!text.to_ascii_lowercase().contains("hook"), "{text}");
     assert!(text.ends_with("<!-- skim-end -->\n"), "{text}");
 }
 

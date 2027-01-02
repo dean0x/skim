@@ -26,6 +26,9 @@ use crate::tokens;
 /// this via `use crate::output::ELISION_HINT` rather than defining their own.
 pub(crate) const ELISION_HINT: &str = "SKIM_PASSTHROUGH=1 for full output";
 
+/// How to read the source of a clipped search or graph row.
+pub(crate) const CUT_LINE_NOTICE: &str = "cut lines: skim FILE --mode full";
+
 /// Strict output ceiling in Unicode scalar values, not bytes.
 /// Claude Code persists output at about 30,000 characters and exposes a prefix.
 /// This margin assumes scalar-value counts; a UTF-16 limit consumes two units
@@ -824,26 +827,31 @@ pub(crate) fn elision_marker_unbounded(shown_desc: &str, unit: &str) -> String {
     elision_marker_unbounded_with_remedy(shown_desc, unit, ELISION_HINT)
 }
 
-/// Marker for a `git log` view that leaves out parts of commits (ADR-011 class
-/// 1): bodies, notes and the parent ids of merges. Each count is exact.
-///
-/// Returns `None` when the view leaves out none of them.
+/// Marker for the metadata and commit details that the short log omits.
 pub(crate) fn hidden_log_parts_marker(
+    full_hashes: bool,
     bodies: usize,
     notes: usize,
     merges: usize,
     commits: usize,
-) -> Option<String> {
-    let parts: Vec<String> = [
+) -> String {
+    let mut marker = String::from("[skim] git log: ");
+    if full_hashes {
+        marker.push_str("full hashes, ");
+    }
+    marker.push_str("exact dates and email addresses are hidden");
+    for (count, what, which) in [
         (bodies, "commit bodies are hidden", "have one"),
         (notes, "notes are hidden", "have one"),
         (merges, "merge parents are hidden", "are merges"),
-    ]
-    .into_iter()
-    .filter(|&(count, _, _)| count > 0)
-    .map(|(count, what, which)| format!("{what} ({count} of {commits} commits {which})"))
-    .collect();
-    (!parts.is_empty()).then(|| format!("[skim] git log: {} — {ELISION_HINT}", parts.join(", ")))
+    ] {
+        if count > 0 {
+            marker.push_str(&format!(", {what} ({count} of {commits} commits {which})"));
+        }
+    }
+    marker.push_str(" — ");
+    marker.push_str(ELISION_HINT);
+    marker
 }
 
 /// Canonical compressed-output hint emitted to stderr for a non-zero exit

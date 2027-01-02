@@ -564,19 +564,23 @@ fn try_cached_result(
 /// The read itself is bounded by [`read_capped`], because the metadata size is
 /// only a hint: a FIFO or a device (a symlink to `/dev/zero`, say) reports no
 /// size, and a regular file may grow between the stat and the read.
-fn read_and_validate(path: &Path) -> anyhow::Result<String> {
-    // Pre-read size guard: bail before allocating if the file is already over the limit.
-    if let Ok(meta) = fs::metadata(path)
-        && meta.len() as usize > MAX_INPUT_SIZE
+fn read_and_validate(path: &Path, user_read: bool) -> anyhow::Result<String> {
+    let meta = fs::metadata(path).ok();
+    // A fresh raw read is a remedy for a regular file, not a device or pipe.
+    let hint = (user_read && meta.as_ref().is_some_and(fs::Metadata::is_file))
+        .then(|| format!("; {}", crate::output::ELISION_HINT));
+    let hint = hint.as_deref().unwrap_or_default();
+    if let Some(meta) = meta
+        && meta.len() > MAX_INPUT_SIZE as u64
     {
         anyhow::bail!(
-            "File too large: {} bytes exceeds maximum of {} bytes ({}MB)",
+            "File too large: {} bytes exceeds maximum of {} bytes ({}MB){hint}",
             meta.len(),
             MAX_INPUT_SIZE,
             MAX_INPUT_SIZE / 1024 / 1024
         );
     }
-    read_capped(fs::File::open(path)?, MAX_INPUT_SIZE)
+    read_capped(fs::File::open(path)?, MAX_INPUT_SIZE, hint)
 }
 
 /// Read UTF-8 text from `reader` and fail when it holds more than `limit` bytes.
@@ -584,12 +588,12 @@ fn read_and_validate(path: &Path) -> anyhow::Result<String> {
 /// Reads at most `limit + 1` bytes, so the memory use is bounded for a source
 /// that never ends. The bytes are checked against the limit before they are
 /// decoded, so a read cut inside a multi-byte character still reports the size.
-fn read_capped(reader: impl Read, limit: usize) -> anyhow::Result<String> {
+fn read_capped(reader: impl Read, limit: usize, hint: &str) -> anyhow::Result<String> {
     let mut bytes = Vec::new();
     reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
         anyhow::bail!(
-            "File too large: {} bytes exceeds maximum of {} bytes ({}MB)",
+            "File too large: {} bytes exceeds maximum of {} bytes ({}MB){hint}",
             bytes.len(),
             limit,
             limit / 1024 / 1024
@@ -598,7 +602,7 @@ fn read_capped(reader: impl Read, limit: usize) -> anyhow::Result<String> {
     String::from_utf8(bytes).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "stream did not contain valid UTF-8",
+            format!("stream did not contain valid UTF-8{hint}"),
         )
         .into()
     })
@@ -1712,7 +1716,7 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
     let view_notice = view_notice_absolute(&options);
     let notice_bytes = view_notice_cache_bytes(view_notice.as_deref());
 
-    let contents = read_and_validate(path)?;
+    let contents = read_and_validate(path, true)?;
     if let Some(result) = try_cached_result(path, &contents, &options, notice_bytes) {
         return Ok(result);
     }
@@ -1964,7 +1968,7 @@ pub(crate) fn process_symbol_file(
         symbol::require_supported(language, path)?;
     }
 
-    let contents = read_and_validate(path)?;
+    let contents = read_and_validate(path, true)?;
     let key = cache::CacheKeyParams {
         path,
         source: &contents,
@@ -2140,7 +2144,7 @@ pub(crate) fn write_symbol_result(result: &SymbolRead, show_stats: bool) -> anyh
 /// analytics re-read path (`analytics::RawSource::Reread`).  Reuses the
 /// 50 MB guard and naturally rejects TOCTOU-grown files.
 pub(crate) fn read_source(path: &std::path::Path) -> anyhow::Result<String> {
-    read_and_validate(path)
+    read_and_validate(path, false)
 }
 
 #[cfg(test)]
@@ -2910,7 +2914,7 @@ mod tests {
 
     #[test]
     fn read_and_validate_rejects_nonexistent_file() {
-        let result = read_and_validate(Path::new("/nonexistent/file.txt"));
+        let result = read_and_validate(Path::new("/nonexistent/file.txt"), true);
         assert!(result.is_err());
     }
 
@@ -2941,7 +2945,7 @@ mod tests {
             trip_at: 64 * 1024,
         };
 
-        let error = read_capped(source, 1024).unwrap_err().to_string();
+        let error = read_capped(source, 1024, "").unwrap_err().to_string();
 
         assert!(
             error.starts_with("File too large: 1025 bytes exceeds maximum of 1024 bytes"),
@@ -2951,8 +2955,11 @@ mod tests {
 
     #[test]
     fn read_capped_accepts_text_of_exactly_the_limit_and_refuses_one_byte_more() {
-        assert_eq!(read_capped(&b"abcd"[..], 4).unwrap(), "abcd");
-        assert!(read_capped(&b"abcde"[..], 4).is_err());
+        assert_eq!(read_capped(&b"abcd"[..], 4, "").unwrap(), "abcd");
+        let hint = "; read the file directly for full text";
+        let error = read_capped(&b"abcde"[..], 4, hint).unwrap_err().to_string();
+        assert!(error.starts_with("File too large: 5 bytes exceeds maximum of 4 bytes"));
+        assert!(error.ends_with(hint));
     }
 
     #[test]
@@ -2961,14 +2968,14 @@ mod tests {
         // the first half of the third character.
         let text = "ééééé";
 
-        let error = read_capped(text.as_bytes(), 4).unwrap_err().to_string();
+        let error = read_capped(text.as_bytes(), 4, "").unwrap_err().to_string();
 
         assert!(error.starts_with("File too large:"), "error: {error}");
     }
 
     #[test]
     fn read_capped_still_refuses_text_that_is_not_utf8() {
-        let error = read_capped(&[0xff_u8, 0xfe][..], 16)
+        let error = read_capped(&[0xff_u8, 0xfe][..], 16, "")
             .unwrap_err()
             .to_string();
 
@@ -2984,7 +2991,7 @@ mod tests {
         let link = dir.path().join("zero.rs");
         std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
 
-        let error = read_and_validate(&link).unwrap_err().to_string();
+        let error = read_and_validate(&link, true).unwrap_err().to_string();
 
         assert_eq!(
             error,
@@ -3010,7 +3017,7 @@ mod tests {
             std::thread::spawn(move || fs::write(fifo, "fn a() {}\n").unwrap())
         };
 
-        let contents = read_and_validate(&fifo).unwrap();
+        let contents = read_and_validate(&fifo, true).unwrap();
 
         writer.join().unwrap();
         assert_eq!(contents, "fn a() {}\n");

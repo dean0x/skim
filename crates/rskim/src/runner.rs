@@ -174,6 +174,26 @@ impl CommandRunner {
         args: &[&str],
         env_vars: &[(&str, &str)],
     ) -> anyhow::Result<CommandOutput> {
+        self.run_with_env_changes(program, args, env_vars, None)
+    }
+
+    /// Capture the command with one inherited variable removed.
+    pub(crate) fn run_without_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        key: &str,
+    ) -> anyhow::Result<CommandOutput> {
+        self.run_with_env_changes(program, args, &[], Some(key))
+    }
+
+    fn run_with_env_changes(
+        &self,
+        program: &str,
+        args: &[&str],
+        env_vars: &[(&str, &str)],
+        removed: Option<&str>,
+    ) -> anyhow::Result<CommandOutput> {
         ensure_chain_open()?;
         let start = Instant::now();
 
@@ -185,6 +205,9 @@ impl CommandRunner {
 
         for (key, value) in env_vars {
             cmd.env(key, value);
+        }
+        if let Some(key) = removed {
+            cmd.env_remove(key);
         }
 
         let child = cmd.spawn().map_err(|source| RunnerError::SpawnFailed {
