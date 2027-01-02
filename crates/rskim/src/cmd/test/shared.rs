@@ -165,7 +165,7 @@ where
 
     let view = match &result {
         ParseResult::Full(_) | ParseResult::Degraded(..) => {
-            let notice = failed.then(|| compressed_output_hint(code.into()));
+            let notice = compressed_output_hint(code.into());
             let context = if failed {
                 failure_context_body(&raw_output)
             } else {
@@ -173,11 +173,11 @@ where
             };
             let view = View::new(result.content(), notice, context.as_deref());
             let shows = match exit_source {
-                // Piped text has no plain command, so only the summary counts.
-                ExitSource::Stdin => {
+                // Failed piped text has no plain command, so only the summary counts.
+                ExitSource::Stdin if failed => {
                     savings_decision(&raw_output, result.content()) == SavingsDecision::Keep
                 }
-                ExitSource::Process(_) => view.is_smaller_than(&raw_output),
+                _ => view.is_smaller_than(&raw_output),
             };
             shows.then_some(view)
         }
@@ -551,14 +551,14 @@ pub(super) fn context_shows_the_rest(
 
 /// What the reader gets of a run with a summary.
 pub(super) struct View {
-    /// The line about what the view hides. For a failed run that is the hint.
-    notice: Option<String>,
+    /// The line that names the way to the full text.
+    notice: String,
     /// The summary, and the failure context below it.
     body: String,
 }
 
 impl View {
-    pub(super) fn new(summary: &str, notice: Option<String>, context: Option<&str>) -> Self {
+    pub(super) fn new(summary: &str, notice: String, context: Option<&str>) -> Self {
         let body = match context {
             Some(context) => format!("{summary}\n\n--- failure context ---\n{context}"),
             None => summary.to_string(),
@@ -569,8 +569,7 @@ impl View {
     /// Whether the view is smaller than the text of the tool. Each line of the view
     /// counts. The stderr of a failed run follows both, so it is in neither side.
     pub(super) fn is_smaller_than(&self, raw: &str) -> bool {
-        let notice = self.notice.as_deref().unwrap_or_default();
-        let view = format!("{notice}\n{}", self.body);
+        let view = format!("{}\n{}", self.notice, self.body);
         savings_decision(raw, &view) == SavingsDecision::Keep
     }
 
@@ -578,10 +577,8 @@ impl View {
     /// streams in write order and show only the start of a large output. The notice
     /// tells about a loss, so it does not depend on the debug mode.
     pub(super) fn write(&self) -> anyhow::Result<StdoutStatus> {
-        if let Some(notice) = &self.notice {
-            // A closed stderr is no reason to fail the command.
-            let _ = write_line_to_stderr(notice);
-        }
+        // A closed stderr is no reason to fail the command.
+        let _ = write_line_to_stderr(&self.notice);
         write_line_to_stdout(&self.body)
     }
 }

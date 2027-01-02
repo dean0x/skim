@@ -265,7 +265,10 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         let unit = if issues.len() == 1 { "note" } else { "notes" };
         let list = list_issues("mypy", &issues, &[], "");
         let text = format!("mypy 0 errors, {} {unit}\n{list}", issues.len());
-        return Some(group_report("mypy", issues, reads_all).with_text(text));
+        let mut report = group_report("mypy", issues, reads_all).with_text(text.clone());
+        // The text has each note, so it needs no hint about more output.
+        report.list = Some((text, true));
+        return Some(report);
     }
     Some(report_with_list("mypy", issues, &[], "", reads_all).whole_list_if(true))
 }

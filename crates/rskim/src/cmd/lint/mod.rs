@@ -111,8 +111,7 @@ fn clean_report(
 /// answer, so both get the summary line.
 ///
 /// Of a report with a summary and a list the shorter one shows. The line about more output
-/// counts for the one that hides something. A linter in [`CLEARLY_SHORTER`] gets this line
-/// also for a run that passed.
+/// counts for the one that hides something, also in a run that passed.
 ///
 /// Piped text gives exit code 1 if it shows a failed run. Only for biome does skim read that.
 fn run_linter(
@@ -161,6 +160,9 @@ fn run_linter_on(
         };
         let clean = matches!(&parsed, ParseResult::Full(report) if report.is_proven_clean());
         let no_files = matches!(&parsed, ParseResult::Full(report) if report.checked_no_files());
+        // The reader never sees the JSON that skim added. Without a finding it has nothing more.
+        let hides_nothing =
+            json_added && matches!(&parsed, ParseResult::Full(report) if report.groups.is_empty());
         let gives_reason = may_give_reason && !output.stderr.trim().is_empty();
         let parsed = parsed.map(|report| {
             if may_be_silent && clean {
@@ -189,7 +191,7 @@ fn run_linter_on(
         // With these options the plain text of mypy has columns or source lines too.
         let shows_more = |arg: &String| arg == "--pretty" || arg.starts_with("--show-");
         // The data for `--json` has no text of the tool, and less than the list.
-        let mut omission = match may_be_silent && clean && !ctx.json_output {
+        let mut omission = match hides_nothing && !ctx.json_output {
             true => Omission::Nothing,
             false => Omission::Unproven,
         };

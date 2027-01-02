@@ -149,7 +149,7 @@ pub(crate) fn run(
     result = result.map(|report| report.with_lines(&added.join("\n")));
 
     let code = exit_source.code(failed);
-    let notice = failed.then(|| crate::output::compressed_output_hint(code.into()));
+    let notice = crate::output::compressed_output_hint(code.into());
     let context = Some(rest.trim_end()).filter(|rest| failed && !rest.is_empty());
     let view = View::new(result.content(), notice, context);
     // The text of plain `go test` does not name the skipped tests of a run that
@@ -158,11 +158,7 @@ pub(crate) fn run(
     let only_summary_counts_skips = !failed
         && coverage.is_empty()
         && matches!(&result, ParseResult::Full(report) if report.summary.skip > 0);
-    if spawned
-        && (events.is_some() || failed)
-        && !only_summary_counts_skips
-        && !view.is_smaller_than(raw)
-    {
+    if (spawned || !failed) && !only_summary_counts_skips && !view.is_smaller_than(raw) {
         result = ParseResult::Passthrough(raw.to_string());
     }
 

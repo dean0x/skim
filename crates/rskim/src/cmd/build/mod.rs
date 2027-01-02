@@ -334,6 +334,10 @@ pub(super) fn run_parsed_command(
             rolled_up,
         ));
         notices.push('\n');
+    } else if !source.child_failed() {
+        // The steps of the build are left out.
+        notices.push_str(&crate::output::compressed_output_hint(0));
+        notices.push('\n');
     }
 
     let tier_name = result.tier_name();
