@@ -26,7 +26,7 @@ For `docker` and `kubectl`, only `logs` (also `docker compose logs`) has a short
 
 Only `gh run watch` has a shorter view among the `gh` commands. Each other `gh` command prints what `gh` prints.
 
-If skim cannot make the output shorter, it prints the output of the tool. For the raw output of one command, set `SKIM_PASSTHROUGH=1`:
+If skim cannot make the output shorter, it prints the output of the tool. If the short output of a test run, build, linter or package command hides something, a `[skim]` line on stderr tells you how to get the full text. For the raw output of one command, set `SKIM_PASSTHROUGH=1`:
 
 ```bash
 SKIM_PASSTHROUGH=1 skim cargo test
