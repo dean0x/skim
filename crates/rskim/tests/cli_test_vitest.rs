@@ -242,7 +242,10 @@ fn the_text_of_a_run_that_passes_gives_the_summary() {
     let run = vitest.skim(&["vitest", "run"]);
 
     let summary = "pass: 1 fail: 0 skip: 1\n".to_string();
-    assert_eq!(run, (Some(0), summary, String::new()));
+    assert_eq!(
+        run,
+        (Some(0), summary, common::PASSED_VIEW_NOTICE.to_string())
+    );
 }
 
 #[cfg(unix)]
@@ -285,7 +288,12 @@ fn the_line_about_a_report_file_stays() {
 
         let run = vitest.skim(&["vitest", "run"]);
 
-        assert_eq!(run, (Some(code), expected, String::new()));
+        let notice = if code == 0 {
+            common::PASSED_VIEW_NOTICE
+        } else {
+            ""
+        };
+        assert_eq!(run, (Some(code), expected, notice.to_string()));
     }
 }
 

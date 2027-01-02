@@ -305,24 +305,21 @@ fn a_run_that_passes_shows_the_count_of_its_skipped_tests() {
         0,
     );
     assert_eq!(run.stdout, "pass: 1 fail: 0 skip: 1 150ms\n");
-    assert_eq!(run.stderr, "");
+    assert_eq!(run.stderr, common::PASSED_VIEW_NOTICE);
     assert_eq!(run.code, Some(0));
 }
 
-/// Without a skipped test the shorter text wins: the line of go or the summary.
+/// A single package can be shorter than the summary and its notice.
 #[cfg(unix)]
 #[test]
-fn a_run_that_passes_without_skipped_tests_shows_the_shorter_text() {
+fn a_short_go_report_stays_raw_without_a_notice() {
     let passed = [("TestAdd", "pass"), ("TestSub", "pass")];
-    for (package, summary) in [
-        ("ex.com/a", None),
-        (LONG_PACKAGE, Some("pass: 2 fail: 0 skip: 0 150ms\n")),
-    ] {
+    for package in ["ex.com/a", LONG_PACKAGE] {
         let ok = format!("ok  \t{package}\t0.150s");
         let text = format!("{ok}\n");
         let events = passed_package(package, &passed, &[&ok]);
         let run = run_fake_go(&["./..."], &events, &text, "", 0);
-        assert_eq!(run.stdout, summary.unwrap_or(&text), "{package}");
+        assert_eq!(run.stdout, text, "{package}");
         assert_eq!(run.stderr, "", "{package}");
         assert_eq!(run.code, Some(0), "{package}");
     }
@@ -339,16 +336,17 @@ fn a_run_that_passes_shows_or_names_the_warnings_of_go() {
     let long: Vec<&str> = long.iter().map(String::as_str).collect();
     let (short, passed) = (ok("ex.com/a"), [("TestAdd", "pass")]);
     let skipped = [("TestAdd", "pass"), ("TestServer", "skip")];
+    let with_notice = format!("{}{warning}", common::PASSED_VIEW_NOTICE);
     for (events, stdout, stderr) in [
         (
             passed_package(LONG_PACKAGE, &passed, &long),
             "pass: 1 fail: 0 skip: 0 150ms\n".to_string(),
-            warning,
+            with_notice.as_str(),
         ),
         (
             passed_package("ex.com/a", &skipped, &[&short]),
             "pass: 1 fail: 0 skip: 1 150ms\n".to_string(),
-            warning,
+            with_notice.as_str(),
         ),
         (
             passed_package("ex.com/a", &passed, &[&short]),
@@ -391,13 +389,20 @@ fn a_run_that_passes_shows_the_coverage_of_each_package() {
         ("db", "coverage: 7.5% of statements in ./..."),
         ("mail", "coverage: [no statements]"),
         ("web", "coverage: 0.0% of statements [no tests to run]"),
+        ("component-1", "coverage: 15.0% of statements"),
+        ("component-2", "coverage: 15.0% of statements"),
+        ("component-3", "coverage: 15.0% of statements"),
+        ("component-4", "coverage: 15.0% of statements"),
+        ("component-5", "coverage: 15.0% of statements"),
     ];
-    for count in 1..=packages.len() {
+    for count in [1, 2, 3, 4, packages.len()] {
+        let short = count < packages.len();
         let packages = &packages[..count];
         let (events, text) = covered(packages);
         let run = run_fake_go(&["-cover", "./..."], &events, &text, "", 0);
-        if count < 3 {
+        let notice = if short {
             assert_eq!(run.stdout, text);
+            ""
         } else {
             let lines: String = packages
                 .iter()
@@ -407,8 +412,9 @@ fn a_run_that_passes_shows_the_coverage_of_each_package() {
             let expected = format!("pass: {count} fail: 0 skip: 0 ");
             assert!(counts.starts_with(&expected), "{counts}");
             assert_eq!(below, lines);
-        }
-        assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+            common::PASSED_VIEW_NOTICE
+        };
+        assert_eq!((run.stderr.as_str(), run.code), (notice, Some(0)));
     }
 }
 
@@ -419,7 +425,7 @@ fn a_run_that_passes_shows_the_coverage_of_each_package() {
 fn a_run_with_a_skipped_test_and_coverage_shows_the_shorter_text() {
     let coverage = "coverage: 25.0% of statements";
     let tests = [("TestAdd", "pass"), ("TestServer", "skip")];
-    for (count, is_text_of_go) in [(1, true), (2, true), (3, false), (6, false)] {
+    for (count, is_text_of_go) in [(1, true), (2, true), (3, true), (9, false)] {
         let (mut events, mut text, mut lines) = (String::new(), String::new(), String::new());
         for package in (0..count).map(|i| format!("ex.com/a{i}")) {
             let ok = format!("ok  \t{package}\t0.150s\t{coverage}");
@@ -428,15 +434,17 @@ fn a_run_with_a_skipped_test_and_coverage_shows_the_shorter_text() {
             lines += &format!("{package}\t{coverage}\n");
         }
         let run = run_fake_go(&["-cover", "./..."], &events, &text, "", 0);
-        if is_text_of_go {
+        let notice = if is_text_of_go {
             assert_eq!(run.stdout, text);
+            ""
         } else {
             let (counts, below) = run.stdout.split_once('\n').unwrap();
             let expected = format!("pass: {count} fail: 0 skip: {count} ");
             assert!(counts.starts_with(&expected), "{counts}");
             assert_eq!(below, lines);
-        }
-        assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+            common::PASSED_VIEW_NOTICE
+        };
+        assert_eq!((run.stderr.as_str(), run.code), (notice, Some(0)));
     }
 }
 
@@ -445,14 +453,16 @@ fn a_run_with_a_skipped_test_and_coverage_shows_the_shorter_text() {
 #[cfg(unix)]
 #[test]
 fn a_verbose_run_that_passes_shows_the_coverage_of_each_package() {
-    let test =
-        "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\ncoverage: 25.0% of statements\n";
+    let cases: String = (1..=6)
+        .map(|i| format!("=== RUN   TestCase{i}\n--- PASS: TestCase{i} (0.00s)\n"))
+        .collect();
+    let test = format!("{cases}PASS\ncoverage: 25.0% of statements\n");
     let packages = format!(
         "{test}ok  \tex.com/a\t0.150s\tcoverage: 25.0% of statements\n\
          \tex.com/b\t\tcoverage: 0.0% of statements\n"
     );
     let folder = format!("{test}ok  \tex.com/a\t0.150s\n");
-    let covered = "pass: 1 fail: 0 skip: 0 150ms\nex.com/a\tcoverage: 25.0% of statements\n";
+    let covered = "pass: 6 fail: 0 skip: 0 150ms\nex.com/a\tcoverage: 25.0% of statements\n";
     for (text, expected) in [
         (
             packages,
@@ -463,6 +473,7 @@ fn a_verbose_run_that_passes_shows_the_coverage_of_each_package() {
         let run = run_fake_go(&["-v", "-cover"], "", &text, "", 0);
         assert_eq!(run.stdout, expected);
         assert_eq!(run.code, Some(0));
+        assert_eq!(run.stderr, common::PASSED_VIEW_NOTICE);
     }
 }
 
@@ -497,7 +508,10 @@ fn a_coverage_line_that_a_test_prints_is_not_the_coverage_of_go() {
         let counts = "pass: 6 fail: 0 skip: 0 ";
         assert!(run.stdout.starts_with(counts), "{args:?}: {}", run.stdout);
         assert_eq!(run.stdout.lines().count(), 1, "{args:?}: {}", run.stdout);
-        assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+        assert_eq!(
+            (run.stderr.as_str(), run.code),
+            (common::PASSED_VIEW_NOTICE, Some(0))
+        );
     }
 
     // One package: the text of go is as short as the counts.
@@ -528,7 +542,10 @@ fn a_run_of_the_folder_shows_the_coverage_that_go_prints() {
     );
     let lines = [other, "PASS", coverage, other, "teardown", ok];
     let events = passed_package("ex.com/a", &[("TestAdd", "pass")], &lines);
-    let verbose = format!("--- PASS: TestAdd (0.00s)\n{}\n", lines.join("\n"));
+    let cases: String = (1..=6)
+        .map(|i| format!("=== RUN   TestCase{i}\n--- PASS: TestCase{i} (0.00s)\n"))
+        .collect();
+    let verbose = format!("{cases}{}\n", lines.join("\n"));
     for args in [
         &["-cover"][..],
         &["-cover", "-run", "TestAdd"],
@@ -546,14 +563,24 @@ fn a_run_of_the_folder_shows_the_coverage_that_go_prints() {
         // than the text.
         let expected = if args[0] == "-v" {
             format!(
-                "pass: 1 fail: 0 skip: 0 150ms\n{other}\n{other}\nteardown\n\
+                "pass: 6 fail: 0 skip: 0 150ms\n{other}\n{other}\nteardown\n\
                  ex.com/a\t{coverage}\n"
             )
         } else {
             format!("{other}\n{coverage}\n{other}\nteardown\n{ok}\n")
         };
         assert_eq!(run.stdout, expected, "{args:?}");
-        assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+        assert_eq!(
+            (run.stderr.as_str(), run.code),
+            (
+                if args[0] == "-v" {
+                    common::PASSED_VIEW_NOTICE
+                } else {
+                    ""
+                },
+                Some(0)
+            )
+        );
     }
 }
 

@@ -434,7 +434,7 @@ fn vitest_failure_hint_comes_before_the_summary() {
 
 #[cfg(unix)]
 #[test]
-fn a_test_run_with_a_warning_hides_nothing_and_prints_no_notice() {
+fn a_passed_test_view_shows_the_tool_warning_and_notice() {
     let (vitest, _, report) = common::vitest_run("pass");
     let go: String = (0..9)
         .map(|i| {
@@ -467,9 +467,246 @@ fn a_test_run_with_a_warning_hides_nothing_and_prints_no_notice() {
         );
         assert_eq!(runs.code, Some(0), "{args:?}");
         assert!(runs.stdout.starts_with(view), "{args:?}: {}", runs.stdout);
+        assert!(
+            runs.stderr.starts_with(common::PASSED_VIEW_NOTICE),
+            "{args:?}: {}",
+            runs.stderr
+        );
         let both = format!("{}{}", runs.stdout, runs.stderr);
         assert_eq!(both.matches(warning).count(), 1, "{args:?}: {both}");
         assert!(!both.contains("not shown"), "{args:?}: {both}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_passed_run_shows_a_notice_only_when_the_view_saves_space() {
+    let go = (1..=8)
+        .map(|n| format!("=== RUN   TestCase{n}\n--- PASS: TestCase{n} (0.00s)\n"))
+        .collect::<String>()
+        + "PASS\nok  \texample.com/demo\t0.020s\n";
+    let cargo_test = (1..=6)
+        .map(|n| format!("test tests::case_{n} ... ok\n"))
+        .collect::<String>()
+        + "\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+    let npm = (1..=24)
+        .map(|n| format!("├── part-{n}@1.0.0\n"))
+        .collect::<String>();
+    let npm = format!("demo@1.0.0 /project\n{npm}└── ms@2.1.3\n\n");
+    let gradle = "> Task :compileJava\n> Task :processResources\n> Task :classes\n> Task :jar\n\nBUILD SUCCESSFUL in 2s\n4 actionable tasks: 4 executed\n";
+    let maven = "[INFO] Scanning for projects...\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Building demo 1.0-SNAPSHOT\n[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ demo ---\n[INFO] Compiling 5 source files with javac [debug target 17] to target/classes\n[INFO] BUILD SUCCESS\n[INFO] Total time:  1.2 s\n";
+    let cargo_steps = "   Compiling parser v0.1.0 (/project/parser)\n   Compiling loader v0.1.0 (/project/loader)\n   Compiling demo v0.1.0 (/project)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s\n";
+    let cargo_short = "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s\n";
+    let (vitest, _, _) = common::vitest_run("pass");
+    let warnings: Vec<_> = (1..=10)
+        .map(|n| {
+            serde_json::json!({
+                "filePath": format!("/project/src/file{n}.ts"),
+                "messages": [{"ruleId":"semi", "severity":1, "message":"Missing semicolon.",
+                               "line":2, "column":10, "fix":{"range":[42,42],"text":";"}}],
+                "errorCount": 0, "warningCount": 1, "fixableWarningCount": 1
+            })
+        })
+        .collect();
+    let eslint = serde_json::to_string_pretty(&warnings).unwrap();
+    let cases: &[(&[&str], &str, &str, &str)] = &[
+        (
+            &["pytest"],
+            include_str!("fixtures/cmd/test/pytest_pass.txt"),
+            "5 passed in 0.12s\n",
+            "pass:",
+        ),
+        (
+            &["go", "test", "-v"],
+            &go,
+            "ok  \texample.com/demo\t0.020s\n",
+            "pass:",
+        ),
+        (
+            &["swift", "test"],
+            include_str!("fixtures/cmd/test/swift_pass.txt"),
+            "Executed 1 test, with 0 failures\n",
+            "pass:",
+        ),
+        (
+            &["dotnet", "test"],
+            include_str!("fixtures/cmd/test/dotnet_pass.txt"),
+            "Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1\n",
+            "pass:",
+        ),
+        (
+            &["cargo", "test"],
+            &cargo_test,
+            "test result: ok. 0 passed; 0 failed; 0 ignored\n",
+            "pass:",
+        ),
+        (
+            &["cargo", "build"],
+            cargo_steps,
+            cargo_short,
+            "OK warnings:",
+        ),
+        (
+            &["vitest", "run"],
+            &vitest,
+            "Tests  1 passed (1)\n",
+            "pass:",
+        ),
+        (
+            &["make"],
+            include_str!("fixtures/cmd/build/make_success.txt"),
+            "cc -o demo demo.c\n",
+            "OK warnings:",
+        ),
+        (
+            &["gradle", "build"],
+            gradle,
+            "BUILD SUCCESSFUL in 1s\n",
+            "OK warnings:",
+        ),
+        (
+            &["mvn", "package"],
+            maven,
+            "[INFO] BUILD SUCCESS\n",
+            "OK warnings:",
+        ),
+        (
+            &["npm", "ls"],
+            &npm,
+            "demo@1.0.0 /project\n└── ms@2.1.3\n",
+            "npm list",
+        ),
+        (
+            &["pip", "list", "--outdated", "--format=json"],
+            include_str!("fixtures/cmd/pkg/pip_outdated.json"),
+            "[]\n",
+            "pip outdated",
+        ),
+        (
+            &["pip", "install", "flask"],
+            include_str!("fixtures/cmd/pkg/pip_install.txt"),
+            "Successfully installed flask-3.0.0\n",
+            "pip install",
+        ),
+        (
+            &["eslint", "--format", "json", "src"],
+            &eslint,
+            "[]\n",
+            "eslint 0 errors",
+        ),
+    ];
+    for &(args, long, short, prefix) in cases {
+        check_passed_view(args, long, short, prefix);
+    }
+}
+
+#[cfg(unix)]
+fn check_passed_view(args: &[&str], long: &str, short: &str, prefix: &str) {
+    let dir = TempDir::new().unwrap();
+    let path = common::stub_path(dir.path());
+    let build = args == ["cargo", "build"];
+    let reports = |text| if build { ("", text) } else { (text, "") };
+    let stub = |text| {
+        let (stdout, stderr) = reports(text);
+        if build {
+            fs::write(dir.path().join("cargo-progress"), stderr).unwrap();
+            common::write_stub_script(
+                dir.path(),
+                "cargo",
+                concat!(
+                    "#!/bin/sh\ncase \"$*\" in *--message-format=json*)\n",
+                    "  printf '%s\\n' '{\"reason\":\"build-finished\",\"success\":true}' ;;\nesac\n",
+                    "cat \"${0%/*}/cargo-progress\" >&2\n",
+                ),
+            );
+        } else {
+            common::make_stub(dir.path(), args[0], stdout, stderr, 0);
+        }
+    };
+    let run = |envs| {
+        run_both_ways(
+            dir.path(),
+            Call {
+                args,
+                envs,
+                stdin: None,
+            },
+        )
+    };
+    let envs = [("PATH", path.as_str())];
+    stub(long);
+    let view = run(&envs);
+    assert_eq!(view.code, Some(0), "{args:?}");
+    assert_eq!(
+        view.stderr,
+        common::PASSED_VIEW_NOTICE,
+        "{args:?}: {}",
+        view.stdout
+    );
+    assert!(view.stdout.starts_with(prefix), "{args:?}: {}", view.stdout);
+    assert_notice_first(&view);
+    assert!(view.joined.len() < long.len(), "{args:?}");
+
+    let raw = run(&[envs[0], ("SKIM_PASSTHROUGH", "1")]);
+    assert_eq!(
+        (raw.code, raw.stdout.as_str(), raw.stderr.as_str()),
+        (Some(0), reports(long).0, reports(long).1),
+        "{args:?}"
+    );
+    stub(short);
+    let raw = run_both_ways(
+        dir.path(),
+        Call {
+            args,
+            envs: &envs,
+            stdin: None,
+        },
+    );
+    assert_eq!(
+        (raw.code, raw.stdout.as_str(), raw.stderr.as_str()),
+        (Some(0), reports(short).0, reports(short).1),
+        "{args:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn views_with_each_fact_need_no_notice() {
+    let cases: &[(&[&str], &str, &str)] = &[
+        (
+            &["aws", "ec2", "describe-regions"],
+            "{\n  \"Regions\": [\n    {\"RegionName\": \"us-east-1\"}\n  ]\n}\n",
+            "{\"Regions\":[{\"RegionName\":\"us-east-1\"}]}\n",
+        ),
+        (
+            &["psql", "-c", "select item, stock from inventory"],
+            "     item      | stock \n---------------+-------\n red supplies  |    10\n blue supplies |    12\n(2 rows)\n",
+            "item\tstock\nred supplies\t10\nblue supplies\t12\n(2 rows)\n",
+        ),
+        (&["mypy", "src"], "", "mypy OK 0 issues\n"),
+        (
+            &["golangci-lint", "run"],
+            r#"{"Issues":[],"Report":{"Linters":[]}}"#,
+            "",
+        ),
+    ];
+    for &(args, report, expected) in cases {
+        let dir = TempDir::new().unwrap();
+        common::make_stub(dir.path(), args[0], report, "", 0);
+        let path = common::stub_path(dir.path());
+        let runs = run_both_ways(
+            dir.path(),
+            Call {
+                args,
+                envs: &[("PATH", &path)],
+                stdin: None,
+            },
+        );
+        assert_eq!(
+            (runs.code, runs.stdout.as_str(), runs.stderr.as_str()),
+            (Some(0), expected, ""),
+            "{args:?}"
+        );
     }
 }
 

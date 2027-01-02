@@ -367,16 +367,27 @@ fn test_black_tier1_check_fail_keeps_its_text() {
 }
 
 #[test]
-fn test_black_tier1_check_pass() {
+fn a_short_black_report_stays_raw_and_its_json_view_keeps_the_extra_line() {
     let fixture = include_str!("fixtures/cmd/lint/black_check_pass.txt");
     skim_cmd()
         .args(["black"])
         .write_stdin(fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains(" OK"))
-        // The first line of the fixture has no known form, so it stays.
-        .stdout(predicate::str::contains("// Generated from black"));
+        .stdout(fixture)
+        .stderr("");
+
+    let shown = skim_cmd()
+        .args(["black", "--json"])
+        .write_stdin(fixture)
+        .assert()
+        .success();
+    let view: serde_json::Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
+    assert_eq!(view["errors"], 0);
+    assert_eq!(
+        view["notes"],
+        serde_json::json!([fixture.lines().next().unwrap()])
+    );
 }
 
 #[test]

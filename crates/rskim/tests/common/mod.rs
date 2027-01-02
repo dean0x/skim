@@ -23,6 +23,9 @@
 pub mod printed_command;
 pub mod search_repo;
 
+pub const PASSED_VIEW_NOTICE: &str =
+    "[skim] compressed output (exit 0). SKIM_PASSTHROUGH=1 for full output.\n";
+
 /// Build a `skim` command with analytics disabled — the safe default.
 ///
 /// Sets:

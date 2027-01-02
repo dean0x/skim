@@ -125,7 +125,7 @@ fn the_counts_of_two_result_files_are_added() {
         let shown = run(&text, &files, 0);
         assert_eq!(shown.code, Some(0));
         assert_eq!(shown.stdout, "pass: 5 fail: 0 skip: 1\n");
-        assert_eq!(shown.stderr, "");
+        assert_eq!(shown.stderr, common::PASSED_VIEW_NOTICE);
     }
 }
 
