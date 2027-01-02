@@ -1,6 +1,6 @@
 [package]
 name = "rskim-tokens"
-version = "3.21.1"
+version = "3.22.0"
 edition = "2024"
 authors = ["Skim Contributors"]
 license = "MIT"
@@ -40,7 +40,7 @@ criterion = { workspace = true }
 proptest = { workspace = true }
 static_assertions = { workspace = true }
 sha2 = { workspace = true }
-rskim-core = { version = "3.21.1", path = "../rskim-core" }
+rskim-core = { version = "3.22.0", path = "../rskim-core" }
 
 [lints.clippy]
 unwrap_used = "deny"

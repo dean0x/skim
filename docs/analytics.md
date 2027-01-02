@@ -64,7 +64,7 @@ Stats does not count `skim search`, `skim graph`, `--symbol` reads, or a run wit
 
 The after-run hook adds a row only to a database that exists. It waits at most 50 ms for the database. As other rows, the row holds the folder path, the session id and the time. It holds no command text and no output text.
 
-For `git log`, stats counts the default text of git for the listed commits. For a log of more than 1 MiB, the count is too low. With `format.pretty` or `log.abbrevCommit` in the git config, stats counts only the short view and shows a difference of 0.
+For `git log`, stats counts the default text of git for the listed commits. For a log of more than 1 MiB, the count is too low. With `format.pretty` or `log.abbrevCommit` in the git config, skim gives the text of Git and records no row.
 
 Skim runs `pytest` with `--tb=short`, so the count of a failed run is a little low.
 

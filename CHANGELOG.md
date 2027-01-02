@@ -7,14 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.22.0] - 2027-01-02
+
+The guide that `skim init` writes for Claude Code is now about half as long, so each session starts with less text.
+The short forms of `git log`, `git diff`, `git show` and `skim log`, and search and graph answers with a cut line, now tell you how to get the full text.
+
+**After the upgrade, run `skim init` again to get the short guide.** Use the same `--agent`, `--project` and `--no-guidance` options as the first time.
+If you use the PATH wrappers, add `--wrappers`. With Homebrew this is necessary, because the links name the folder of the old version.
+After a global npm update on macOS or Linux, `skim init` without `--project` also lets the `skim` command start without Node again.
+
+- **If you do not run it:** the hook and the guide of 3.21.1 go on to work with this version. `skim doctor` reports the old global hook with exit code 1.
+- **What it changes:** `skim init` replaces the text between the skim markers, also your edits there. Your text outside the markers stays.
+  In the hook files, only the version, the commit and the checksum change.
+- **All other agents keep their present guide.** Only its version line changes. This is also true if Claude Code shares the file with another agent, for example if `CLAUDE.md` is a link to `AGENTS.md`.
+
+**Read this before you upgrade:**
+
+- **A short `git log`, `git diff` or `git show` now prints a `[skim]` line on stderr that names what is hidden.** If the short form and this line are not smaller than the text of Git, you get the text of Git.
+- **`git log` gives the exact text of Git if your Git config sets `format.pretty` or `log.abbrevCommit`.** `skim stats` does not count such a run.
+- **A search or graph answer with a cut code line prints one more line on stderr.** The `--json` output does not change.
+
 ### Changed
 
 - The guide that `skim init` writes for Claude Code is about half as long. Run `skim init` again to get it.
   All other agents keep their present guide. A file that Claude Code shares with another agent also keeps it.
-  Each view that leaves text out now tells you how to get the full text.
-  This covers hidden `git log` metadata, short `git diff` and `git show` patches, compact logs, and cut search and graph lines.
-  File read errors tell you how to read the raw file when a file exceeds the limit or is not valid UTF-8.
-  The hook also keeps `cat` options that squeeze blank lines.
+- More short outputs now tell you how to get the full text: hidden `git log` metadata, short `git diff` and `git show` patches, compact logs, and cut search and graph lines.
+- File read errors tell you how to read the raw file when a file exceeds the limit or is not valid UTF-8.
 
 ### Fixed
 
@@ -24,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `env` and `printenv` do not run with such an argument, because skim must mask their output. The same is true for `skim <tool>` with a flag of skim.
   `skim rewrite --hook` ends with exit code 0 and no output, so the command of the agent runs as typed.
 - Skim also starts from a folder whose name is not valid UTF-8.
+- The hook no longer changes `cat -s FILE` to a skim read. The command runs as typed.
 
 ## [3.21.1] - 2027-01-02
 
