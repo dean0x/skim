@@ -125,7 +125,7 @@ Skim works in Codex through `AGENTS.md`. For the Cursor desktop app, run `skim i
 
 ## Go deeper
 
-[Website](https://dean0x.github.io/x/skim/) · [Usage](https://github.com/dean0x/skim/blob/main/docs/usage.md) · [Modes](https://github.com/dean0x/skim/blob/main/docs/modes.md) · [Search](https://github.com/dean0x/skim/blob/main/docs/search.md) · [Hooks and agent setup](https://github.com/dean0x/skim/blob/main/docs/hooks.md) · [Performance](https://github.com/dean0x/skim/blob/main/docs/performance.md) · [Your token savings](https://github.com/dean0x/skim/blob/main/docs/analytics.md) · [Security](https://github.com/dean0x/skim/blob/main/docs/security.md) · [Contributing](https://github.com/dean0x/skim/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/dean0x/skim/blob/main/CHANGELOG.md)
+[Website](https://dean0x.github.io/projects/skim/) · [Usage](https://github.com/dean0x/skim/blob/main/docs/usage.md) · [Modes](https://github.com/dean0x/skim/blob/main/docs/modes.md) · [Search](https://github.com/dean0x/skim/blob/main/docs/search.md) · [Hooks and agent setup](https://github.com/dean0x/skim/blob/main/docs/hooks.md) · [Performance](https://github.com/dean0x/skim/blob/main/docs/performance.md) · [Your token savings](https://github.com/dean0x/skim/blob/main/docs/analytics.md) · [Security](https://github.com/dean0x/skim/blob/main/docs/security.md) · [Contributing](https://github.com/dean0x/skim/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/dean0x/skim/blob/main/CHANGELOG.md)
 
 Built by [Dean Sharon](https://github.com/dean0x) on [tree-sitter](https://tree-sitter.github.io/). Works great with [Devflow](https://github.com/dean0x/devflow), the meta harness for Claude Code.
 
